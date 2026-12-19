@@ -6,9 +6,11 @@ from pathlib import Path
 
 import chromadb
 
-from tests.unit.learning.helpers import load_fixture_doc, make_embeddings
+from tests.unit.learning.helpers import FIXTURES, load_fixture_doc, make_embeddings
 from virtual_ca.config import Settings
+from virtual_ca.documents.loader import SourceBundleLoader
 from virtual_ca.learning.agent import LearningAgent
+from virtual_ca.models import BundleMetadata
 from virtual_ca.storage.factory import Storage, create_local_storage
 
 DIM = 8
@@ -174,4 +176,92 @@ async def test_learn_mapping_glitches_fixture(tmp_path: Path) -> None:
         if edge.edge_type == "MAPS_FROM"
     ]
     assert "[Read with Schedule XIII]" in remarks
+    storage.close()
+
+
+async def test_learn_bare_act_fixture_segments_sections_and_footnotes(tmp_path: Path) -> None:
+    storage = make_storage(tmp_path)
+    settings = make_settings()
+    agent = make_agent(storage, settings)
+    doc = load_fixture_doc("docling_bare_act.json")
+
+    report = await agent.learn_document(doc, run_id="run-bare-act", mode="off")
+    assert report.status == "completed"
+    assert report.rejected == []
+    assert report.counts["sections"] == 3
+    assert report.counts["chapters"] == 1
+    assert report.counts["schedules"] == 1
+    assert report.counts["embeddings"] == report.counts["chunks"]
+    assert any("sections not detected" in warning for warning in report.warnings)
+
+    graph = storage.graph
+    assert graph.get_node("ITA_2025:SEC:1") is not None
+    assert graph.get_node("ITA_2025:SEC:2") is not None
+    assert graph.get_node("ITA_2025:SEC:3") is not None
+    chapter = graph.get_node("ITA_2025:CH:I")
+    assert chapter is not None
+    assert chapter.properties["title"] == "PRELIMINARY"
+    schedule = graph.get_node("ITA_2025:SCH:I")
+    assert schedule is not None
+    assert schedule.properties["has_full_text"] is True
+    # Footnote variants emit rule + amendment edges from the bare-act fixture.
+    assert graph.get_node("ITR_2026:RULE:163") is not None
+    assert graph.get_node("FA_2026:STATUTE:FA_2026") is not None
+    assert graph.get_node("ITR_2026:RULE:5") is None
+    storage.close()
+
+
+async def test_learn_rules_fixture_creates_rule_form_and_cross_reference(tmp_path: Path) -> None:
+    storage = make_storage(tmp_path)
+    settings = make_settings()
+    agent = make_agent(storage, settings)
+    doc = SourceBundleLoader().load_file(
+        FIXTURES / "docling_rules.json",
+        metadata=BundleMetadata(
+            statute_code="ITR_2026",
+            statute_name="Income-tax Rules, 2026",
+            year=2026,
+            doc_type="rules",
+        ),
+    )
+
+    report = await agent.learn_document(doc, run_id="run-rules", mode="off")
+    assert report.status == "completed"
+    assert report.rejected == []
+    assert report.counts["rules"] == 3
+    assert report.counts["sections"] == 0
+    assert report.counts["forms"] == 1
+    assert report.counts["embeddings"] == report.counts["chunks"]
+
+    graph = storage.graph
+    rule1 = graph.get_node("ITR_2026:RULE:1")
+    assert rule1 is not None
+    assert rule1.label == "Rule"
+    assert rule1.properties["rule_no"] == "1"
+    assert rule1.properties["has_full_text"] is True
+    form = graph.get_node("ITR_2026:FORM:3CD")
+    assert form is not None
+    assert form.label == "Form"
+    assert form.properties["form_no"] == "3CD"
+    assert form.properties["has_full_text"] is True
+
+    rule3_out = graph.edges_of("ITR_2026:RULE:3", direction="out")
+    assert any(
+        edge.edge_type == "CROSS_REFERENCES" and edge.target_uid == "ITA_2025:SEC:15"
+        for edge in rule3_out
+    )
+    rule2_out = graph.edges_of("ITR_2026:RULE:2", direction="out")
+    assert any(
+        edge.edge_type == "CROSS_REFERENCES" and edge.target_uid == "ITA_2025:SEC:15"
+        for edge in graph.edges_of("ITR_2026:RULE:3", direction="out")
+    )
+    assert all(edge.target_uid != "ITR_2026:SEC:15" for edge in rule2_out)
+
+    form_chunk = storage.fts.get("ITR_2026:FORM:3CD")
+    assert form_chunk is not None
+    assert form_chunk.entity_type == "form"
+    assert "ABCDE1234F" in form_chunk.markdown_content
+    rule_chunk = storage.fts.get("ITR_2026:RULE:1")
+    assert rule_chunk is not None
+    assert rule_chunk.entity_type == "rule"
     storage.close()

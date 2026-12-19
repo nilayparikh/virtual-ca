@@ -36,9 +36,13 @@ from tests.eval.learning import (
     evaluate_table_classification,
 )
 from tests.eval.reference import (
+    GOV_ACT_BUNDLE,
+    GOV_RULES_BUNDLE,
     REFERENCE_BUNDLE,
+    build_gov_kb,
     build_reference_kb,
     evaluate_reference,
+    load_gov_cases,
 )
 
 
@@ -52,6 +56,7 @@ class EvaluationReport:
     gates: dict[str, bool]
     metadata: dict[str, Any]
     reference_retrieval: dict[str, Any] | None = None
+    gov_retrieval: dict[str, Any] | None = None
 
     @property
     def overall_passed(self) -> bool:
@@ -70,6 +75,8 @@ class EvaluationReport:
         }
         if self.reference_retrieval is not None:
             payload["reference_retrieval"] = self.reference_retrieval
+        if self.gov_retrieval is not None:
+            payload["gov_retrieval"] = self.gov_retrieval
         return payload
 
 
@@ -79,6 +86,7 @@ def _gates(
     tables: TableClassificationMetrics,
     learning: LearningMetrics,
     reference: EvalMetrics | None = None,
+    gov: EvalMetrics | None = None,
 ) -> dict[str, bool]:
     gates = {
         "retrieval_hit_at_8": retrieval.hit_at_k >= 0.90,
@@ -99,6 +107,8 @@ def _gates(
     if reference is not None:
         gates["reference_hit_at_8"] = reference.hit_at_k >= 0.90
         gates["reference_mapping_pair_recall"] = reference.mapping_pair_recall >= 0.90
+    if gov is not None:
+        gates["gov_rule_form_schedule_hit_at_8"] = gov.hit_at_k >= 0.90
     return gates
 
 
@@ -140,13 +150,24 @@ async def _run_in_dir(root: Path, *, include_reference: bool = False) -> Evaluat
         finally:
             ref_storage.close()
 
-    gates = _gates(retrieval, dialogue, table_metrics, learning, reference_metrics)
+    gov_metrics: EvalMetrics | None = None
+    if include_reference and GOV_ACT_BUNDLE.is_file() and GOV_RULES_BUNDLE.is_file():
+        gov_storage, gov_settings = await build_gov_kb(root)
+        try:
+            gov_metrics = await evaluate_reference(
+                gov_storage, gov_settings, cases=load_gov_cases()
+            )
+        finally:
+            gov_storage.close()
+
+    gates = _gates(retrieval, dialogue, table_metrics, learning, reference_metrics, gov_metrics)
     metadata = {
         "golden_queries": len(cases),
         "dialogue_scripts": len(scripts),
         "dialogue_turns": dialogue.turns,
         "evaluation": "offline synthetic corpus (deterministic lexical embeddings + scripted LLM)",
         "reference_bundle_evaluated": reference_metrics is not None,
+        "gov_bundles_evaluated": gov_metrics is not None,
     }
     return EvaluationReport(
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -157,6 +178,7 @@ async def _run_in_dir(root: Path, *, include_reference: bool = False) -> Evaluat
         gates=gates,
         metadata=metadata,
         reference_retrieval=reference_metrics.to_dict() if reference_metrics is not None else None,
+        gov_retrieval=gov_metrics.to_dict() if gov_metrics is not None else None,
     )
 
 
@@ -219,6 +241,18 @@ def format_report(report: EvaluationReport) -> str:
                 f"({reference['mapping_pairs_found']}/{reference['mapping_pairs_total']})",
                 f"  query latency p50/p95: {reference['query_p50_ms']:.1f} / "
                 f"{reference['query_p95_ms']:.1f} ms",
+            ]
+        )
+    gov = report.gov_retrieval
+    if gov is not None:
+        lines.extend(
+            [
+                "",
+                "Gov act + rules retrieval (ITR_2026 rules/forms, ITA_2025 schedules):",
+                f"  Hit@8: {gov['hit_at_k']:.3f} ({gov['hits']}/{gov['total']})",
+                f"  MRR: {gov['mrr']:.3f}",
+                f"  query latency p50/p95: {gov['query_p50_ms']:.1f} / "
+                f"{gov['query_p95_ms']:.1f} ms",
             ]
         )
     lines.extend(["", "Gates:"])

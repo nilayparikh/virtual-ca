@@ -66,7 +66,7 @@ def _fake_llm(settings: Settings) -> LLMClient:
                 ],
             }
             finish = "tool_calls"
-        elif "enrich one Indian income-tax statutory section" in system:
+        elif "enrich one Indian income-tax statutory unit" in system:
             data = json.loads(messages[1]["content"])
             text = str(data["section_text"])
             content = json.dumps(

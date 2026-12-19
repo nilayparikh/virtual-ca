@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from virtual_ca.documents.mapping_tables import SectionMapping
 from virtual_ca.documents.normalize import OldSectionRef
-from virtual_ca.documents.segmentation import ChapterSpan, ScheduleSpan, SectionSpan, SubUnit
+from virtual_ca.documents.segmentation import (
+    ChapterSpan,
+    FormSpan,
+    ScheduleSpan,
+    SectionSpan,
+    SubUnit,
+)
 from virtual_ca.learning.extractors import build_deterministic_graph
 from virtual_ca.models import GraphNode, SourceBlock
 
@@ -314,3 +320,108 @@ def test_node_model_roundtrip() -> None:
     node = GraphNode(uid="ITA_2025:SEC:1", label="Section", properties={"stub": True})
     assert node.uid == "ITA_2025:SEC:1"
     assert node.properties["stub"] is True
+
+
+def test_rule_units_and_forms_create_vertices_and_default_section_targets() -> None:
+    sections = [make_section("1", block=0), make_section("2", block=1)]
+    forms = [
+        FormSpan(
+            form_no="3CD",
+            title="FORM NO. 3CD",
+            start_block=2,
+            start_offset=0,
+            end_block=2,
+            end_offset=10,
+            page_no=2,
+        )
+    ]
+    graph = build_deterministic_graph(
+        doc_id="doc-rules",
+        statute_code="ITR_2026",
+        statute_name="Income-tax Rules, 2026",
+        statute_year=2026,
+        status="in_force",
+        mapping_direction=None,
+        mappings=[],
+        chapter_titles={},
+        sections=sections,
+        section_texts={
+            "1": "1. Short title.- (1) These rules may be called the rules under section 15.",
+            "2": "2. Forms.- (1) Form No. 3CD shall be filed.",
+        },
+        sub_units_by_section={},
+        chapters=[],
+        schedules=[],
+        blocks=[],
+        run_id="run-rules",
+        unit_kind="rule",
+        forms=forms,
+    )
+    by_uid = {node.uid: node for node in graph.nodes}
+    assert by_uid["ITR_2026:RULE:1"].label == "Rule"
+    assert by_uid["ITR_2026:RULE:1"].properties["rule_no"] == "1"
+    assert by_uid["ITR_2026:RULE:1"].properties["has_full_text"] is True
+    assert by_uid["ITR_2026:FORM:3CD"].label == "Form"
+    assert by_uid["ITR_2026:FORM:3CD"].properties["form_no"] == "3CD"
+    assert by_uid["ITR_2026:FORM:3CD"].properties["has_full_text"] is True
+    assert by_uid["ITA_2025:SEC:15"].properties["stub"] is True
+    assert by_uid["ITA_2025:SEC:15"].properties["has_full_text"] is False
+    contains = {(e.source_uid, e.target_uid) for e in graph.edges if e.edge_type == "CONTAINS"}
+    assert ("ITR_2026:STATUTE:ITR_2026", "ITR_2026:RULE:1") in contains
+    assert ("ITR_2026:STATUTE:ITR_2026", "ITR_2026:RULE:2") in contains
+    assert ("ITR_2026:STATUTE:ITR_2026", "ITR_2026:FORM:3CD") in contains
+    xrefs = {(e.source_uid, e.target_uid) for e in graph.edges if e.edge_type == "CROSS_REFERENCES"}
+    assert ("ITR_2026:RULE:1", "ITA_2025:SEC:15") in xrefs
+    assert ("ITR_2026:RULE:2", "ITR_2026:FORM:3CD") in xrefs
+
+
+def test_bare_act_footnote_variants_emit_edges() -> None:
+    blocks = [
+        SourceBlock(
+            block_id="b0", kind="text", label="text", text="Body. 15. (1) Text.", page_no=1
+        ),
+        SourceBlock(
+            block_id="b1",
+            kind="text",
+            label="list_item",
+            text="1. Rule 163, Income Tax Rules, 2026.",
+            page_no=1,
+        ),
+        SourceBlock(
+            block_id="b2",
+            kind="text",
+            label="footnote",
+            text='2. Substituted for "." by the Finance Act, 2026, w.e.f. 1-4-2026.',
+            page_no=1,
+        ),
+        SourceBlock(
+            block_id="b3",
+            kind="text",
+            label="footnote",
+            text="3. Renumbered as section 16 by the Finance Act, 2025.",
+            page_no=1,
+        ),
+    ]
+    graph = build_deterministic_graph(
+        doc_id="doc-1",
+        statute_code="ITA_2025",
+        statute_name="Income-tax Act, 2025",
+        statute_year=None,
+        status="in_force",
+        mapping_direction=None,
+        mappings=[],
+        chapter_titles={},
+        sections=[make_section("15", block=0)],
+        section_texts={"15": "Body. 15. (1) Text."},
+        sub_units_by_section={},
+        chapters=[],
+        schedules=[],
+        blocks=blocks,
+        run_id="run-1",
+    )
+    by_uid = {node.uid: node for node in graph.nodes}
+    assert by_uid["ITR_2026:RULE:163"].label == "Rule"
+    implemented = [e for e in graph.edges if e.edge_type == "IMPLEMENTED_BY"]
+    assert {e.target_uid for e in implemented} == {"ITR_2026:RULE:163"}
+    amended = {e.target_uid for e in graph.edges if e.edge_type == "AMENDED_BY"}
+    assert amended == {"FA_2026:STATUTE:FA_2026", "FA_2025:STATUTE:FA_2025"}

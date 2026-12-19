@@ -30,13 +30,19 @@ from virtual_ca.documents.mapping_tables import parse_mapping_tables
 from virtual_ca.documents.normalize import make_uid
 from virtual_ca.documents.segmentation import (
     ChapterSpan,
+    FormSpan,
     SectionSpan,
     SubUnit,
     detect_chapters,
+    detect_forms,
     detect_schedules,
+    first_rule_region_boundary,
+    segment_bare_units,
+    segment_rule_units,
     segment_sections,
     span_text,
     split_sub_units,
+    stitch_chapter_titles,
 )
 from virtual_ca.documents.tables import build_manifests
 from virtual_ca.learning.chunks import build_chunks, render_table_markdown
@@ -265,6 +271,7 @@ class LearningAgent:
     ) -> LearningReport:
         statute_code = doc.metadata.statute_code
         statute_name = doc.metadata.statute_name or f"{statute_code} statute"
+        unit_kind = "rule" if doc.metadata.doc_type == "rules" else "section"
 
         llm_client: LLMClient | None = None
         embeddings_client: EmbeddingsClient | None = None
@@ -303,17 +310,28 @@ class LearningAgent:
                     mode=effective_mode,
                     budget=budget,
                     cache_preference=effective_mode != "full",
+                    unit_kind=unit_kind,
                 )
                 await enricher.classify_tables(manifests)
 
             parsed = parse_mapping_tables(doc, manifests)
             warnings.extend(parsed.warnings)
             mappings = parsed.mappings
-            expected = sorted({m.new_section_number for m in mappings}) if mappings else None
-            segmentation = segment_sections(doc.blocks, expected=expected)
+            forms: list[FormSpan] = []
+            if unit_kind == "rule":
+                forms = detect_forms(doc.blocks)
+                region_end = first_rule_region_boundary(doc.blocks)
+                segmentation = segment_rule_units(doc.blocks, region_end_block=region_end)
+            elif mappings:
+                expected: list[int] | None = sorted({m.new_section_number for m in mappings})
+                segmentation = segment_sections(doc.blocks, expected=expected)
+            else:
+                # Bare Act without mapping tables: domain profile expectation.
+                expected = list(range(1, 537)) if statute_code == "ITA_2025" else None
+                segmentation = segment_bare_units(doc.blocks, expected=expected)
             warnings.extend(segmentation.warnings)
 
-            chapters = detect_chapters(doc.blocks)
+            chapters = stitch_chapter_titles(doc.blocks, detect_chapters(doc.blocks))
             schedules = detect_schedules(doc.blocks)
 
             section_texts: dict[str, str] = {}
@@ -356,12 +374,26 @@ class LearningAgent:
                 schedules=schedules,
                 blocks=doc.blocks,
                 run_id=run.run_id,
+                unit_kind=unit_kind,
+                forms=forms,
             )
             warnings.extend(graph.warnings)
 
             table_attachments = self._table_attachments(
                 doc, parsed.manifests, segmentation.sections, warnings
             )
+            form_texts: dict[str, str] = {}
+            form_attachments: dict[str, str] = {}
+            if forms:
+                for form in forms:
+                    form_texts[form.form_no] = span_text(
+                        doc.blocks,
+                        start_block=form.start_block,
+                        start_offset=form.start_offset,
+                        end_block=form.end_block,
+                        end_offset=form.end_offset,
+                    )
+                form_attachments = self._form_table_attachments(doc, forms, warnings)
             chunks, chunk_warnings = build_chunks(
                 doc=doc,
                 statute_name=statute_name,
@@ -373,6 +405,10 @@ class LearningAgent:
                 schedules=schedules,
                 mapping_by_id={m.new_section_id: m for m in mappings},
                 table_attachments=table_attachments,
+                unit_kind=unit_kind,
+                forms=forms,
+                form_texts=form_texts,
+                form_attachments=form_attachments,
             )
             warnings.extend(chunk_warnings)
 
@@ -430,12 +466,13 @@ class LearningAgent:
             all_edges = [*graph.edges, *extra_edges]
             all_chunks = [*chunks, *note_chunks]
 
-            evidence_texts: dict[str, str] = dict(section_texts)
+            evidence_texts = dict(section_texts)
+            unit_type = "RULE" if unit_kind == "rule" else "SEC"
             for span in segmentation.sections:
                 if span.section_id in section_texts:
-                    evidence_texts[make_uid(statute_code, "SEC", span.section_id)] = section_texts[
-                        span.section_id
-                    ]
+                    evidence_texts[make_uid(statute_code, unit_type, span.section_id)] = (
+                        section_texts[span.section_id]
+                    )
             for block in doc.blocks:
                 if block.kind == "table" and block.table is not None:
                     grid = block.table.grid
@@ -468,7 +505,9 @@ class LearningAgent:
             cost_usd = estimate_cost_usd(token_usage)
 
             counts = {
-                "sections": len(segmentation.sections),
+                "sections": len(segmentation.sections) if unit_kind == "section" else 0,
+                "rules": len(segmentation.sections) if unit_kind == "rule" else 0,
+                "forms": len(forms),
                 "mappings": len(mappings),
                 "chapters": len(chapters),
                 "schedules": len(schedules),
@@ -562,8 +601,10 @@ class LearningAgent:
             in ("comparative_mapping_table", "degraded_unreadable", "toc", "index")
         }
         attachments: dict[str, str] = {}
+        skipped: dict[str, int] = {}
         blocks = doc.blocks
         section_starts = sorted((span.start_block, span.section_id) for span in sections)
+        section_ends = {span.section_id: span.end_block for span in sections}
         for index, block in enumerate(blocks):
             if block.kind != "table" or block.table is None or block.block_id in excluded:
                 continue
@@ -574,11 +615,46 @@ class LearningAgent:
             if section is None:
                 warnings.append(f"table {block.block_id}: no enclosing section for attachment")
                 continue
+            if index > section_ends.get(section, index):
+                # Trailing tables past the last statutory unit (e.g. forms in a
+                # rules document handled by _form_table_attachments).
+                continue
             current = attachments.get(section, "")
             if len(current) + len(markdown) > 20000:
-                warnings.append(f"table {block.block_id}: attachment size cap reached")
+                skipped[section] = skipped.get(section, 0) + 1
                 continue
             attachments[section] = f"{current}\n\n{markdown}".strip() if current else markdown
+        for section, count in skipped.items():
+            warnings.append(f"section {section}: {count} table attachment(s) skipped (size cap)")
+        return attachments
+
+    def _form_table_attachments(
+        self,
+        doc: SourceDocument,
+        forms: list[FormSpan],
+        warnings: list[str],
+    ) -> dict[str, str]:
+        """Render tables inside each ``FORM NO.`` span and attach them (bounded)."""
+        attachments: dict[str, str] = {}
+        skipped: dict[str, int] = {}
+        starts = sorted((form.start_block, form.form_no) for form in forms)
+        ends = {form.form_no: form.end_block for form in forms}
+        for index, block in enumerate(doc.blocks):
+            if block.kind != "table" or block.table is None:
+                continue
+            form_no = _section_for_block(starts, index)
+            if form_no is None or index > ends[form_no]:
+                continue
+            markdown = render_table_markdown(block.table.grid)
+            if not markdown:
+                continue
+            current = attachments.get(form_no, "")
+            if len(current) + len(markdown) > 20000:
+                skipped[form_no] = skipped.get(form_no, 0) + 1
+                continue
+            attachments[form_no] = f"{current}\n\n{markdown}".strip() if current else markdown
+        for form_no, count in skipped.items():
+            warnings.append(f"form {form_no}: {count} table attachment(s) skipped (size cap)")
         return attachments
 
     def _record_ledger_items(

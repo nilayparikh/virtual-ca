@@ -184,3 +184,61 @@ def test_pages_dict_preferred_for_page_count(tmp_path: Path) -> None:
     path.write_text(json.dumps(minimal), encoding="utf-8")
     doc = SourceBundleLoader().load_file(path)
     assert doc.page_count == 2
+
+
+def test_docling_list_markers_are_restored_without_duplication(tmp_path: Path) -> None:
+    payload = {
+        "schema_name": "DoclingDocument",
+        "origin": {"filename": "Income-Tax-Act-2025.pdf"},
+        "body": {
+            "children": [{"$ref": f"#/texts/{index}"} for index in range(5)],
+        },
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "label": "list_item",
+                "marker": "2.",
+                "text": "In this Act, unless the context otherwise requires-",
+                "prov": [{"page_no": 1}],
+            },
+            {
+                "self_ref": "#/texts/1",
+                "label": "list_item",
+                "marker": "(a)",
+                "text": "clause body",
+                "prov": [{"page_no": 1}],
+            },
+            {
+                "self_ref": "#/texts/2",
+                "label": "list_item",
+                "marker": "2.",
+                "text": "2. Already marked body",
+                "prov": [{"page_no": 1}],
+            },
+            {
+                "self_ref": "#/texts/3",
+                "label": "text",
+                "marker": "",
+                "text": "No marker body",
+                "prov": [{"page_no": 1}],
+            },
+            {
+                "self_ref": "#/texts/4",
+                "label": "list_item",
+                "marker": 7,
+                "text": "Non-string marker ignored",
+                "prov": [{"page_no": 1}],
+            },
+        ],
+    }
+    path = tmp_path / "markers.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    doc = SourceBundleLoader().load_file(path)
+    texts = [block.text for block in doc.blocks]
+    assert texts == [
+        "2. In this Act, unless the context otherwise requires-",
+        "(a) clause body",
+        "2. Already marked body",
+        "No marker body",
+        "Non-string marker ignored",
+    ]

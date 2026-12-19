@@ -9,10 +9,14 @@ import httpx
 import pytest
 
 from virtual_ca.clients.embeddings import (
+    EMBEDDING_CHARS_PER_TOKEN,
+    EMBEDDING_MAX_REQUEST_TOKENS,
     EmbeddingsClient,
     EmbeddingsHTTPStatusError,
     EmbeddingsResponseError,
     EmbeddingsTransportError,
+    estimate_embedding_tokens,
+    plan_embedding_batches,
 )
 from virtual_ca.config import Settings
 
@@ -187,3 +191,68 @@ async def test_close_only_closes_owned_client() -> None:
         assert client.dim == 2560
     assert owned._client.is_closed
     await injected.aclose()
+
+
+def test_estimate_embedding_tokens_is_conservative() -> None:
+    assert estimate_embedding_tokens("") == 1
+    assert estimate_embedding_tokens("a") == 1
+    assert estimate_embedding_tokens("a" * (EMBEDDING_CHARS_PER_TOKEN * 5)) == 5
+
+
+def test_plan_embedding_batches_respects_count_budget_and_order() -> None:
+    texts = ["one", "two", "three", "four", "five"]
+    batches = plan_embedding_batches(
+        texts, batch_size=2, max_request_tokens=EMBEDDING_MAX_REQUEST_TOKENS
+    )
+    assert batches == [["one", "two"], ["three", "four"], ["five"]]
+
+
+def test_plan_embedding_batches_splits_on_token_budget() -> None:
+    # 6 chars -> 2 tokens each; budget 4 tokens fits exactly two inputs per request.
+    batches = plan_embedding_batches(
+        ["aaaaaa", "bbbbbb", "cccccc", "dddddd"], batch_size=10, max_request_tokens=4
+    )
+    assert batches == [["aaaaaa", "bbbbbb"], ["cccccc", "dddddd"]]
+
+
+def test_plan_embedding_batches_truncates_oversized_texts() -> None:
+    max_tokens = 5
+    oversized = "x" * (max_tokens * EMBEDDING_CHARS_PER_TOKEN + 7)
+    batches = plan_embedding_batches(
+        ["small", oversized], batch_size=10, max_request_tokens=max_tokens
+    )
+    assert len(batches) == 2
+    assert batches[0] == ["small"]
+    assert batches[1][0] == oversized[: max_tokens * EMBEDDING_CHARS_PER_TOKEN]
+    assert len(batches[1][0]) == 15
+
+
+def test_plan_embedding_batches_rejects_nonpositive_batch_size() -> None:
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        plan_embedding_batches(["a"], batch_size=0)
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        plan_embedding_batches(["a"], batch_size=-1)
+
+
+async def test_embed_documents_splits_requests_by_token_budget() -> None:
+    # Each 48,000-char input estimates ~16k tokens: two together exceed 30k.
+    first = "a" * 48_000
+    second = "b" * 48_000
+    calls: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        inputs = payload["input"]
+        calls.append(inputs)
+        data = [
+            {"embedding": [1.0, 0.0, 0.0, 0.0] if text.startswith("a") else [0.0, 1.0, 0.0, 0.0]}
+            for text in inputs
+        ]
+        return httpx.Response(200, json={"data": data})
+
+    settings = make_settings(embedding_dim=4, embedding_batch_size=64)
+    client = make_client(settings, handler)
+    vectors = await client.embed_documents([first, second])
+    assert [len(call) for call in calls] == [1, 1]
+    assert calls == [[first], [second]]
+    assert vectors == [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]

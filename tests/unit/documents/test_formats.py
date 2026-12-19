@@ -64,6 +64,14 @@ def test_unwrap_bounded_depth_and_missing() -> None:
         ("income-tax-act-1961.pdf", ("ITA_1961", "bare_act", "repealed", 1961)),
         ("Income Tax Rules, 2026.pdf", ("ITR_2026", "rules", "in_force", 2026)),
         ("Income-tax Rules 1962.pdf", ("ITR_1962", "rules", "repealed", 1962)),
+        (
+            "Income_Tax_Act_2025_as_amended_by_FA_Act_2026.pdf",
+            ("ITA_2025", "act_document", "in_force", 2025),
+        ),
+        (
+            "En-Notified-IT-Rules-2026-20-03-2026.pdf",
+            ("ITR_2026", "rules", "in_force", 2026),
+        ),
     ],
 )
 def test_infer_metadata_from_filename(filename: str, expected: tuple[str, str, str, int]) -> None:

@@ -12,14 +12,22 @@ memory (knowledge graph + vectors + full-text search); the Serving Agent draws o
 the very next question — no retraining or redeployment — so answers reflect the newly learned
 material with citations and deterministic verification.
 
-> **Educational use only — not for production or real-life use.** This project is provided for
-> educational and research purposes only. It does not provide legal, tax, or professional advice,
-> and should not be used in production or for any real-life tax, compliance, or financial decision.
-> The software and its outputs are provided **"as is"**, without warranty of any kind, express or
-> implied, including merchantability, fitness for a particular purpose, accuracy, and
-> non-infringement. The authors and contributors accept no liability for any loss or damage
-> arising from its use. Always verify against official statutory sources and consult a qualified
-> professional before relying on any output.
+> **Project notices**
+>
+> - **Archive only — not maintained.** This repository is a scoped-down proof of concept derived
+>   from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
+>   it. There is no support, roadmap, or update commitment; issues and pull requests may not be
+>   reviewed.
+> - **Educational use only — not for production or real-life reliance.** Provided under the
+>   [MIT License](LICENSE.md) "as is", without warranty of any kind. It does not provide legal,
+>   tax, or professional advice; always verify against official statutory sources and consult a
+>   qualified professional before relying on any output.
+> - **Reduced, hardcoded reference implementation.** Commercially sensitive code and practices
+>   were removed and replaced with hardcoded simplifications, especially around LLM-based graph
+>   construction and enrichment in the Learning Agent. Validation is now static/deterministic;
+>   originally it was implemented with a custom LoRA based on IBM Granite Guardian. Other
+>   adjustments keep the example lightweight and easy to learn. The hardcoding is intentional, not
+>   a production defect.
 
 ## Continuous Learning Agent
 
@@ -286,6 +294,40 @@ The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.session()`,
 For automation, `LearningAgent` and `ServingAgent` are also available directly under
 `virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
 
+## Tests & benchmarks
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json
+```
+
+- **Tests:** **410 passed, 2 skipped** (412 collected; the 2 skips are live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`); `ruff` check/format and strict `mypy` are clean.
+- **Golden eval:** all **17 gates pass** — synthetic retrieval **Hit@8 1.000 (34/34)**, reference
+  ITA_2025 bundle **Hit@8 0.963 (26/27)** with **mapping-pair recall 1.000 (17/17)**, and gov
+  Income-tax Rules 2026 / Forms / Schedules **Hit@8 1.000 (13/13)**; sub-200 ms p95 retrieval in
+  the offline 64-dim lexical-embedding proxy.
+- **Real-bundle learning:** proprietary ITA_2025 reference bundle **536/536 mapping rows**
+  (43 rotated tables safely excluded, **0 rejected**), bare Act **536/536 sections** and 16
+  schedules (**0 rejected**), and Rules 2026 **333 rules / 138 forms** (deterministic core
+  0 rejected; `--llm auto` enrichment: **2,169 accepted** proposals → 1,039 table facts and 320
+  rule summaries, with **357 rejected / 26 review** proposals gated before commit in a 383-item
+  review queue — 292 output-token truncations plus evidence-quote, schema and identifier
+  validation failures; nothing unvalidated is committed).
+
+**Why these benchmarks perform well on legal and complex structured documents:** deterministic
+parsing owns statutory structure (mappings, sections, rules, provisos/explanations, nested clauses,
+forms) and excludes degraded tables rather than guessing; Small-to-Big child retrieval hydrates
+parent sections and siblings; hybrid vector + BM25 FTS5 + RRF retrieval adds title boosts,
+deterministic citation seeds (section/rule/form/schedule), mapping-aware dual seeds and typed graph
+expansion; contextual LLM enrichment stays behind schema/UID/evidence/numeric validation gates; and
+deterministic verification enforces citations, mapping flags and honest stub disclosure. That
+structure-aware hybrid GraphRAG design — not dense similarity alone — is why exact legal identifiers,
+crosswalks, provisos and rule/form lookups stay accurate even with a tiny offline embedder.
+
+See [BENCHMARK.md](BENCHMARK.md) for the full test, evaluation, real-bundle learning breakdown,
+commands and methodology.
+
 ## Official references
 
 - OpenAI-compatible Chat Completions API: <https://platform.openai.com/docs/api-reference/chat>
@@ -293,3 +335,14 @@ For automation, `LearningAgent` and `ServingAgent` are also available directly u
 - ChromaDB Python client: <https://docs.trychroma.com/reference/python/client>
 - SQLite FTS5: <https://www.sqlite.org/fts5.html>
 - NetworkX JSON graph (node-link): <https://networkx.org/documentation/stable/reference/readwrite/json_graph.html>
+
+## License
+
+This project is licensed under the **MIT License**. See [LICENSE.md](LICENSE.md) for the full
+license text, or read the canonical license at <https://opensource.org/license/mit>.
+
+The MIT License applies to the code and artifacts in this repository. Archive and
+not-maintained status describe the project's maintenance posture only; they do not limit the
+rights granted by the license.
+
+Copyright © 2026 Nilay Parikh.

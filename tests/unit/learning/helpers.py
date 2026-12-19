@@ -64,7 +64,7 @@ def identify_prompt(payload: dict[str, Any]) -> str:
         return "table_classifier_v1"
     if "extract self-contained structured facts" in system:
         return "table_facts_v1"
-    if "enrich one Indian income-tax statutory section" in system:
+    if "enrich one Indian income-tax statutory unit" in system:
         return "section_enricher_v1"
     return "unknown"
 

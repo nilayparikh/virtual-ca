@@ -1,6 +1,6 @@
 """Running-header/footer and page-number furniture stripping.
 
-Patterns are calibrated to the reference bundle (``Direct Taxes Committee``,
+Patterns are calibrated to proprietary publication bundles (committee/imprint lines,
 ``[Sec a-b]``, ``CH. ...``, ``Income-tax Act, 2025 [Sec ...]`` running titles,
 standalone page numbers). ``page_header``/``page_footer`` Docling labels are
 skipped by the loader itself.

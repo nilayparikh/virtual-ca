@@ -18,11 +18,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from virtual_ca.config import Settings
+from virtual_ca.documents.formats import load_metadata_json
 from virtual_ca.documents.loader import SourceBundleLoader
 from virtual_ca.learning.agent import LearningAgent
 from virtual_ca.storage.factory import create_storage
 
 BUNDLE = Path("data/examples/income-tax-act-2025-india/Income-Tax-Act-2025.json")
+_bundle_dir = BUNDLE.parent
+BUNDLE = next(
+    (candidate for candidate in (_bundle_dir / "bundle.json", BUNDLE) if candidate.is_file()),
+    _bundle_dir / "bundle.json",
+)
 KB = Path(".local_kb_learn_probe")
 
 
@@ -48,7 +54,8 @@ async def run() -> None:
     loader = SourceBundleLoader()
 
     start = time.time()
-    doc = loader.load_file(BUNDLE)
+    metadata = load_metadata_json(BUNDLE.parent / "metadata.json")
+    doc = loader.load_file(BUNDLE, metadata=metadata)
     print(f"load: {time.time() - start:.1f}s")
 
     agent = LearningAgent(

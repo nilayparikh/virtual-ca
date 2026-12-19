@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17T20:17:47.486600+00:00",
+  "generated_at": "2026-12-19T11:53:29.352044+00:00",
   "overall_passed": true,
   "gates": {
     "retrieval_hit_at_8": true,
@@ -17,14 +17,16 @@
     "learning_proposal_safety": true,
     "learning_no_rejects": true,
     "reference_hit_at_8": true,
-    "reference_mapping_pair_recall": true
+    "reference_mapping_pair_recall": true,
+    "gov_rule_form_schedule_hit_at_8": true
   },
   "metadata": {
     "golden_queries": 34,
     "dialogue_scripts": 5,
     "dialogue_turns": 10,
     "evaluation": "offline synthetic corpus (deterministic lexical embeddings + scripted LLM)",
-    "reference_bundle_evaluated": true
+    "reference_bundle_evaluated": true,
+    "gov_bundles_evaluated": true
   },
   "retrieval": {
     "hit_at_k": 1.0,
@@ -35,8 +37,8 @@
     "mapping_pair_recall": 1.0,
     "mapping_pairs_total": 9,
     "mapping_pairs_found": 9,
-    "query_p50_ms": 17.0,
-    "query_p95_ms": 24.8,
+    "query_p50_ms": 10.11,
+    "query_p95_ms": 12.05,
     "gate_passed": true,
     "per_category": {
       "conceptual": {
@@ -363,8 +365,8 @@
     "prompt_tokens": 48,
     "completion_tokens": 24,
     "estimated_cost_usd": 1.9e-05,
-    "latency_ms": 146.44,
-    "accepted_items": 27,
+    "latency_ms": 131.97,
+    "accepted_items": 29,
     "rejected_items": 0,
     "review_items": 0,
     "proposal_safety_rate": 1.0,
@@ -373,22 +375,22 @@
     "gate_passed": true
   },
   "reference_retrieval": {
-    "hit_at_k": 1.0,
-    "mrr": 0.9086419753086419,
+    "hit_at_k": 0.9629629629629629,
+    "mrr": 0.8901234567901234,
     "total": 27,
-    "hits": 27,
+    "hits": 26,
     "k": 8,
     "mapping_pair_recall": 1.0,
     "mapping_pairs_total": 17,
     "mapping_pairs_found": 17,
-    "query_p50_ms": 62.89,
-    "query_p95_ms": 131.16,
+    "query_p50_ms": 59.57,
+    "query_p95_ms": 92.29,
     "gate_passed": true,
     "per_category": {
       "direct_lookup": {
-        "hit_rate": 1.0,
+        "hit_rate": 0.9166666666666666,
         "total": 12.0,
-        "hits": 12.0
+        "hits": 11.0
       },
       "mapping_direct": {
         "hit_rate": 1.0,
@@ -409,6 +411,56 @@
         "hit_rate": 1.0,
         "total": 3.0,
         "hits": 3.0
+      }
+    },
+    "misses": [
+      {
+        "id": "ref-r2",
+        "question": "Define accountant under the Income-tax Act, 2025",
+        "expected": [
+          "ITA_2025:SEC:2"
+        ],
+        "retrieved": [
+          "ITA_2025:SEC:172",
+          "ITA_1961:SEC:92E",
+          "ITA_2025:SUB:402-10",
+          "ITA_2025:SUB:268-6",
+          "ITA_2025:SUB:45-10",
+          "ITA_2025:SUB:268-3-a-i",
+          "ITA_2025:SUB:275-10",
+          "ITA_2025:SUB:166-10"
+        ]
+      }
+    ],
+    "missed_mapping_pairs": []
+  },
+  "gov_retrieval": {
+    "hit_at_k": 1.0,
+    "mrr": 0.7692307692307693,
+    "total": 13,
+    "hits": 13,
+    "k": 8,
+    "mapping_pair_recall": 1.0,
+    "mapping_pairs_total": 0,
+    "mapping_pairs_found": 0,
+    "query_p50_ms": 86.62,
+    "query_p95_ms": 116.53,
+    "gate_passed": true,
+    "per_category": {
+      "form_lookup": {
+        "hit_rate": 1.0,
+        "total": 4.0,
+        "hits": 4.0
+      },
+      "rule_lookup": {
+        "hit_rate": 1.0,
+        "total": 5.0,
+        "hits": 5.0
+      },
+      "schedule_lookup": {
+        "hit_rate": 1.0,
+        "total": 4.0,
+        "hits": 4.0
       }
     },
     "misses": [],

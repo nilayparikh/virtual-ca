@@ -1,5 +1,8 @@
 # Example document bundles
 
+> **Archive only — not maintained.** This repository is a scoped-down proof of concept disclosed
+> as-is for learning and reuse; there is no support or update commitment.
+
 No document data is distributed with this repository: source documents are not redistributed due
 to infringement concerns, and the maintainers are not authorized to distribute training data
 sources. Place your own **eligible** offline post-Docling processed document bundles here for

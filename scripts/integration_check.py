@@ -42,7 +42,8 @@ from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.storage.factory import Storage, create_local_storage
 
 DEFAULT_FIXTURE = Path("tests/fixtures/docling_hierarchy.json")
-DEFAULT_REAL_BUNDLE = Path("data/examples/income-tax-act-2025-india/Income-Tax-Act-2025.json")
+# Directory form: learn_bundle loads the dir (metadata.json-aware), matching CLI behavior.
+DEFAULT_REAL_BUNDLE = Path("data/examples/income-tax-act-2025-india")
 
 ECHO_TOOL: dict[str, Any] = {
     "type": "function",

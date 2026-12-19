@@ -5,9 +5,16 @@
 > significant change, update the **Repository layout**, **Commands**, **Design invariants** (if
 > changed), and **Progress log** sections below in the same change.
 
-> **Educational use only:** this project is provided "as is", without warranty, for educational
-> and research purposes only; not for production or real-life legal/tax decisions. See
-> `README.md` for the full notice.
+> **Archive only — not maintained:** this repository is a scoped-down proof of concept derived
+> from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
+> it. There is no support, roadmap, or update commitment.
+>
+> **Educational use only:** this project is provided under the MIT License
+> (https://opensource.org/license/mit) "as is", without warranty, for educational and research
+> purposes only; not for production or real-life legal/tax decisions. See `README.md` and
+> `LICENSE.md` for the full notice.
+
+> **License:** MIT — see `LICENSE.md` (<https://opensource.org/license/mit>).
 
 ## Purpose
 
@@ -39,9 +46,9 @@ only network dependency.
 
 ## Current status
 
-- **Complete and verified.** All components are implemented and tested; storage is exclusively
-  all-local embedded (ChromaDB + NetworkX + SQLite). No Postgres/AGE/pgvector, Docker, database
-  server, or external serving process is part of the design.
+- **Complete, verified, and archive-only.** All components are implemented and tested; storage is
+  exclusively all-local embedded (ChromaDB + NetworkX + SQLite). No Postgres/AGE/pgvector, Docker,
+  database server, or external serving process is part of the design.
 - **Architecture v3.2 contract (docs/config):** offline post-Docling bundles; dual-loop Learning +
   Serving design; six design decisions (3 unified learning prompts: `table_classifier_v1`
   batched ≤ 10, `table_facts_v1`, `section_enricher_v1`; hard filters only deterministic metadata
@@ -96,8 +103,8 @@ only network dependency.
   hierarchy → extraction → validation → commit → ledger; `--dry-run`; unchanged re-learn = no-op,
   `--force` = 0 net change), `cli.py` learn/review/version. Reference-bundle deterministic
   regression: **536/536 mapping rows**, 566 `MAPS_FROM` edges, **43/43 rotated schedule tables
-  flagged degraded & excluded**, 493/536 body-section anchors with the rest reported, ~3,900
-  chunks, ~3,800 nodes/~6,100 edges, **0 rejected proposals**, idempotent.
+  flagged degraded & excluded**, 493/536 body-section anchors with the rest reported, 5,707
+  chunks, 6,706 nodes/8,982 edges, **0 rejected proposals**, idempotent.
 - **Learning Agent + LTM Commit:** `prompts/` registry (`PromptTemplate` with SHA-256 content
   hashes; 3 learning prompts `table_classifier_v1`, `table_facts_v1`, `section_enricher_v1`;
   `learning_prompts_version()` feeds run signatures/cache invalidation); `learning/proposals.py`
@@ -167,16 +174,18 @@ only network dependency.
   `get_chunk`, split mapping/stub disclosure, slot override history, repair-once unknown
   citation, stub rule disclosure, rolling summary; 10 labeled table-classification cases;
   scripted Learning Agent cost/safety/latency job; 27 reference-bundle queries (17 mapping
-  pairs); metrics runner (`python -m tests.eval.runner [--reference] [--json] [--report PATH]`)
-  and committed report `tests/eval/eval_report.json`.
+  pairs); 13 gov rules/forms/schedules queries (`gov_queries.json`, `build_gov_kb`); metrics
+  runner (`python -m tests.eval.runner [--reference] [--json] [--report PATH]`) and committed
+  report `tests/eval/eval_report.json`.
   - Metrics: synthetic retrieval **Hit@8 1.000 (34/34), MRR 0.919, mapping-pair recall 1.000
-    (9/9)**, query p50 ~17 ms; dialogue verification pass 1.000, citation resolution 1.000
+    (9/9)**, query p50 ~16 ms; dialogue verification pass 1.000, citation resolution 1.000
     (12/12), unsupported claim rate 0.000, mapping-flag completeness 1.000, stub disclosure
     accuracy 1.000, STM slot accuracy 1.000 (20/20), follow-up resolution 1.000 (1/1), hot-path
     within budget 1.000 (max 2 calls, 1 repair); table classification 1.000 (10/10); learning
-    proposal safety 1.000 (27 accepted / 0 rejected / 0 review, 4 LLM calls, 48/24 tokens,
-    ~$0.000019, ~146 ms); reference bundle **Hit@8 1.000 (27/27), MRR 0.909, mapping-pair
-    recall 1.000 (17/17)**, query p50 ~63 ms; all 16 gates pass.
+    proposal safety 1.000 (29 accepted / 0 rejected / 0 review, 4 LLM calls, 48/24 tokens,
+    ~$0.000019, ~148 ms); reference bundle **Hit@8 0.963 (26/27), MRR 0.890, mapping-pair
+    recall 1.000 (17/17)**, query p50 ~84 ms; gov Rules 2026/forms/schedules **Hit@8 1.000
+    (13/13), MRR 0.769**, query p50 ~113 ms; all 17 gates pass.
   - Tuning: FTS5 BM25 column weights (`title=5`, `context_header=2`, `markdown_content=1`);
     heuristic table classifier recognizes index vs toc, rate/slab cells, and compliance/form
     cells without captions. `structure_repair_v1` remains deferred/not needed (deterministic
@@ -191,7 +200,10 @@ only network dependency.
     qwen3.8-flash-next (16 models), JSON + echo_value tool call ok, embeddings 2560, mini learn
     completed (12 chunks, 2 LLM calls), query 9 blocks, live answer verified with 8 citations in
     3 hot-path calls / 0 repairs, session persisted.
-- **Verification:** **372 passed, 2 live-skipped**, ruff/format/mypy-strict clean, coverage **90%**.
+- **Verification:** **410 passed, 2 live-skipped**, ruff/format/mypy-strict clean, coverage **90%**.
+- **Live KB (`.local_kb`):** 3 documents committed (proprietary bundle → bare Act → Rules 2026) —
+  13,909 chunks = vectors, 15,768 nodes, 16,318 edges; Rules `--llm auto`: 2,169 accepted /
+  357 rejected / 26 review (383-item queue); see Progress log for detail.
 - `.env` exists locally (git-ignored) and holds the configured gateway key
   (`EMBEDDING_API_KEY`).
 - Gateway probes (live): `POST <LLM_BASE_URL>/chat/completions` with `qwen3.8-flash-next` works
@@ -236,10 +248,13 @@ only network dependency.
 
 ```text
 virtual-ca/
+├── LICENSE.md               # MIT License (https://opensource.org/license/mit)
 ├── ARCHITECTURE.md          # authoritative v3.2 design contract (do not silently diverge)
 ├── PROPOSAL.md              # v3.2 implementation blueprint (eval, prompt contracts, walkthroughs)
+├── PLAN.md                  # working plan + progress tracker (bundle-cleanup/gov-docs/export-import)
 ├── AGENTS.md                # this file — contributor guide + progress log
 ├── README.md                # user guide only (install/config/run Learning & Serving agents)
+├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
 ├── .env.example             # documented env vars; copy to .env
 ├── .gitignore               # ignores .env, .venv, .local_kb, data/examples/* (except README)
@@ -279,16 +294,18 @@ virtual-ca/
     ├── unit/                # offline tests: config, models, prompts, storage contracts/
     │                        # persistence/factory, clients (MockTransport), documents (loader/
     │                        # formats/furniture/tables/normalize/mapping-tables/segmentation),
-    │                        # learning (extractors/validator/proposal gates/agent/enrichment/
-    │                        # helpers), serving (analyzer/rrf/context/retrieval/tools/stm/
-    │                        # verifier/agent/cli/app), cli (learn/review), integration script
+    │                        # learning (extractors/validator/proposal gates/agent/chunks/
+    │                        # enrichment/helpers) + storage phase-2 merge/stub tests, serving
+    │                        # (analyzer/rrf/context/retrieval/tools/stm/verifier/agent/cli/app),
+    │                        # cli (learn/review), integration script
     ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1) + skipped-if-absent
-    │                        # reference-bundle regression (loader + deterministic learn +
-    │                        # auto dry-run limited + reference golden eval)
+    │                        # reference-bundle regression (proprietary bundle + gov act + gov rules;
+    │                        # loader + deterministic learn + auto dry-run limited + eval)
     ├── fixtures/            # tracked synthetic Docling/wrapped/Markdown fixtures + metadata.json
-    │                        # + mapping-glitch and hierarchy fixtures
-    └── eval/                # golden retrieval eval (34 synthetic + 27 reference queries),
-                             # multi-turn scripts, learning/table eval, runner, eval_report.json
+    │                        # + mapping-glitch/hierarchy/bare-act/rules fixtures
+    └── eval/                # golden retrieval eval (34 synthetic + 27 reference + 13 gov
+                             # rules/forms/schedules queries), multi-turn scripts, learning/table
+                             # eval, runner, eval_report.json
 ```
 
 ## Configuration rules
@@ -518,7 +535,7 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     (1..536) + title-before-number pattern is needed (simple `N. (1)` regex only finds ~321).
   - 490 prose blocks are mislabeled `code` (rendered as ``` fences in MD); treat both `text` and
     `code` labels as prose and build cleaned chunk Markdown from JSON, not the raw `.md`.
-  - Running headers/footers leak into body blocks (`Direct Taxes Committee` ×825, `[Sec a-b]` ×597,
+  - Running headers/footers leak into body blocks (committee imprint ×825, `[Sec a-b]` ×597,
     `CH. ...` ×302, `Income-tax Act, 2025 [Sec ...]` ×219, standalone page numbers). Strip via
     regex in addition to ignoring `page_header`/`page_footer` labels.
   - Footnotes are mostly `list_item`/`text` items like `"15 Rule 163, Income Tax Rules, 2026."` and
@@ -634,7 +651,7 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     `unwrap_docling` (bounded depth-5 recursive unwrap incl. JSON-string `json_content` +
     `md_content` extraction), `infer_metadata` (filename → origin.name → cover content, 4 statute
     patterns), `load_metadata_json` (unknown keys stored in `BundleMetadata.extra`).
-  - `documents/furniture.py`: reference-bundle patterns (`Direct Taxes Committee`, `[Sec ...]`,
+  - `documents/furniture.py`: reference-bundle patterns (committee imprint lines, `[Sec ...]`,
     standalone `CH. ...`, `Income-tax Act, 2025 [Sec ...]` running titles), leading/trailing
     standalone page-number lines, page-number-only detection, Markdown image-ref stripping.
   - `documents/tables.py`: `build_grid` (prefers expanded `data.grid`; falls back to
@@ -813,6 +830,149 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
   - Documented that document data / `/data` is not distributed due to infringement concerns and
     lack of authorization to distribute training sources; users must supply their own eligible
     dataset and run the Learning Agent. Updated `data/examples/README.md` and prerequisites.
+- **2026-12-18 — MIT License**
+  - Added canonical `LICENSE.md` (MIT License, Copyright (c) 2026 Nilay Parikh), recognized
+    automatically by GitHub.
+  - `pyproject.toml`: `license = "MIT"`, `license-files = ["LICENSE.md"]`, project URLs (incl.
+    License → https://opensource.org/license/mit), `LICENSE.md` in sdist include, build backend
+    `hatchling>=1.27` for PEP 639 license metadata.
+  - `README.md`: added License section linking `LICENSE.md` and
+    https://opensource.org/license/mit; reframed the educational-use notice as intent/disclaimer
+    consistent with MIT. Updated `ARCHITECTURE.md` and this file's notices.
+- **2026-12-18 — Archive-only disclosure**
+  - Added an archive/not-maintained warning to the top notices in `README.md`,
+    `ARCHITECTURE.md`, and this file: the repository is a scoped-down proof of concept derived
+    from original work, disclosed as-is for learning, extension, reuse, and benefit, with no
+    support/roadmap/update commitment.
+  - Clarified in the README License section that MIT applies to the code and artifacts and that
+    archive status describes maintenance posture only.
+  - `pyproject.toml`: Development Status classifier changed to `7 - Inactive`.
+- **2026-12-18 — Reduced/hardcoded reference-implementation notice**
+  - Documented in `README.md` only: commercially sensitive code and practices were removed and
+    replaced with hardcoded simplifications, especially around LLM-based graph construction and
+    enrichment in the Learning Agent; validation is now static/deterministic (originally
+    implemented with a custom LoRA based on IBM Granite Guardian), with other adjustments keeping
+    the example lightweight and easy to learn. The hardcoding is intentional, not a production
+    defect.
+  - Other documents keep their existing archive/educational notices unchanged.
+
+- **2026-12-18 — PLAN.md + Phase 0 proprietary-bundle cleanup**
+  - Added `PLAN.md` (working plan + progress tracker): proprietary-reference-bundle cleanup (Phase 0),
+    gov bare act/rules onboarding (Phase 1), learning-module accuracy improvements + domain
+    hardcoding (Phase 2), KB export/import capability (Phase 3), docs (Phase 4). Registered in
+    the repository layout above.
+  - Added one-off, hardcoded `data/examples/income-tax-act-2025-india/sanitize_bundle.py`
+    (git-ignored with the rest of `data/examples`; stdlib-only; never imported by the runtime —
+    the loader scans only top-level `*.json` excluding `metadata.json`). Removes book provenance:
+    front/back-matter pages 1–11 + 910, furniture blocks, running committee/imprint
+    footers, `origin.filename`/`binary_hash`, page-image URIs, pictures, and writes neutral
+    `bundle.json` + `metadata.json`; originals moved to `.sanitize-backup\` until user approval
+    (`--purge-backup`). Flags: `--apply`, `--force`, `--verify`, `--purge-backup`,
+    `--purge-original-zip`; default is a dry-run report.
+  - Applied + verified: loader smoke test clean (1 doc, ITA_2025, 2,235 blocks, pp. 12–908);
+    per-page block parity vs original loader output 890/890; deterministic learning dry-run
+    parity — identical counts (536 mappings, 566 `MAPS_FROM`, 43 degraded tables, 3,973 chunks,
+    4,989 nodes, 7,248 edges, 0 rejected); zero blocklist hits for publisher/institution/author terms.
+    Pending user validation of `bundle.json` before purge + re-learn. No `src/` code changes.
+- **2026-12-18 — Phase 1: gov act/rules onboarding + normalized-bundle re-learn**
+  - User approved the normalized bundle; purged `.sanitize-backup\` (originals deleted). The
+    original archive `data/examples/Income-Tax-Act-2025.zip` remains — user decision pending.
+  - Added `metadata.json` for `data/examples/income-tax-bare-2025-india/act` (ITA_2025,
+    effective 2026-04-01) and `.../rules` (ITR_2026, effective 2026-03-20) — filename-based
+    inference does not match either gov filename.
+  - Gazette furniture: no new patterns needed — all gov furniture-layer blocks (17 act / 2,445
+    rules) carry `page_header`/`page_footer` labels already skipped by the loader; body scans
+    show no gazette/`(Contd. on page N)` leakage into body blocks.
+  - Updated reference-bundle consumers to load `bundle.json` + dir `metadata.json` (fallback to
+    the raw filename for non-normalized checkouts): `tests/integration/test_reference_bundle.py`
+    (302 tables, 232 tables_classified expectations), `tests/eval/reference.py`,
+    `scripts/learn_reference_bundle.py`, `scripts/probe_reference_bundle.py`,
+    `scripts/integration_check.py` (dir-based default). All consumers read `metadata.json` when
+    present instead of relying on filename inference.
+  - Re-learned the normalized proprietary bundle into a fresh `.local_kb` (`--llm off`): 536 mappings,
+    566 `MAPS_FROM`, 43 degraded tables, 3,973 chunks, 4,989 nodes, 7,248 edges, 3,968/3,973
+    embeddings (5 oversized chunks exceed the gateway 32k-token batch limit — dynamic batch
+    sizing deferred to Phase 2); `query` smoke OK. LLM enrichment deferred to Phase 2 (prompt
+    rework) to avoid paying twice.
+  - Baseline dry-run measurement on gov docs (temp KB, no commit): bare act anchors **341/536**
+    sections; rules doc yields **8** units — both require the Phase 2 segmentation/extractor work
+    (bare-act title-stitch, rule-unit parsing), so act/rules are not committed to the KB yet.
+  - Verification: 369 unit+integration tests pass; reference golden eval all gates pass;
+    ruff/format/mypy clean. `PLAN.md` tracker updated (Phases 0-1).
+- **2026-12-18 - Phase 2: learning-module accuracy improvements + gov docs learned**
+  - **Segmentation (`documents/segmentation.py`):** `segment_bare_units` (preceding
+    `section_header` title, `N. Title` header candidates, gap-fill/title adoption, expected-sequence
+    coverage report), `segment_rule_units` (rules region ends at first `FORM NO.`/`APPENDIX`;
+    run-in `N. Title.-` rules; monotonic numbered candidates + title-only candidates; expected
+    sequence), `detect_forms` (`FORM NO.` spans + first descriptive title before table/body),
+    `first_rule_region_boundary`, `stitch_chapter_titles`, ordinal schedules (`THE FIRST SCHEDULE`
+    → `SCH I`; deduped by roman; uppercase-only to avoid prose false positives), nested clause
+    splitting (letter chains + roman sub-clauses `(a)`→`(i)` with parent chain `s1-a`),
+    `resolve_sub_units` (duplicate-safe deterministic `-2`/`-3` UIDs + latest-parent resolution,
+    shared by chunks/extractors; 0 duplicate/dangling on act/rules/reference bundle). Bare Act:
+    **536/536 sections**, 22 chapters, 16 schedules; Rules 2026: **333 rules + 138 forms**,
+    0 missing-coverage warnings.
+  - **Loader/extraction (`documents/loader.py`, `learning/extractors.py`, `chunks.py`,
+    `agent.py`):** restore Docling list `marker` into canonical block text (no duplication);
+    Rule/Form vertices + `CONTAINS` (statute→rule/form; `rule_no`/`form_no`/`description`);
+    per-statute default cross-ref targets (`ITR_2026` unqualified section refs → `ITA_2025:SEC:*`);
+    footnote regex variants (`1.` numbering, `Renumbered`, `Substituted for`) + `Renumbered as`
+    amendment edges; `unit_kind` threading through learning pipeline; rule chunks (context header
+    `Title — Rule N, ...`), form chunks (`entity_type=form`, `FORM:<no>`, descriptive title
+    `Form No. N: <description>`, hierarchy statute→form, table attachments); capped table
+    attachments with per-section/form aggregated warnings; `formats._STATUTE_PATTERNS` handles
+    underscores / `IT-Rules` gov filenames.
+  - **Embeddings (`clients/embeddings.py`):** `estimate_embedding_tokens` (3 chars/token),
+    `plan_embedding_batches` (`EMBEDDING_MAX_REQUEST_TOKENS=30_000`, count cap, token split,
+    oversized single text truncated, order preserved), budgeted `embed_documents`; fixes the
+    gateway 32k-token batch failures (3,968/3,973 reference-bundle shortfall). Embedding failure handling in
+    `learning/committer.py` continues remaining slices and aggregates failures in one warning.
+  - **Storage invariants:** `storage/local/networkx.py` `_merge_node` stub no-downgrade (full-text
+    node never downgraded by stub, keeps title/rule_no/section_number/kind/anchor/roman/form_no/
+    source_page and Rule/Form label, updates provenance); `storage/local/fts.py`
+    `merge_chunk_metadata` (deterministic re-learn over LLM-enriched chunk keeps LLM
+    header/applicability/method/model/prompt/confidence, ORs `has_full_text`, unions `source_uids`,
+    prefers incoming deterministic mapping fields, replaces content/title/page/doc).
+  - **Enrichment (`prompts/learning.py`, `learning/enrichment.py`):** `section_enricher_v1`
+    generalized to "enrich one Indian income-tax statutory unit" with `unit_kind` in user payload;
+    rule memory-note UIDs `ITR_2026:MEM:RULE-<n>-summary`; unit label/prefix handling. Prompt
+    template content hash changes run signature automatically.
+  - **Serving verifier (`serving/verifier.py`):** loaded rule/form chunks treated as full text
+    (`has_full_text and not stub` override stale graph stub nodes); stub disclosure fires only for
+    genuinely missing text (e.g. `ITR_1962`); ITR `SUB/PROV/EXPL` UIDs map to rule identifier;
+    rule/form/schedule allowed identifiers include entity type + section_number.
+  - **Tests/eval/fixtures:** new `docling_bare_act.json` / `docling_rules.json`; tests added for
+    embedding budgeting, loader markers, bare-act/rules/forms/ordinal schedules/nested clauses/
+    `resolve_sub_units`, Rule/Form extractors + chunks, FTS metadata merge, NetworkX no-downgrade,
+    serving loaded-rule/form vs genuine stub, gov act/rules integration regression, and
+    `test_chunks.py`; `gov_queries.json` + `build_gov_kb` / gov eval section in runner
+    (`gov_rule_form_schedule_hit_at_8` gate); `BENCHMARK.md` added + brief README results section.
+  - **Verification:** **410 passed, 2 skipped** (live gateway gate); coverage **90%**; ruff
+    check/format + mypy strict clean; golden eval **all 17 gates pass** — synthetic Hit@8 1.000
+    (34/34) MRR 0.919; reference ITA_2025 Hit@8 0.963 (26/27) MRR 0.890 mapping-pair recall 1.000
+    (17/17); gov rules/forms/schedules Hit@8 1.000 (13/13) MRR 0.769; max p95 116.5 ms; integration
+    reference regression 7 passed.
+  - **Live `.local_kb`:** 3 documents committed in order proprietary bundle → bare Act → Rules
+    2026: 13,909 chunks = 13,909 vectors, 15,768 nodes, 16,318 edges (536 sections, 333 rules,
+    138 forms, 16 schedules, 1,039 table facts, 1,359 memory notes, 1,175 unique concepts).
+    Proprietary bundle `--llm off --force` (5,707 chunks/vectors; 6,706 nodes; 8,982 edges;
+    536 mappings; 566 `MAPS_FROM`; 43 degraded tables excluded; 0 rejected) and bare Act
+    `--llm off` (7,577 chunks/vectors; 7,670 nodes; 10,000 edges; 536 sections, 22 chapters,
+    16 schedules, 7,025 sub-units, 2,337 cross-references, 7 cross-ref-cap warnings, 0 rejected).
+    Rules `--llm auto`: initial pass made 1,198 LLM calls (85 classifier batches, 779 table-fact
+    calls, 334 rule-enrichment calls; 1,591,543 prompt / 3,841,775 completion tokens, ~$2.16),
+    then failed at graph commit because `_accept_table_fact`/evidence lookup used `ITR_2026:SEC:*`
+    targets for a rules document. Fixed both to use `RULE` when `unit_kind == "rule"`
+    (`learning/enrichment.py`, `learning/agent.py`) + regression test
+    `test_rule_table_fact_targets_rule_uid_not_section_uid`; retry `--llm auto --force` replayed
+    all 1,198 responses from LLM cache (0 new calls) and committed: 5,538 chunks/vectors, 6,983
+    nodes, 8,390 edges, 333 rules, 138 forms, 3,708 sub-units, 1,123 cross-references, 1,039
+    table facts, 53 table links, 1,443 accepted concept links (1,175 unique Concept nodes in KB),
+    1,359 memory notes, 320 rules enriched / 1 skipped, 2,169 accepted / 357 rejected / 26 review
+    proposals (383-item review queue; 292 rejections are 4,096-token output truncations, 65 are
+    evidence-quote/schema/identifier validation failures), 8 table-size-cap warnings. Query
+    smoke (`ITR_2026` Rule 30) returned full-text blocks; grounded `ask` (Rule 43 → Form 24)
+    verification passed with citations.
 
 ## Delivery checklist
 

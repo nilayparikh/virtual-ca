@@ -24,9 +24,11 @@ from virtual_ca.documents.normalize import (
 )
 from virtual_ca.documents.segmentation import (
     ChapterSpan,
+    FormSpan,
     ScheduleSpan,
     SectionSpan,
     SubUnit,
+    resolve_sub_units,
 )
 from virtual_ca.models import GraphEdge, GraphNode, NodeLabel, SourceBlock, _Model
 
@@ -39,6 +41,8 @@ _NEW_STATUTE_NAMES = {
     "ITA_2025": "Income-tax Act, 2025",
     "ITR_2026": "Income-tax Rules, 2026",
 }
+# Unqualified "section X" references in these statutes target the paired Act.
+_DEFAULT_SECTION_STATUTE = {"ITR_2026": "ITA_2025"}
 
 _SECTION_REF_RE = re.compile(
     r"(?<!-)\bsections?\s+(?P<num>\d{1,3}[A-Z]{0,2}(?:-[A-Z]{1,4})?)"
@@ -61,12 +65,22 @@ _SCHEDULE_REF_RE = re.compile(r"\bSchedules?\s+(?P<roman>[IVXLCDM]{1,8})\b", re.
 _REMARK_SCHEDULE_RE = re.compile(r"Schedule\s+([IVXLCDM]{1,8})", re.IGNORECASE)
 
 _FOOTNOTE_RULE_RE = re.compile(
-    r"^\d+\s+Rule\s+(?P<num>\d{1,3}[A-Z]{0,2})\s*,\s*(?P<title>[^.\n]+)\.?",
+    r"^\d+\.?\s+Rule\s+(?P<num>\d{1,3}[A-Z]{0,2})\s*,\s*(?P<title>[^.\n]+)\.?",
     re.IGNORECASE,
 )
+# Bare-act amendment footnotes use "1." numbering and optional
+# "Substituted for "…"" qualifiers; the finance-act/date parts are shared.
 _FOOTNOTE_AMEND_RE = re.compile(
-    r"^\d+\s+(?P<verb>Substituted|Inserted|Omitted|Amended)\s+by\s+the\s+"
-    r"(?P<act>Finance\s+Act,?\s*(?P<year>\d{4}))"
+    r"^\d+\.?\s+"
+    r"(?P<verb>Substituted|Inserted|Omitted|Amended|Renumbered)"
+    r"(?:\s+for\s+[^,]+)?"
+    r"\s+by\s+the\s+(?P<act>Finance\s+Act,?\s*(?P<year>\d{4}))"
+    r"(?P<wef>,?\s*w\.?e\.?f\.?\s*(?P<date>\d{1,2}-\d{1,2}-\d{4}))?",
+    re.IGNORECASE,
+)
+_FOOTNOTE_RENUMBER_RE = re.compile(
+    r"^\d+\.?\s*(?:Shall\s+be\s+)?renumbered\s+as\s+(?P<what>[^b]+)"
+    r"\s+by\s+the\s+(?P<act>Finance\s+Act,?\s*(?P<year>\d{4}))"
     r"(?P<wef>,?\s*w\.?e\.?f\.?\s*(?P<date>\d{1,2}-\d{1,2}-\d{4}))?",
     re.IGNORECASE,
 )
@@ -100,13 +114,23 @@ def build_deterministic_graph(
     schedules: Sequence[ScheduleSpan],
     blocks: Sequence[SourceBlock],
     run_id: str,
+    unit_kind: str = "section",
+    forms: Sequence[FormSpan] = (),
 ) -> DeterministicGraph:
-    """Assemble the deterministic knowledge graph for one document."""
+    """Assemble the deterministic knowledge graph for one document.
+
+    ``unit_kind`` selects the statutory unit type (``section`` for Acts,
+    ``rule`` for Rules documents); ``forms`` adds ``Form`` vertices for
+    ``FORM NO.`` spans (rules documents).
+    """
     warnings: list[str] = []
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
     node_uids: set[str] = set()
     edge_ids: set[tuple[str, str, str, str]] = set()
+
+    unit_type = "RULE" if unit_kind == "rule" else "SEC"
+    unit_label: NodeLabel = "Rule" if unit_kind == "rule" else "Section"
 
     old_statute = _old_statute_for(statute_code, mapping_direction)
 
@@ -210,11 +234,12 @@ def build_deterministic_graph(
             or (span.title if span else None)
             or ""
         )
+        number_key = "rule_no" if unit_kind == "rule" else "section_number"
         node = GraphNode(
-            uid=make_uid(statute_code, "SEC", section_id),
-            label="Section",
+            uid=make_uid(statute_code, unit_type, section_id),
+            label=unit_label,
             properties=props(
-                section_number=section_id,
+                **{number_key: section_id},
                 title=title,
                 statute_code=statute_code,
                 source_page=(span.page_no if span else (mapping.page_no if mapping else None)),
@@ -225,39 +250,79 @@ def build_deterministic_graph(
         add_node(node)
         section_by_id[section_id] = node
         if not anchored:
-            warnings.append(f"section {section_id}: no body-text anchor found (mapping-table only)")
+            warnings.append(
+                f"{unit_kind} {section_id}: no body-text anchor found (mapping-table only)"
+            )
 
-    # Chapter → Section CONTAINS edges (positional assignment).
+    # Container → unit CONTAINS edges (positional chapter assignment for
+    # sections; rules are contained by the statute itself).
     for span in sections:
         containing_chapter = _chapter_containing(chapters, span.start_block)
         if containing_chapter is not None:
             add_edge(
                 GraphEdge(
                     source_uid=make_uid(statute_code, "CH", containing_chapter.roman),
-                    target_uid=make_uid(statute_code, "SEC", span.section_id),
+                    target_uid=make_uid(statute_code, unit_type, span.section_id),
+                    edge_type="CONTAINS",
+                    properties=props(),
+                )
+            )
+        elif unit_kind == "rule":
+            add_edge(
+                GraphEdge(
+                    source_uid=statute_uid(statute_code),
+                    target_uid=make_uid(statute_code, unit_type, span.section_id),
                     edge_type="CONTAINS",
                     properties=props(),
                 )
             )
 
-    # --- Sub-units (sub-sections, provisos, explanations, clauses) ------
+    # --- Form vertices (rules documents) --------------------------------
+    for form in forms:
+        add_node(
+            GraphNode(
+                uid=make_uid(statute_code, "FORM", form.form_no),
+                label="Form",
+                properties=props(
+                    form_no=form.form_no,
+                    title=form.title,
+                    description=form.description,
+                    statute_code=statute_code,
+                    source_page=form.page_no,
+                    stub=False,
+                    has_full_text=True,
+                ),
+            )
+        )
+        add_edge(
+            GraphEdge(
+                source_uid=statute_uid(statute_code),
+                target_uid=make_uid(statute_code, "FORM", form.form_no),
+                edge_type="CONTAINS",
+                properties=props(),
+            )
+        )
+
+    # --- Sub-units (sub-sections/sub-rules, provisos, explanations) ------
     for section_id in sorted(section_texts):
-        section_uid = make_uid(statute_code, "SEC", section_id)
+        section_uid = make_uid(statute_code, unit_type, section_id)
         span = next((s for s in sections if s.section_id == section_id), None)
-        for unit in sub_units_by_section.get(section_id, []):
-            unit_uid, unit_node = _sub_unit_node(
-                statute_code, section_id, unit, span, doc_id, run_id
+        for resolved in resolve_sub_units(
+            statute_code, section_id, section_uid, sub_units_by_section.get(section_id, [])
+        ):
+            unit_node = _sub_unit_node(
+                section_id,
+                resolved.unit,
+                resolved.uid,
+                span,
+                doc_id,
+                run_id,
             )
             add_node(unit_node)
-            parent_uid = (
-                _parent_sub_unit_uid(statute_code, section_id, unit)
-                if unit.parent_anchor is not None
-                else section_uid
-            )
             add_edge(
                 GraphEdge(
-                    source_uid=parent_uid,
-                    target_uid=unit_uid,
+                    source_uid=resolved.parent_uid,
+                    target_uid=resolved.uid,
                     edge_type="CONTAINS",
                     properties=props(),
                 )
@@ -318,7 +383,7 @@ def build_deterministic_graph(
 
     # --- CROSS_REFERENCES ----------------------------------------------
     for section_id in sorted(section_texts):
-        section_uid = make_uid(statute_code, "SEC", section_id)
+        section_uid = make_uid(statute_code, unit_type, section_id)
         text = section_texts[section_id]
         source_page = next((s.page_no for s in sections if s.section_id == section_id), None)
         emitted = 0
@@ -329,7 +394,7 @@ def build_deterministic_graph(
                 continue
             if emitted >= _MAX_XREF_TARGETS_PER_SOURCE:
                 warnings.append(
-                    f"section {section_id}: cross-reference cap "
+                    f"{unit_kind} {section_id}: cross-reference cap "
                     f"({_MAX_XREF_TARGETS_PER_SOURCE}) reached; rest skipped"
                 )
                 break
@@ -353,7 +418,7 @@ def build_deterministic_graph(
 
     # --- Footnotes: IMPLEMENTED_BY + AMENDED_BY ------------------------
     footnote_edges, footnote_warnings = _footnote_edges(
-        blocks, sections, statute_code, doc_id, run_id
+        blocks, sections, statute_code, doc_id, run_id, unit_type=unit_type
     )
     warnings.extend(footnote_warnings)
     for node, edge in footnote_edges:
@@ -389,29 +454,14 @@ def _chapter_containing(chapters: Sequence[ChapterSpan], block_index: int) -> Ch
 
 
 def _sub_unit_node(
-    statute_code: str,
     section_id: str,
     unit: SubUnit,
+    uid: str,
     span: SectionSpan | None,
     doc_id: str,
     run_id: str,
-) -> tuple[str, GraphNode]:
-    if unit.kind == "proviso":
-        uid = make_uid(statute_code, "PROV", f"{section_id}-{unit.anchor}")
-    elif unit.kind == "explanation":
-        uid = make_uid(statute_code, "EXPL", f"{section_id}-{unit.anchor}")
-    else:  # sub_section | clause
-        anchor = unit.anchor
-        if unit.parent_anchor is not None:
-            # Keep the container prefix for proviso/explanation clauses to
-            # avoid colliding with sub-section clause anchors.
-            anchor = (
-                f"{unit.parent_anchor[1:]}-{anchor}"
-                if unit.parent_anchor.startswith("s")
-                else f"{unit.parent_anchor}-{anchor}"
-            )
-        uid = make_uid(statute_code, "SUB", f"{section_id}-{anchor}")
-    return uid, GraphNode(
+) -> GraphNode:
+    return GraphNode(
         uid=uid,
         label="SubSection",
         properties={
@@ -426,15 +476,6 @@ def _sub_unit_node(
             "has_full_text": True,
         },
     )
-
-
-def _parent_sub_unit_uid(statute_code: str, section_id: str, unit: SubUnit) -> str:
-    anchor = unit.parent_anchor or ""
-    if anchor.startswith("p"):
-        return make_uid(statute_code, "PROV", f"{section_id}-{anchor[1:]}")
-    if anchor.startswith("e"):
-        return make_uid(statute_code, "EXPL", f"{section_id}-{anchor[1:]}")
-    return make_uid(statute_code, "SUB", f"{section_id}-{anchor[1:]}")
 
 
 def _extract_references(
@@ -454,10 +495,10 @@ def _extract_references(
         num = normalize_section_id(match.group("num"))
         if not num:
             continue
-        target_statute = statute_code
+        target_statute = _DEFAULT_SECTION_STATUTE.get(statute_code, statute_code)
         year_group = match.group("year")
         if year_group:
-            target_statute = _YEAR_TO_STATUTE.get(int(year_group), statute_code)
+            target_statute = _YEAR_TO_STATUTE.get(int(year_group), target_statute)
         target_uid = make_uid(target_statute, "SEC", num)
         results.append((target_uid, "section", match.group(0), evidence(match)))
 
@@ -530,6 +571,8 @@ def _footnote_edges(
     statute_code: str,
     doc_id: str,
     run_id: str,
+    *,
+    unit_type: str = "SEC",
 ) -> tuple[list[tuple[GraphNode, GraphEdge]], list[str]]:
     """IMPLEMENTED_BY (Rule footnotes) and AMENDED_BY (Finance-Act footnotes)."""
     out: list[tuple[GraphNode, GraphEdge]] = []
@@ -557,7 +600,7 @@ def _footnote_edges(
                 },
             )
             edge = GraphEdge(
-                source_uid=make_uid(statute_code, "SEC", section.section_id),
+                source_uid=make_uid(statute_code, unit_type, section.section_id),
                 target_uid=rule_uid,
                 edge_type="IMPLEMENTED_BY",
                 key=f"rule:{rule_num}",
@@ -574,8 +617,11 @@ def _footnote_edges(
             out.append((node, edge))
             continue
         amend_match = _FOOTNOTE_AMEND_RE.match(block.text.strip())
-        if amend_match and section is not None:
-            year = amend_match.group("year")
+        renumber_match = _FOOTNOTE_RENUMBER_RE.match(block.text.strip())
+        if (amend_match or renumber_match) and section is not None:
+            selected = amend_match or renumber_match
+            assert selected is not None
+            year = selected.group("year")
             act_uid = make_uid(f"FA_{year}", "STATUTE", f"FA_{year}")
             node = GraphNode(
                 uid=act_uid,
@@ -585,13 +631,13 @@ def _footnote_edges(
                     "learn_run_id": run_id,
                     "source_doc_id": doc_id,
                     "statute_code": f"FA_{year}",
-                    "title": amend_match.group("act").strip(),
+                    "title": selected.group("act").strip(),
                     "stub": True,
                     "has_full_text": False,
                 },
             )
             edge = GraphEdge(
-                source_uid=make_uid(statute_code, "SEC", section.section_id),
+                source_uid=make_uid(statute_code, unit_type, section.section_id),
                 target_uid=act_uid,
                 edge_type="AMENDED_BY",
                 key=f"amended:{year}",
@@ -599,8 +645,8 @@ def _footnote_edges(
                     "method": "deterministic",
                     "learn_run_id": run_id,
                     "source_doc_id": doc_id,
-                    "finance_act": amend_match.group("act").strip(),
-                    "effective_date": _normalize_date(amend_match.group("date")),
+                    "finance_act": selected.group("act").strip(),
+                    "effective_date": _normalize_date(selected.group("date")),
                     "reference_text": block.text.strip(),
                     "evidence": block.text.strip(),
                     "evidence_source": block.block_id,
@@ -615,7 +661,11 @@ def _footnote_edges(
 
 def _looks_like_footnote(block: SourceBlock) -> bool:
     text = (block.text or "").strip()
-    return bool(_FOOTNOTE_RULE_RE.match(text) or _FOOTNOTE_AMEND_RE.match(text))
+    return bool(
+        _FOOTNOTE_RULE_RE.match(text)
+        or _FOOTNOTE_AMEND_RE.match(text)
+        or _FOOTNOTE_RENUMBER_RE.match(text)
+    )
 
 
 def _last_section_before(sections: Sequence[SectionSpan], block_index: int) -> SectionSpan | None:

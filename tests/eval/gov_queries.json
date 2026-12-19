@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "description": "Gov bare act + rules golden retrieval queries (ITR_2026 rules/forms, ITA_2025 schedules). Skipped when the git-ignored bundles are absent.",
+  "cases": [
+    {
+      "id": "gov-rule-1",
+      "category": "rule_lookup",
+      "question": "What does Rule 5 prescribe for notification of a recognised stock exchange under section 2(92)?",
+      "expected_uids": ["ITR_2026:RULE:5"]
+    },
+    {
+      "id": "gov-rule-2",
+      "category": "rule_lookup",
+      "question": "Rule 11 fair market value of assets in certain cases",
+      "expected_uids": ["ITR_2026:RULE:11"]
+    },
+    {
+      "id": "gov-rule-3",
+      "category": "rule_lookup",
+      "question": "Rule 13 threshold for purposes of significant economic presence",
+      "expected_uids": ["ITR_2026:RULE:13"]
+    },
+    {
+      "id": "gov-rule-4",
+      "category": "rule_lookup",
+      "question": "Rule 163 conditions for furnishing return of income by persons other than a company or firm",
+      "expected_uids": ["ITR_2026:RULE:163"]
+    },
+    {
+      "id": "gov-rule-5",
+      "category": "rule_lookup",
+      "question": "Rule 26 cases in which payment exceeding ten thousand rupees may be made otherwise than by account payee cheque",
+      "expected_uids": ["ITR_2026:RULE:26"]
+    },
+    {
+      "id": "gov-form-1",
+      "category": "form_lookup",
+      "question": "What report is submitted in Form 10 by the prescribed authority after approval of scientific research programme under section 45(3)(c)?",
+      "expected_uids": ["ITR_2026:FORM:10"]
+    },
+    {
+      "id": "gov-form-2",
+      "category": "form_lookup",
+      "question": "Form 16 certificate of donation under section 45(4)(a) made to a research association, university, college or other institution",
+      "expected_uids": ["ITR_2026:FORM:16"]
+    },
+    {
+      "id": "gov-form-3",
+      "category": "form_lookup",
+      "question": "Form 24 audit report under section 59 for computation of royalty and fee for technical services in the case of a non-resident or foreign company",
+      "expected_uids": ["ITR_2026:FORM:24"]
+    },
+    {
+      "id": "gov-form-4",
+      "category": "form_lookup",
+      "question": "Form 3 certificate of an accountant under rule 7 for entity issuing zero coupon bond",
+      "expected_uids": ["ITR_2026:FORM:3"]
+    },
+    {
+      "id": "gov-sched-1",
+      "category": "schedule_lookup",
+      "question": "Schedule IX deduction for tea development account, coffee development account and rubber development account",
+      "expected_uids": ["ITA_2025:SCH:IX"]
+    },
+    {
+      "id": "gov-sched-2",
+      "category": "schedule_lookup",
+      "question": "Schedule VIII income not to be included in total income of political parties and electoral trusts",
+      "expected_uids": ["ITA_2025:SCH:VIII"]
+    },
+    {
+      "id": "gov-sched-3",
+      "category": "schedule_lookup",
+      "question": "Schedule XVI permitted modes of investment or deposits by a registered non-profit organisation",
+      "expected_uids": ["ITA_2025:SCH:XVI"]
+    },
+    {
+      "id": "gov-sched-4",
+      "category": "schedule_lookup",
+      "question": "Schedule XV deduction in respect of life insurance premia, contribution to provident fund, subscription to certain equity shares",
+      "expected_uids": ["ITA_2025:SCH:XV"]
+    }
+  ]
+}

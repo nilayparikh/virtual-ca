@@ -1,8 +1,13 @@
 # Virtual CA — Offline Dual-Loop Agentic GraphRAG Architecture (v3.2)
 
-> **Educational use only:** this project is provided "as is", without warranty, for educational
-> and research purposes only; do not use it in production or for real-life legal/tax decisions.
-> See `README.md` for the full notice.
+> **Archive only — not maintained:** this repository is a scoped-down proof of concept derived
+> from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
+> it. There is no support, roadmap, or update commitment.
+>
+> **Educational use only:** this project is provided under the MIT License
+> (https://opensource.org/license/mit) "as is", without warranty, for educational and research
+> purposes only; do not use it in production or for real-life legal/tax decisions. See
+> `README.md` and `LICENSE.md` for the full notice.
 
 > **Status:** Authoritative design contract. v3.1 folded the accepted v3 proposal fixes (unified
 > prompt budget, soft applicability filtering, low-latency serving hot path, Small-to-Big
@@ -99,7 +104,7 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
 - **Labels are advisory:** `text` and `code` are both prose (prose is often mislabeled `code`);
   `section_header` is unreliable (only cover/TOC/chapter/`Table` in reference bundle).
 - **Furniture stripped:** ignore `page_header`/`page_footer` AND regex-strip embedded running
-  headers/footers in prose (`Direct Taxes Committee`, `[Sec a-b]`, `CH. ...`, statute running
+  headers/footers in prose (committee imprint lines, `[Sec a-b]`, `CH. ...`, statute running
   titles, standalone page numbers).
 - **Cleaned Markdown** generated from JSON blocks (no code fences/image refs) for chunks and
   display; raw `.md` only fallback/cross-check.
