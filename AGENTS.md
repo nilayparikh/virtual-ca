@@ -1019,7 +1019,11 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     `_close_for_transfer`/`_reopen_owned_storage` in `finally`); `cli.py` adds `export-kb`
     (`--sessions`/`--no-sessions` default exclude, `--json`) and `import-kb` (`--force`,
     `--dry-run`, `--json`) parsers + `run_export_kb_command`/`run_import_kb_command` with
-    structured text/JSON output and error exit codes.
+    structured text/JSON output and error exit codes. Manifest (`kb_meta.json`) is a simple JSON
+    retaining expected import configuration (format/schema/package/chromadb versions, collection,
+    embedding dim/model, LLM model, session flag, counts); `embedding_model` mismatch rejects
+    before target change, while package-version/LLM-model differences warn (README includes a
+    sample manifest).
   - Tests: new `tests/unit/storage/test_transfer.py` (21 tests covering directory/zip round
     trips, stats/query parity, unchanged learn skip, forced re-learn with 5 cache hits / 0 LLM
     calls, sessions include/exclude/external/nested, dry-run/force/empty target, export/import
@@ -1032,6 +1036,14 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     import section + caveats + facade methods + bundle-hygiene note + counts, `ARCHITECTURE.md`
     merge/upsert policies, KB export/import/portability (§4.5), CLI/library, status, `BENCHMARK.md`
     counts/coverage note, this file (status/layout/commands/invariants/checklist).
+  - **Live gate check (2026-12-19):** exported the real 3-doc `.local_kb` (358.2 MB,
+    `contains_sessions=false`); `kb_meta.json` matched runtime (`chromadb_version=1.5.9`,
+    `package_version=0.1.0`, `schema_version`/`format_version=1`, `collection_name=statutory_chunks`,
+    `embedding_dim=2560`, models, counts 13,909 chunks/vectors, 15,768 nodes, 16,318 edges,
+    1,201 LLM cache, 383 review items, 0 sessions); tampered `chromadb_version=0.0.0` rejected
+    with `KBTransferError` before target creation; import into fresh target matched all stats
+    (3 documents, 536 sections, 333 rules, 138 forms, 16 schedules) with zero warnings; temp
+    artifacts cleaned.
   - **Verification:** **435 passed, 2 skipped** (437 collected; live-gateway tests gated on
     `VIRTUAL_CA_LIVE=1`); coverage **90%** (8,070 statements, 593 missed); `ruff check .`,
     `ruff format --check .` (140 files), `mypy` strict (51 source files) clean; golden eval
