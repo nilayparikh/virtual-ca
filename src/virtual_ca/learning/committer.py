@@ -96,22 +96,38 @@ class MemoryCommitter:
                     "no embedding client available; vector store was not updated"
                 )
             else:
+                failed_chunks = 0
+                failed_slices = 0
+                first_error: str | None = None
                 for start in range(0, len(chunk_list), EMBED_SLICE_SIZE):
                     batch = chunk_list[start : start + EMBED_SLICE_SIZE]
                     texts = [embedding_text(chunk) for chunk in batch]
                     try:
                         vectors = await embeddings.embed_documents(texts)
                     except (EmbeddingsError, ValueError) as exc:
-                        remaining = len(chunk_list) - start
-                        message = (
-                            f"embedding failed ({remaining} chunk(s) not vector-indexed): {exc}"
+                        failed_chunks += len(batch)
+                        failed_slices += 1
+                        if first_error is None:
+                            first_error = str(exc)
+                        logger.warning(
+                            "embedding slice %d:%d failed (%d chunk(s)): %s",
+                            start,
+                            start + len(batch),
+                            len(batch),
+                            exc,
                         )
-                        logger.warning(message)
-                        result.warnings.append(message)
-                        break
+                        continue
                     normalized = [l2_normalize(vector) for vector in vectors]
                     self._vector.upsert(batch, normalized)
                     result.embedded += len(batch)
+                if failed_chunks:
+                    slice_note = f" across {failed_slices} slice(s)" if failed_slices > 1 else ""
+                    message = (
+                        f"embedding failed ({failed_chunks} chunk(s) not vector-indexed"
+                        f"{slice_note}): {first_error or 'unknown error'}"
+                    )
+                    logger.warning(message)
+                    result.warnings.append(message)
 
         self._graph.upsert_nodes(list(nodes))
         self._graph.upsert_edges(list(edges))

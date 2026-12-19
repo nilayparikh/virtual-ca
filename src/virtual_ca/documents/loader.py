@@ -215,6 +215,7 @@ def _blocks_from_docling(docling: dict[str, Any], warnings: list[str]) -> list[S
             return
         text = item.get("text")
         if isinstance(text, str):
+            text = _with_docling_marker(item, text)
             cleaned, removed = strip_furniture(text)
             cleaned = strip_page_number_edges(cleaned)
             for name in removed:
@@ -265,6 +266,27 @@ def _blocks_from_docling(docling: dict[str, Any], warnings: list[str]) -> list[S
     if skipped_empty:
         warnings.append(f"skipped {skipped_empty} furniture-only block(s)")
     return blocks
+
+
+def _with_docling_marker(item: dict[str, Any], text: str) -> str:
+    """Re-attach Docling's ``marker`` when it is absent from ``text``.
+
+    Docling stores list enumerators (``2.``, ``(1)``, ``(a)``) separately on
+    ``list_item`` items; its ``text`` omits them while ``orig`` includes them.
+    Canonical blocks keep the marker so statutory numbering survives loading.
+    """
+    marker = item.get("marker")
+    if not isinstance(marker, str):
+        return text
+    marker = marker.strip()
+    if not marker:
+        return text
+    stripped = text.lstrip()
+    if stripped.startswith(marker) and (
+        len(stripped) == len(marker) or stripped[len(marker)].isspace()
+    ):
+        return text
+    return f"{marker} {stripped}" if stripped else text
 
 
 def _is_table_item(item: dict[str, Any]) -> bool:

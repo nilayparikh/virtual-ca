@@ -317,3 +317,163 @@ def test_soft_warnings_regime_ay_mismatch_and_prior_only_law() -> None:
     )
     assert prior_only.passed is True
     assert any("prior-law" in warning for warning in prior_only.warnings)
+
+
+def test_loaded_rule_and_form_citations_need_no_stub_disclosure() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_2026:RULE:5",
+                label="Rule",
+                properties={"rule_no": "5", "has_full_text": True, "stub": False},
+            ),
+            GraphNode(
+                uid="ITR_2026:FORM:3CD",
+                label="Form",
+                properties={"form_no": "3CD", "has_full_text": True, "stub": False},
+            ),
+        ]
+    )
+    blocks = [
+        ContextBlock(
+            uid="ITR_2026:RULE:5",
+            statute_code="ITR_2026",
+            entity_type="rule",
+            title="Rule 5",
+            section_number="5",
+            markdown_content="Rule 5 prescribes the computation.",
+            has_full_text=True,
+            authority_tier="rules",
+        ),
+        ContextBlock(
+            uid="ITR_2026:FORM:3CD",
+            statute_code="ITR_2026",
+            entity_type="form",
+            title="Form No. 3CD",
+            section_number="3CD",
+            markdown_content="Form 3CD particulars of transactions.",
+            has_full_text=True,
+            authority_tier="forms",
+        ),
+    ]
+    report = verify_answer(
+        "Rule 5 applies and Form 3CD is prescribed [ITR_2026:RULE:5] [ITR_2026:FORM:3CD].",
+        blocks,
+        graph,
+    )
+    assert report.passed is True
+    assert report.checks["plaintext_mentions"] is True
+    assert report.checks["stub_disclosure"] is True
+    assert report.checks["strict_uid"] is True
+
+
+def test_genuinely_missing_prior_rule_stub_requires_disclosure() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_1962:RULE:5",
+                label="Rule",
+                properties={
+                    "rule_no": "5",
+                    "title": "Rule 5",
+                    "has_full_text": False,
+                    "stub": True,
+                },
+            )
+        ]
+    )
+    stub = stub_block_from_node(graph.get_node("ITR_1962:RULE:5"))  # type: ignore[arg-type]
+    blocks = [stub]
+    missing = verify_answer("The 1962 Rules Rule 5 applies [ITR_1962:RULE:5].", blocks, graph)
+    assert missing.passed is False
+    assert "missing_stub_disclosure" in failure_codes(missing)
+    disclosed = verify_answer(
+        "Mapped from 1962 Rules Rule 5 (full statutory text not yet loaded in KB) "
+        "[ITR_1962:RULE:5].",
+        blocks,
+        graph,
+    )
+    assert disclosed.passed is True
+    assert disclosed.checks["stub_disclosure"] is True
+
+
+def test_iter_rule_sub_unit_uid_maps_to_rule_mention() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_2026:SUB:5-1",
+                label="SubSection",
+                properties={"kind": "sub_section", "section_number": "5", "has_full_text": True},
+            )
+        ]
+    )
+    blocks = [
+        ContextBlock(
+            uid="ITR_2026:SUB:5-1",
+            statute_code="ITR_2026",
+            entity_type="subsection",
+            title="Sub-rule (1) of Rule 5",
+            section_number="5",
+            markdown_content="Sub-rule (1) applies to the computation.",
+            has_full_text=True,
+            authority_tier="rules",
+        )
+    ]
+    report = verify_answer("Rule 5 applies [ITR_2026:SUB:5-1].", blocks, graph)
+    assert report.passed is True
+    assert report.checks["plaintext_mentions"] is True
+    assert report.checks["stub_disclosure"] is True
+
+
+def test_loaded_rule_overrides_stale_stub_graph_node_for_disclosure() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_2026:RULE:163",
+                label="Rule",
+                properties={
+                    "rule_no": "163",
+                    "title": "Conditions",
+                    "has_full_text": False,
+                    "stub": True,
+                },
+            ),
+            GraphNode(
+                uid="ITR_2026:RULE:5",
+                label="Rule",
+                properties={"rule_no": "5", "has_full_text": True, "stub": False},
+            ),
+        ]
+    )
+    blocks = [
+        ContextBlock(
+            uid="ITR_2026:RULE:163",
+            statute_code="ITR_2026",
+            entity_type="rule",
+            title="Rule 163",
+            section_number="163",
+            markdown_content="Rule 163 full text loaded.",
+            has_full_text=True,
+            stub=False,
+            authority_tier="rules",
+        ),
+        ContextBlock(
+            uid="ITR_2026:RULE:5",
+            statute_code="ITR_2026",
+            entity_type="rule",
+            title="Rule 5",
+            section_number="5",
+            markdown_content="Rule 5 text.",
+            has_full_text=True,
+            stub=False,
+            authority_tier="rules",
+        ),
+    ]
+    report = verify_answer("Rule 163 applies [ITR_2026:RULE:163].", blocks, graph)
+    assert report.passed is True
+    assert report.checks["stub_disclosure"] is True
+    assert not any("not loaded" in warning.lower() for warning in report.warnings)

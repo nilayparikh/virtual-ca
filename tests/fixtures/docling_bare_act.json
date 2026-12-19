@@ -1,0 +1,106 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Synthetic Bare Act Fixture",
+  "origin": {
+    "mimetype": "application/pdf",
+    "filename": "Income_Tax_Act_2025_as_amended_by_FA_Act_2026.pdf"
+  },
+  "body": {
+    "children": [
+      {"$ref": "#/texts/0"},
+      {"$ref": "#/texts/1"},
+      {"$ref": "#/texts/2"},
+      {"$ref": "#/texts/3"},
+      {"$ref": "#/texts/4"},
+      {"$ref": "#/texts/5"},
+      {"$ref": "#/texts/6"},
+      {"$ref": "#/texts/7"},
+      {"$ref": "#/texts/8"},
+      {"$ref": "#/texts/9"},
+      {"$ref": "#/texts/10"},
+      {"$ref": "#/texts/11"},
+      {"$ref": "#/texts/12"}
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "CHAPTER I",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "section_header",
+      "text": "PRELIMINARY",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Short title, extent and commencement.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "1. (1) This Act may be called the Income-tax Act, 2025.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "text",
+      "text": "(2) It extends to the whole of India.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "section_header",
+      "text": "Definitions.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "list_item",
+      "text": "2. In this Act, unless the context otherwise requires,-",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "list_item",
+      "text": "(1) \"accountant\" shall have the meaning assigned to it in section 515(3)(b);",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/8",
+      "label": "section_header",
+      "text": "Charge of income-tax.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/9",
+      "label": "text",
+      "text": "3. (1) Where an assessee is chargeable to tax under this Act, income-tax shall be charged at the rates specified in the First Schedule. Provided that nothing in this section shall apply to a person who is not an individual.",
+      "prov": [{"page_no": 2}]
+    },
+    {
+      "self_ref": "#/texts/10",
+      "label": "list_item",
+      "text": "1. Rule 163, Income Tax Rules, 2026.",
+      "prov": [{"page_no": 2}]
+    },
+    {
+      "self_ref": "#/texts/11",
+      "label": "footnote",
+      "text": "2. Substituted for \"rates\" by the Finance Act, 2026, w.e.f. 1-4-2026.",
+      "prov": [{"page_no": 2}]
+    },
+    {
+      "self_ref": "#/texts/12",
+      "label": "section_header",
+      "text": "THE FIRST SCHEDULE",
+      "prov": [{"page_no": 3}]
+    }
+  ]
+}

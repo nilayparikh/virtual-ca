@@ -1,11 +1,13 @@
 """High-level library facade: ``VirtualCA(config)``.
 
 Wraps the local embedded storage, the Learning Agent, and the Serving Agent
-for programmatic use: ``.learn()``, ``.query()``, ``.ask()``, ``.session()``.
+for programmatic use: ``.learn()``, ``.query()``, ``.ask()``, ``.session()``,
+``.export_kb()``, ``.import_kb()``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,9 @@ from virtual_ca.models import Answer, QueryResult, SessionState
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.stm import STMService
 from virtual_ca.storage.factory import Storage, create_storage
+from virtual_ca.storage.local.transfer import KBExportReport, KBImportReport, KBTransferError
+from virtual_ca.storage.local.transfer import export_kb as export_kb_package
+from virtual_ca.storage.local.transfer import import_kb as import_kb_package
 
 
 class VirtualCA:
@@ -122,6 +127,65 @@ class VirtualCA:
 
     def stats(self) -> dict[str, Any]:
         return collect_stats(self.storage)
+
+    def _require_owned_storage(self, operation: str) -> None:
+        if not self._owns_storage:
+            raise KBTransferError(
+                f"{operation} requires VirtualCA to own its storage; construct "
+                "VirtualCA(config) without storage= or call "
+                "virtual_ca.storage.local.transfer directly"
+            )
+
+    async def _close_for_transfer(self) -> None:
+        if self._serving is not None:
+            await self._serving.close()
+            self._serving = None
+        self.storage.close()
+
+    def _reopen_owned_storage(self) -> None:
+        self.storage = create_storage(self.settings)
+        self._serving = None
+        self._stm = STMService(self.storage.sessions, self.settings)
+
+    async def export_kb(
+        self, destination: Path | str, *, include_sessions: bool = False
+    ) -> KBExportReport:
+        """Export the local KB as a portable directory or ``.zip`` package.
+
+        Owned storage and any Serving Agent are closed first so Chroma/SQLite
+        files are consistent, then reopened after the export.
+        """
+        self._require_owned_storage("export_kb")
+        await self._close_for_transfer()
+        try:
+            return await asyncio.to_thread(
+                export_kb_package,
+                self.settings,
+                destination,
+                include_sessions=include_sessions,
+            )
+        finally:
+            self._reopen_owned_storage()
+
+    async def import_kb(
+        self, source: Path | str, *, force: bool = False, dry_run: bool = False
+    ) -> KBImportReport:
+        """Validate and import a KB package into this owned local KB directory.
+
+        The owned storage is closed before replacement and reopened afterwards.
+        """
+        self._require_owned_storage("import_kb")
+        await self._close_for_transfer()
+        try:
+            return await asyncio.to_thread(
+                import_kb_package,
+                self.settings,
+                source,
+                force=force,
+                dry_run=dry_run,
+            )
+        finally:
+            self._reopen_owned_storage()
 
     async def close(self) -> None:
         if self._serving is not None:

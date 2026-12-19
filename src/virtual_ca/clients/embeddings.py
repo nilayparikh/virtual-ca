@@ -24,6 +24,54 @@ from virtual_ca.config import Settings
 
 logger = logging.getLogger(__name__)
 
+# Gateway-hosted embedding models reject a request whose combined inputs exceed
+# the model context window (32,768 tokens for qwen3-embedding-4b). The token
+# estimator is deliberately conservative (3 characters per token) and the
+# request budget leaves headroom for protocol overhead.
+EMBEDDING_CHARS_PER_TOKEN = 3
+EMBEDDING_MAX_REQUEST_TOKENS = 30_000
+
+
+def estimate_embedding_tokens(text: str) -> int:
+    """Conservative token estimate for embedding request budgeting."""
+    return max(1, len(text) // EMBEDDING_CHARS_PER_TOKEN)
+
+
+def plan_embedding_batches(
+    texts: Sequence[str],
+    *,
+    batch_size: int,
+    max_request_tokens: int = EMBEDDING_MAX_REQUEST_TOKENS,
+) -> list[list[str]]:
+    """Group texts into requests under both the count and token budgets.
+
+    Oversized single texts are truncated to the per-request character budget
+    (embedding vectors are contextualized summaries; the full text remains in
+    the FTS/graph stores). Order of texts is preserved.
+    """
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    max_chars = max(1, max_request_tokens * EMBEDDING_CHARS_PER_TOKEN)
+    batches: list[list[str]] = []
+    current: list[str] = []
+    current_tokens = 0
+    for raw in texts:
+        text = raw if len(raw) <= max_chars else raw[:max_chars]
+        tokens = min(estimate_embedding_tokens(text), max_request_tokens)
+        if current and (len(current) >= batch_size or current_tokens + tokens > max_request_tokens):
+            batches.append(current)
+            current = []
+            current_tokens = 0
+        current.append(text)
+        current_tokens += tokens
+        if len(current) >= batch_size:
+            batches.append(current)
+            current = []
+            current_tokens = 0
+    if current:
+        batches.append(current)
+    return batches
+
 
 class EmbeddingsError(RuntimeError):
     """Base class for embedding client failures."""
@@ -84,12 +132,15 @@ class EmbeddingsClient:
         return {"Authorization": f"Bearer {key}"}
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed documents in batches; order of results matches ``texts``."""
+        """Embed documents in budgeted batches; order of results matches ``texts``."""
         texts_list = self._validate_texts(texts)
-        batch_size = self._settings.embedding_batch_size
+        batches = plan_embedding_batches(
+            texts_list,
+            batch_size=self._settings.embedding_batch_size,
+            max_request_tokens=EMBEDDING_MAX_REQUEST_TOKENS,
+        )
         results: list[list[float]] = []
-        for start in range(0, len(texts_list), batch_size):
-            batch = texts_list[start : start + batch_size]
+        for batch in batches:
             results.extend(await self._embed_batch(batch))
         return results
 

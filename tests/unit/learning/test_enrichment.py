@@ -20,6 +20,10 @@ from tests.unit.learning.helpers import (
 )
 from virtual_ca.config import Settings
 from virtual_ca.learning.agent import LearningAgent
+from virtual_ca.learning.enrichment import EnrichmentBudget, LearningEnricher
+from virtual_ca.learning.proposals import TableFactProposal
+from virtual_ca.learning.validator import ProposalValidator
+from virtual_ca.models import TableManifest
 from virtual_ca.prompts import learning_prompts_version
 from virtual_ca.storage.factory import Storage, create_local_storage
 
@@ -1108,3 +1112,52 @@ async def test_table_fact_and_link_gate_failures_are_queued(tmp_path: Path) -> N
     reviews = storage.ledger.list_review_items(status="pending")
     assert len(reviews) == 4
     storage.close()
+
+
+def test_rule_table_fact_targets_rule_uid_not_section_uid() -> None:
+    doc = make_document(
+        [text_block("#/texts/0", "Form 3CD audit report. 15. (1) A person shall furnish it.")],
+        doc_id="doc-rules-table",
+        statute_code="ITR_2026",
+        statute_name="Income-tax Rules, 2026",
+        year=2026,
+    )
+    settings = make_settings()
+    enricher = LearningEnricher(
+        settings=settings,
+        llm=None,  # type: ignore[arg-type]
+        validator=ProposalValidator(min_confidence=0.0),
+        doc=doc,
+        run_id="run-rules-table",
+        mode="auto",
+        budget=EnrichmentBudget(limit=10),
+        unit_kind="rule",
+    )
+    manifest = TableManifest(table_id="#/tables/0", page_no=10, heading="Form 3CD audit report")
+    fact = TableFactProposal.model_validate(
+        {
+            "title": "Form 3CD audit report",
+            "statement": "Form 3CD is the audit report.",
+            "evidence_quote": "Form 3CD audit report",
+            "confidence": 0.9,
+        }
+    )
+    enricher._accept_table_fact(
+        manifest=manifest,
+        fact=fact,
+        fact_number=1,
+        item_id="#/tables/0-fact-1",
+        table_text="Form 3CD | Audit report",
+        section_id="15",
+    )
+
+    note = enricher.notes[0]
+    assert note.source_uids == ["ITR_2026:RULE:15"]
+    nodes = {node.uid: node for node in enricher.extra_nodes}
+    note_node = nodes[note.uid]
+    assert note_node.label == "MemoryNote"
+    assert all("ITR_2026:SEC:15" not in uid for uid in nodes)
+    summarizes = [edge for edge in enricher.extra_edges if edge.edge_type == "SUMMARIZES"]
+    assert [(edge.source_uid, edge.target_uid) for edge in summarizes] == [
+        (note.uid, "ITR_2026:RULE:15")
+    ]

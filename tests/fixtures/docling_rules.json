@@ -1,0 +1,81 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Synthetic Rules Fixture",
+  "origin": {
+    "mimetype": "application/pdf",
+    "filename": "En-Notified-IT-Rules-2026-20-03-2026.pdf"
+  },
+  "body": {
+    "children": [
+      {"$ref": "#/texts/0"},
+      {"$ref": "#/texts/1"},
+      {"$ref": "#/texts/2"},
+      {"$ref": "#/texts/3"},
+      {"$ref": "#/texts/4"},
+      {"$ref": "#/texts/5"},
+      {"$ref": "#/texts/6"},
+      {"$ref": "#/tables/0"}
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "text",
+      "text": "1. Short title and commencement.-(1) These rules may be called the Income-tax Rules, 2026.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "list_item",
+      "text": "(2) They shall come into force on the 1st April, 2026.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "list_item",
+      "text": "2. Definitions.- (1) In these rules, unless the context otherwise requires,-",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "list_item",
+      "text": "(a) \"Act\" means the Income-tax Act, 2025;",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "list_item",
+      "text": "3. Computation of income.- (1) The income shall be computed in accordance with section 15 of the Income-tax Act, 2025.",
+      "prov": [{"page_no": 1}]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "section_header",
+      "text": "FORM NO. 3CD",
+      "prov": [{"page_no": 2}]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "text",
+      "text": "Particulars of transactions.",
+      "prov": [{"page_no": 2}]
+    }
+  ],
+  "tables": [
+    {
+      "self_ref": "#/tables/0",
+      "label": "table",
+      "prov": [{"page_no": 2}],
+      "data": {
+        "num_rows": 2,
+        "num_cols": 2,
+        "orientation": "rot_0",
+        "grid": [
+          [{"text": "Field"}, {"text": "Value"}],
+          [{"text": "PAN"}, {"text": "ABCDE1234F"}]
+        ]
+      }
+    }
+  ]
+}

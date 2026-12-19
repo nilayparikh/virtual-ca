@@ -10,6 +10,8 @@ Subcommands:
 - ``stats`` — local KB counts (docs, sections, rules, forms, edges, chunks,
   notes/concepts).
 - ``review`` — pending rejected/low-confidence proposals.
+- ``export-kb`` — export the local KB as a portable directory or ``.zip``.
+- ``import-kb`` — validate and atomically import an exported KB package.
 - ``version``.
 """
 
@@ -34,6 +36,11 @@ from virtual_ca.models import Answer, ContextBlock, QueryResult
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.stm import STMService
 from virtual_ca.storage.factory import Storage, create_storage
+from virtual_ca.storage.local.transfer import (
+    KBTransferError,
+    export_kb,
+    import_kb,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +96,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_stats_command(args, storage)
         finally:
             storage.close()
+    if args.command == "export-kb":
+        return run_export_kb_command(args, get_settings())
+    if args.command == "import-kb":
+        return run_import_kb_command(args, get_settings())
     parser.print_help(sys.stderr)
     return 2
 
@@ -160,6 +171,46 @@ def build_parser() -> argparse.ArgumentParser:
         "review", help="list pending rejected/low-confidence proposals in the review queue"
     )
     review.add_argument("--json", action="store_true", help="emit JSON")
+
+    export_kb_parser = subparsers.add_parser(
+        "export-kb",
+        help="export the local KB as a portable directory or .zip (close other processes first)",
+    )
+    export_kb_parser.add_argument(
+        "destination", type=Path, help="output directory or .zip archive path"
+    )
+    sessions_group = export_kb_parser.add_mutually_exclusive_group()
+    sessions_group.add_argument(
+        "--sessions",
+        dest="sessions",
+        action="store_true",
+        default=False,
+        help="include STM sessions.db in the package",
+    )
+    sessions_group.add_argument(
+        "--no-sessions",
+        dest="sessions",
+        action="store_false",
+        help="exclude STM sessions (default; recommended for privacy)",
+    )
+    export_kb_parser.add_argument("--json", action="store_true", help="emit JSON")
+
+    import_kb_parser = subparsers.add_parser(
+        "import-kb",
+        help="validate and atomically import a KB export directory or .zip",
+    )
+    import_kb_parser.add_argument("source", type=Path, help="exported KB directory or .zip archive")
+    import_kb_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing non-empty target KB",
+    )
+    import_kb_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="validate the package and report target state without importing",
+    )
+    import_kb_parser.add_argument("--json", action="store_true", help="emit JSON")
     return parser
 
 
@@ -430,6 +481,99 @@ def run_stats_command(
         return 0
     for key, value in stats_summary(stats):
         stream.write(f"{key}: {value}\n")
+    return 0
+
+
+# ----------------------------------------------------------- export-kb / import-kb
+
+
+def _print_counts(stream: TextIO, counts: dict[str, int]) -> None:
+    for key in (
+        "documents",
+        "chunks",
+        "vectors",
+        "nodes",
+        "edges",
+        "learning_runs",
+        "llm_cache",
+        "sessions",
+    ):
+        if key in counts:
+            stream.write(f"  {key}: {counts[key]}\n")
+
+
+def run_export_kb_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Execute the ``export-kb`` subcommand."""
+    stream = out if out is not None else sys.stdout
+    err_stream = err if err is not None else sys.stderr
+    try:
+        report = export_kb(
+            settings,
+            args.destination,
+            include_sessions=bool(getattr(args, "sessions", False)),
+        )
+    except KBTransferError as exc:
+        err_stream.write(f"virtual-ca export-kb: error: {exc}\n")
+        return 2
+    if getattr(args, "json", False):
+        stream.write(report.model_dump_json(indent=2) + "\n")
+        return 0
+    stream.write(
+        f"exported KB from {report.source} to {report.destination} "
+        f"({report.format}, {report.size_bytes} bytes, "
+        f"sessions={'included' if report.includes_sessions else 'excluded'})\n"
+    )
+    _print_counts(stream, report.meta.counts)
+    for warning in report.warnings:
+        stream.write(f"warning: {warning}\n")
+    return 0
+
+
+def run_import_kb_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Execute the ``import-kb`` subcommand."""
+    stream = out if out is not None else sys.stdout
+    err_stream = err if err is not None else sys.stderr
+    try:
+        report = import_kb(
+            settings,
+            args.source,
+            force=bool(getattr(args, "force", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+    except KBTransferError as exc:
+        err_stream.write(f"virtual-ca import-kb: error: {exc}\n")
+        return 2
+    if getattr(args, "json", False):
+        stream.write(report.model_dump_json(indent=2) + "\n")
+        return 0
+    if report.dry_run:
+        stream.write(
+            f"dry-run: package {report.source} ({report.format}) is valid for {report.target}\n"
+        )
+        if report.requires_force:
+            stream.write("target KB is non-empty; pass --force to replace it\n")
+    else:
+        action = "replaced" if report.replaced_existing else "imported"
+        stream.write(
+            f"{action} KB at {report.target} from {report.source} "
+            f"({report.format}, "
+            f"sessions={'included' if report.includes_sessions else 'excluded'})\n"
+        )
+    _print_counts(stream, report.counts)
+    for warning in report.warnings:
+        stream.write(f"warning: {warning}\n")
     return 0
 
 

@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections.abc import Sequence
 
-from virtual_ca.models import Chunk, ChunkMetadata, HardFilters, utcnow
+from virtual_ca.models import Applicability, Chunk, ChunkMetadata, HardFilters, Method, utcnow
 from virtual_ca.storage.local.sqlite_db import SQLiteDatabase, dt_to_iso, json_dumps
 from virtual_ca.storage.protocols import FTSHit
 
@@ -54,6 +54,59 @@ def _row_to_chunk(row: sqlite3.Row) -> Chunk:
     )
 
 
+def merge_chunk_metadata(incoming: ChunkMetadata, existing: ChunkMetadata) -> ChunkMetadata:
+    """Merge a re-indexed chunk over previously stored metadata without loss.
+
+    A document may be learned more than once (e.g. deterministic re-learn after
+    LLM enrichment, or a sibling statute that references the same UID). The
+    fresh deterministic payload must not wipe enrichment that is already in
+    long-term memory: LLM-derived headers/applicability/confidence win, full
+    text is never downgraded to a stub, and source UIDs are unioned.
+    """
+    applicability = incoming.applicability
+    if applicability == Applicability():
+        applicability = existing.applicability
+    incoming_is_llm = incoming.method == "llm"
+    existing_is_llm = existing.method == "llm"
+    method: Method
+    if incoming_is_llm:
+        method = "llm"
+        confidence = incoming.confidence if incoming.confidence is not None else existing.confidence
+        model = incoming.model or existing.model
+        prompt_version = incoming.prompt_version or existing.prompt_version
+    elif existing_is_llm:
+        method = "llm"
+        confidence = existing.confidence if existing.confidence is not None else incoming.confidence
+        model = existing.model or incoming.model
+        prompt_version = existing.prompt_version or incoming.prompt_version
+    else:
+        method = incoming.method
+        confidence = incoming.confidence if incoming.confidence is not None else existing.confidence
+        model = incoming.model or existing.model
+        prompt_version = incoming.prompt_version or existing.prompt_version
+    if incoming_is_llm and incoming.context_header:
+        context_header = incoming.context_header
+    elif existing_is_llm and existing.context_header:
+        context_header = existing.context_header
+    else:
+        context_header = incoming.context_header or existing.context_header
+    return ChunkMetadata(
+        context_header=context_header,
+        parent_uid=incoming.parent_uid or existing.parent_uid,
+        hierarchy_path=incoming.hierarchy_path or existing.hierarchy_path,
+        has_full_text=incoming.has_full_text or existing.has_full_text,
+        mapping_type=incoming.mapping_type or existing.mapping_type,
+        mapping_remarks=incoming.mapping_remarks or existing.mapping_remarks,
+        source_uids=list(dict.fromkeys([*existing.source_uids, *incoming.source_uids])),
+        memory_kind=incoming.memory_kind or existing.memory_kind,
+        applicability=applicability,
+        method=method,
+        confidence=confidence,
+        model=model,
+        prompt_version=prompt_version,
+    )
+
+
 class SQLiteFTSStore:
     """FTS5 + ``chunks`` tables backed by a shared :class:`SQLiteDatabase`."""
 
@@ -64,8 +117,13 @@ class SQLiteFTSStore:
         if not chunks:
             return
         now = dt_to_iso(utcnow())
+        existing = self._existing_metadata([chunk.uid for chunk in chunks])
         with self._db.transaction() as conn:
             for chunk in chunks:
+                metadata = chunk.metadata
+                old_meta = existing.get(chunk.uid)
+                if old_meta is not None:
+                    metadata = merge_chunk_metadata(chunk.metadata, old_meta)
                 page_start = chunk.page_range[0] if chunk.page_range is not None else None
                 page_end = chunk.page_range[1] if chunk.page_range is not None else None
                 conn.execute(
@@ -96,7 +154,7 @@ class SQLiteFTSStore:
                         chunk.markdown_content,
                         page_start,
                         page_end,
-                        json_dumps(chunk.metadata.model_dump(mode="json")),
+                        json_dumps(metadata.model_dump(mode="json")),
                         now,
                     ),
                 )
@@ -109,10 +167,23 @@ class SQLiteFTSStore:
                     (
                         chunk.uid,
                         chunk.title,
-                        chunk.metadata.context_header,
+                        metadata.context_header,
                         chunk.markdown_content,
                     ),
                 )
+
+    def _existing_metadata(self, uids: Sequence[str]) -> dict[str, ChunkMetadata]:
+        """Current chunk metadata for the given UIDs (empty when absent)."""
+        unique = list(dict.fromkeys(uids))
+        if not unique:
+            return {}
+        placeholders = ",".join("?" for _ in unique)
+        with self._db.read() as conn:
+            rows = conn.execute(
+                f"SELECT uid, metadata_json FROM chunks WHERE uid IN ({placeholders})",
+                unique,
+            ).fetchall()
+        return {row["uid"]: ChunkMetadata.model_validate_json(row["metadata_json"]) for row in rows}
 
     def get(self, uid: str) -> Chunk | None:
         with self._db.read() as conn:

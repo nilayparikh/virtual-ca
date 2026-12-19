@@ -12,14 +12,22 @@ memory (knowledge graph + vectors + full-text search); the Serving Agent draws o
 the very next question — no retraining or redeployment — so answers reflect the newly learned
 material with citations and deterministic verification.
 
-> **Educational use only — not for production or real-life use.** This project is provided for
-> educational and research purposes only. It does not provide legal, tax, or professional advice,
-> and should not be used in production or for any real-life tax, compliance, or financial decision.
-> The software and its outputs are provided **"as is"**, without warranty of any kind, express or
-> implied, including merchantability, fitness for a particular purpose, accuracy, and
-> non-infringement. The authors and contributors accept no liability for any loss or damage
-> arising from its use. Always verify against official statutory sources and consult a qualified
-> professional before relying on any output.
+> **Project notices**
+>
+> - **Archive only — not maintained.** This repository is a scoped-down proof of concept derived
+>   from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
+>   it. There is no support, roadmap, or update commitment; issues and pull requests may not be
+>   reviewed.
+> - **Educational use only — not for production or real-life reliance.** Provided under the
+>   [MIT License](LICENSE.md) "as is", without warranty of any kind. It does not provide legal,
+>   tax, or professional advice; always verify against official statutory sources and consult a
+>   qualified professional before relying on any output.
+> - **Reduced, hardcoded reference implementation.** Commercially sensitive code and practices
+>   were removed and replaced with hardcoded simplifications, especially around LLM-based graph
+>   construction and enrichment in the Learning Agent. Validation is now static/deterministic;
+>   originally it was implemented with a custom LoRA based on IBM Granite Guardian. Other
+>   adjustments keep the example lightweight and easy to learn. The hardcoding is intentional, not
+>   a production defect.
 
 ## Continuous Learning Agent
 
@@ -146,6 +154,13 @@ data/examples/income-tax-act-2025-india/
 
 Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped results
 (`document.json_content` / `md_content`), and Markdown-only bundles. No Docling service is called.
+
+**Bundle hygiene note:** the reference bundle used during development was normalized to a single
+`bundle.json` + `metadata.json` (front/back matter, publication furniture, and page images were
+removed by a one-off script kept with the git-ignored bundle; the loader itself has no
+sanitization logic). When you prepare your own bundles, keep only what learning needs — the
+Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page images — and do not commit
+bulky archives or third-party source files.
 
 ## Run the Learning Agent
 
@@ -282,9 +297,97 @@ asyncio.run(main())
 ```
 
 The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.session()`,
-`.reset_session()`, `.stats()` and `.close()` (or use `async with VirtualCA() as app:`).
+`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()` and `.close()` (or use
+`async with VirtualCA() as app:`). `export_kb`/`import_kb` require `VirtualCA` to own its storage.
 For automation, `LearningAgent` and `ServingAgent` are also available directly under
 `virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
+
+## Export and import the knowledge base
+
+You can move a fully learned local KB to another machine (or take a backup) as a portable
+directory or `.zip` package — no source documents needed on the target and **no re-embedding**:
+
+```powershell
+# Export the local KB (sessions excluded by default)
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup/
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup.zip --no-sessions --json
+
+# Include STM sessions (privacy: contains conversation/profile data)
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup.zip --sessions
+
+# Validate a package and preview target state without importing
+.\.venv\Scripts\virtual-ca.exe import-kb kb-backup.zip --dry-run --json
+
+# Import into the configured LOCAL_KB_DIR (an existing non-empty KB needs --force)
+.\.venv\Scripts\virtual-ca.exe import-kb kb-backup.zip --force
+```
+
+**What the package contains:** `kb_meta.json` (format/schema/package/ChromaDB versions,
+collection name, embedding dimension/model, LLM model, counts), `chroma/` (stored vectors),
+`graph.json`, `fts.db` (chunks + FTS5, document registry, learning ledger, review queue, LLM
+response cache), optional `sessions.db` when `--sessions` is passed, and nothing else.
+
+**Import behavior:** the package is validated first (`kb_meta.json` versions/dimensions/counts,
+SQLite integrity + schema + counts, graph structure/counts, Chroma collection/dimension/vector
+count, session counts). Importing into a target that already has content requires `--force`
+(`--dry-run` reports `requires_force` without modifying anything). The package is staged next to
+the target and swapped in atomically, with rollback if the swap fails. A package exported without
+sessions does not overwrite an external `STM_DB_PATH`; one exported with sessions replaces it
+atomically (or relocates `sessions.db` when `STM_DB_PATH` lives inside `LOCAL_KB_DIR`).
+
+**Guarantees:** the document registry (SHA-256 + run signatures), LLM response cache and stored
+vectors travel unchanged, so an unchanged `learn` skips with 0 LLM calls, a forced re-learn replays
+cached responses with 0 new LLM calls, and serving/query results match the source KB without
+re-embedding.
+
+**Caveats:**
+
+- **Pin `chromadb` to the exact same version** on both machines — the stored Chroma SQLite
+  format is not guaranteed portable across versions, and import rejects a version mismatch.
+- The export carries learned statutory content and cached LLM responses even without sessions —
+  treat it as sensitive data; `--sessions` adds profile/conversation data, so it is excluded by
+  default.
+- **Close any app/storage/process using the KB before exporting or importing** (especially on
+  Windows, where open files can block copy/rename); the facade closes and reopens its own storage
+  for you.
+- The export destination must be outside `LOCAL_KB_DIR` and empty or not yet existing.
+- On the Python facade: `await app.export_kb("kb-backup.zip", include_sessions=False)` and
+  `await app.import_kb("kb-backup.zip", force=True, dry_run=False)` return typed
+  `KBExportReport` / `KBImportReport` models (raise `KBTransferError` on failure).
+
+## Tests & benchmarks
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json
+```
+
+- **Tests:** **435 passed, 2 skipped** (437 collected; the 2 skips are live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`); `ruff` check/format and strict `mypy` are clean.
+- **Golden eval:** all **17 gates pass** — synthetic retrieval **Hit@8 1.000 (34/34)**, reference
+  ITA_2025 bundle **Hit@8 0.963 (26/27)** with **mapping-pair recall 1.000 (17/17)**, and gov
+  Income-tax Rules 2026 / Forms / Schedules **Hit@8 1.000 (13/13)**; sub-200 ms p95 retrieval in
+  the offline 64-dim lexical-embedding proxy.
+- **Real-bundle learning:** proprietary ITA_2025 reference bundle **536/536 mapping rows**
+  (43 rotated tables safely excluded, **0 rejected**), bare Act **536/536 sections** and 16
+  schedules (**0 rejected**), and Rules 2026 **333 rules / 138 forms** (deterministic core
+  0 rejected; `--llm auto` enrichment: **2,169 accepted** proposals → 1,039 table facts and 320
+  rule summaries, with **357 rejected / 26 review** proposals gated before commit in a 383-item
+  review queue — 292 output-token truncations plus evidence-quote, schema and identifier
+  validation failures; nothing unvalidated is committed).
+
+**Why these benchmarks perform well on legal and complex structured documents:** deterministic
+parsing owns statutory structure (mappings, sections, rules, provisos/explanations, nested clauses,
+forms) and excludes degraded tables rather than guessing; Small-to-Big child retrieval hydrates
+parent sections and siblings; hybrid vector + BM25 FTS5 + RRF retrieval adds title boosts,
+deterministic citation seeds (section/rule/form/schedule), mapping-aware dual seeds and typed graph
+expansion; contextual LLM enrichment stays behind schema/UID/evidence/numeric validation gates; and
+deterministic verification enforces citations, mapping flags and honest stub disclosure. That
+structure-aware hybrid GraphRAG design — not dense similarity alone — is why exact legal identifiers,
+crosswalks, provisos and rule/form lookups stay accurate even with a tiny offline embedder.
+
+See [BENCHMARK.md](BENCHMARK.md) for the full test, evaluation, real-bundle learning breakdown,
+commands and methodology.
 
 ## Official references
 
@@ -293,3 +396,14 @@ For automation, `LearningAgent` and `ServingAgent` are also available directly u
 - ChromaDB Python client: <https://docs.trychroma.com/reference/python/client>
 - SQLite FTS5: <https://www.sqlite.org/fts5.html>
 - NetworkX JSON graph (node-link): <https://networkx.org/documentation/stable/reference/readwrite/json_graph.html>
+
+## License
+
+This project is licensed under the **MIT License**. See [LICENSE.md](LICENSE.md) for the full
+license text, or read the canonical license at <https://opensource.org/license/mit>.
+
+The MIT License applies to the code and artifacts in this repository. Archive and
+not-maintained status describe the project's maintenance posture only; they do not limit the
+rights granted by the license.
+
+Copyright © 2026 Nilay Parikh.

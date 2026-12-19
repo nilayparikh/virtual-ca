@@ -127,10 +127,50 @@ class NetworkXGraphStore:
     def upsert_node(self, node: GraphNode) -> None:
         _validate_properties(node.properties)
         with self._lock:
+            existing = self._graph.nodes.get(node.uid)
+            if existing is not None:
+                node = self._merge_node(existing, node)
             self._graph.add_node(
                 node.uid, label=node.label, properties=copy.deepcopy(node.properties)
             )
             self._dirty = True
+
+    @staticmethod
+    def _merge_node(existing: dict[str, Any], incoming: GraphNode) -> GraphNode:
+        """Merge an incoming node over an existing one without downgrading.
+
+        Cross-document re-learns re-create stub nodes (``stub=true``,
+        ``has_full_text=false``) for referenced targets. When the same UID was
+        later learned with full text, the stub must never overwrite it:
+        full-text nodes keep ``has_full_text=true``/``stub=false``, keep their
+        title when the incoming node has none, and only gain incoming
+        provenance fields (latest ``source_doc_id``/``learn_run_id``/``method``).
+        """
+        old_props = dict(existing.get("properties") or {})
+        incoming_props = dict(incoming.properties)
+        was_full = old_props.get("has_full_text") is True and old_props.get("stub") is not True
+        is_stub = incoming_props.get("has_full_text") is False or incoming_props.get("stub") is True
+        if was_full and is_stub:
+            incoming_props["has_full_text"] = True
+            incoming_props["stub"] = False
+            for key in (
+                "title",
+                "rule_no",
+                "section_number",
+                "kind",
+                "anchor",
+                "roman",
+                "form_no",
+                "source_page",
+            ):
+                if not incoming_props.get(key) and old_props.get(key):
+                    incoming_props[key] = old_props[key]
+        if not incoming_props.get("title") and old_props.get("title"):
+            incoming_props["title"] = old_props["title"]
+        label = incoming.label
+        if label in ("Section", "SubSection") and existing.get("label") in ("Rule", "Form"):
+            label = existing["label"]
+        return GraphNode(uid=incoming.uid, label=label, properties=incoming_props)
 
     def upsert_nodes(self, nodes: Sequence[GraphNode]) -> None:
         for node in nodes:

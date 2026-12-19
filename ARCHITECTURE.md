@@ -1,8 +1,13 @@
 # Virtual CA — Offline Dual-Loop Agentic GraphRAG Architecture (v3.2)
 
-> **Educational use only:** this project is provided "as is", without warranty, for educational
-> and research purposes only; do not use it in production or for real-life legal/tax decisions.
-> See `README.md` for the full notice.
+> **Archive only — not maintained:** this repository is a scoped-down proof of concept derived
+> from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
+> it. There is no support, roadmap, or update commitment.
+>
+> **Educational use only:** this project is provided under the MIT License
+> (https://opensource.org/license/mit) "as is", without warranty, for educational and research
+> purposes only; do not use it in production or for real-life legal/tax decisions. See
+> `README.md` and `LICENSE.md` for the full notice.
 
 > **Status:** Authoritative design contract. v3.1 folded the accepted v3 proposal fixes (unified
 > prompt budget, soft applicability filtering, low-latency serving hot path, Small-to-Big
@@ -99,7 +104,7 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
 - **Labels are advisory:** `text` and `code` are both prose (prose is often mislabeled `code`);
   `section_header` is unreliable (only cover/TOC/chapter/`Table` in reference bundle).
 - **Furniture stripped:** ignore `page_header`/`page_footer` AND regex-strip embedded running
-  headers/footers in prose (`Direct Taxes Committee`, `[Sec a-b]`, `CH. ...`, statute running
+  headers/footers in prose (committee imprint lines, `[Sec a-b]`, `CH. ...`, statute running
   titles, standalone page numbers).
 - **Cleaned Markdown** generated from JSON blocks (no code fences/image refs) for chunks and
   display; raw `.md` only fallback/cross-check.
@@ -239,6 +244,21 @@ discover → fingerprint (SHA-256) → load SourceDocument → table_classifier_
   statute_code, effective_date, source_path, source_format, metadata, learn_run_id, ingested_at),
   `learning_runs` (mode, model, prompt_version, status, counts, tokens, cost, timings, errors),
   `learning_items` (accepted/rejected/review + reason + evidence), `llm_cache`, `review_queue`.
+- **Merge/upsert policies (idempotent re-learning):**
+  - **Graph nodes:** upsert merges by UID; **stub no-downgrade** — a full-text node is never
+    downgraded to a stub (`stub=false`/`has_full_text=true` are preserved, richer
+    title/rule/form/section fields kept, provenance updated), so re-learning a deterministic
+    bundle cannot erase LLM enrichment or full text committed by another document.
+  - **Graph edges:** identity is `(source, target, edge_type, key)`; the default key is the edge
+    type itself, so re-upserts replace rather than duplicate, while explicit keys keep parallel
+    evidence edges distinct.
+  - **FTS chunks:** deterministic re-learn merges into existing rows (`merge_chunk_metadata`) —
+    LLM-derived context headers, applicability flags, method/model/prompt metadata and
+    `source_uids` are retained/union-merged while content/title/page/doc fields follow the
+    incoming deterministic chunk; `has_full_text` is OR-ed.
+  - **Conflicts:** deterministic facts win over LLM proposals; `--force` reconciles by
+    `delete_by_doc` for the document's stale chunks before re-committing, and unchanged
+    SHA-256 + signature skips entirely (0 LLM calls).
 
 ---
 
@@ -313,6 +333,36 @@ the only storage boundary so adapters stay swappable and testable, but no extern
 (Postgres/AGE/pgvector or otherwise), Docker asset, or database server is part of the design.
 All tests run offline with ephemeral/in-memory adapters (`EphemeralClient`, in-memory NetworkX,
 SQLite `:memory:`).
+
+### 4.5 KB export/import and portability
+
+`storage/local/transfer.py` (`export_kb`, `import_kb`) snapshots/restores the entire embedded
+stack so a learned KB can be moved without source documents, re-embedding, or re-learning:
+
+- **Package layout:** `kb_meta.json` + `fts.db` (chunks, registry, learning ledger, review queue,
+  LLM cache) + `graph.json` + `chroma/` + optional `sessions.db` → directory or `.zip`.
+- **`kb_meta.json`:** `format_version`, `schema_version` (`SCHEMA_VERSION`), `package_version`,
+  `chromadb_version`, `created_at`, `collection_name`, `embedding_dim`, `embedding_model`,
+  `llm_model`, `includes_sessions`, and `counts` (`documents`, `chunks`, `learning_runs`,
+  `learning_items`, `review_items`, `llm_cache`, `vectors`, `nodes`, `edges`, `sessions`).
+- **Export:** copies Chroma/graph and SQLite-`backup()` snapshots the SQLite DBs; rejects a
+  destination inside `LOCAL_KB_DIR` or an existing non-empty target; `.zip` export is atomic
+  (temp file + `os.replace`); optional `--sessions` (excluded by default for privacy).
+- **Import:** validates metadata (format/schema/exact `chromadb_version`, embedding dim,
+  collection, required counts), SQLite integrity + schema + counts, `graph.json` structure and
+  node/edge counts, Chroma collection/dim/vector count, and session count when advertised; zip
+  extraction rejects absolute/traversal/backslash/symlink/unexpected entries; directory import
+  copies only known entries. A non-empty target (stored rows/nodes/vectors/sessions or unknown
+  files) requires `--force`; `--dry-run` validates and reports `requires_force` without writing.
+  The package is staged beside the target and swapped in with backup/rollback on failure;
+  packages without sessions leave an external `STM_DB_PATH` untouched, packages with sessions
+  replace it atomically (or relocate `sessions.db` when it lives inside `LOCAL_KB_DIR`).
+- **Portability guarantees & caveats:** registry SHA-256/signatures, LLM cache and stored
+  vectors travel unchanged → unchanged `learn` skips (0 LLM calls), forced re-learn replays cache
+  (0 new LLM calls), no re-embedding. `chromadb` must be pinned to the **exact** version used at
+  export (SQLite store format is version-sensitive; import enforces equality). Exports carry
+  learned content + cached responses (sensitive); close any process using the KB before
+  export/import on Windows. The `VirtualCA` facade closes/reopens owned storage around transfers.
 
 ---
 
@@ -454,10 +504,13 @@ virtual-ca ask   "<question>" [--top-k N] [--json] [--session-id ID] [--show-tra
 virtual-ca chat  [--session-id ID] [--new-session] [--reset-session]
 virtual-ca stats [--json]
 virtual-ca review [--json]
+virtual-ca export-kb <dest-dir-or.zip> [--sessions|--no-sessions] [--json]
+virtual-ca import-kb <source-dir-or.zip> [--force] [--dry-run] [--json]
 ```
 
-Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.session()`; direct
-`LearningAgent`, `ServingAgent` for tests. `--json` = Pydantic-serialized responses.
+Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.session()`, `.stats()`,
+`.export_kb()`, `.import_kb()`; direct `LearningAgent`, `ServingAgent` for tests. `--json` =
+Pydantic-serialized responses.
 
 ---
 
@@ -506,6 +559,9 @@ All components described in this document are implemented and verified:
 - Golden evaluation (synthetic + reference bundle, multi-turn scripts, table/learning metrics)
   and live integration script (`scripts/integration_check.py`); failure-driven retrieval/FTS/
   context/table-heuristic tuning; all evaluation gates pass.
+- KB export/import (`export-kb` / `import-kb`, `VirtualCA.export_kb` / `.import_kb`,
+  `storage/local/transfer.py`) with `kb_meta.json` validation, atomic swap/rollback, session
+  handling, and round-trip guarantee tests (stats/query parity, learn skip, cache reuse).
 
 Storage remains all-local embedded (ChromaDB + NetworkX + SQLite); there is no
 Postgres/AGE/pgvector or external serving process.

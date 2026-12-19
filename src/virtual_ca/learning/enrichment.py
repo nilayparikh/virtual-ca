@@ -433,11 +433,13 @@ class LearningEnricher:
         mode: LearnMode,
         budget: EnrichmentBudget,
         cache_preference: bool = True,
+        unit_kind: str = "section",
     ) -> None:
         self._settings = settings
         self._llm = llm
         self._validator = validator
         self._doc = doc
+        self._unit_kind = unit_kind
         self._statute_code = doc.metadata.statute_code
         self._statute_name = doc.metadata.statute_name or f"{doc.metadata.statute_code} statute"
         self._run_id = run_id
@@ -902,7 +904,8 @@ class LearningEnricher:
             "MEM",
             f"{table_uid_key(manifest.table_id)}-fact-{fact_number:02d}",
         )
-        section_uid = make_uid(self._statute_code, "SEC", section_id) if section_id else None
+        unit_type = "RULE" if self._unit_kind == "rule" else "SEC"
+        section_uid = make_uid(self._statute_code, unit_type, section_id) if section_id else None
         note = MemoryNote(
             uid=fact_uid,
             kind="table_fact",
@@ -1088,6 +1091,7 @@ class LearningEnricher:
     ) -> None:
         """Run unified ``section_enricher_v1`` calls (cached; split/merged if huge)."""
         mapping_by_id = {mapping.new_section_id: mapping for mapping in mappings}
+        item_prefix = "RULE" if self._unit_kind == "rule" else "SEC"
         processed = 0
         for span in sections:
             if self.stopped:
@@ -1095,7 +1099,8 @@ class LearningEnricher:
             text = section_texts.get(span.section_id)
             if not text or not text.strip():
                 continue
-            section_uid = make_uid(self._statute_code, "SEC", span.section_id)
+            unit_type = "RULE" if self._unit_kind == "rule" else "SEC"
+            section_uid = make_uid(self._statute_code, unit_type, span.section_id)
             mapping = mapping_by_id.get(span.section_id)
             title = (mapping.title if mapping and mapping.title else None) or span.title
             if self._mode == "auto" and should_skip_section_auto(text, title):
@@ -1130,7 +1135,7 @@ class LearningEnricher:
                     response,
                     SectionEnrichmentResponse,
                     stage="section_enricher",
-                    item_id=f"SEC-{span.section_id}-part-{part_index + 1}",
+                    item_id=f"{item_prefix}-{span.section_id}-part-{part_index + 1}",
                 )
                 if parsed is None:
                     continue
@@ -1141,7 +1146,7 @@ class LearningEnricher:
                     self._record(
                         status="rejected",
                         stage="section_enricher",
-                        item_id=f"SEC-{span.section_id}-part-{part_index + 1}",
+                        item_id=f"{item_prefix}-{span.section_id}-part-{part_index + 1}",
                         reason=decision.reason,
                         payload=parsed.model_dump(mode="json"),
                     )
@@ -1158,7 +1163,7 @@ class LearningEnricher:
                 self._record(
                     status="rejected",
                     stage="section_enricher",
-                    item_id=f"SEC-{span.section_id}",
+                    item_id=f"{item_prefix}-{span.section_id}",
                     reason=decision.reason,
                     payload=proposal.model_dump(mode="json"),
                 )
@@ -1167,7 +1172,7 @@ class LearningEnricher:
                 self._record(
                     status="review",
                     stage="section_enricher",
-                    item_id=f"SEC-{span.section_id}",
+                    item_id=f"{item_prefix}-{span.section_id}",
                     reason=(
                         f"low confidence {proposal.confidence:.2f} < "
                         f"{self._validator.min_confidence:.2f}"
@@ -1208,6 +1213,7 @@ class LearningEnricher:
         return {
             "statute_code": self._statute_code,
             "statute_name": self._statute_name,
+            "unit_kind": self._unit_kind,
             "section_number": span.section_id,
             "title": title,
             "chapter": chapter_title,
@@ -1229,6 +1235,8 @@ class LearningEnricher:
         text: str,
     ) -> None:
         section_id = span.section_id
+        unit_label = "Rule" if self._unit_kind == "rule" else "Section"
+        unit_prefix = "RULE" if self._unit_kind == "rule" else "SEC"
         applicability = applicability_from_proposal(proposal.applicability)
         evidence = proposal.evidence_quotes[0]
         self.section_metadata[section_id] = SectionMetadataUpdate(
@@ -1239,11 +1247,11 @@ class LearningEnricher:
         )
         summary = proposal.summary.strip()
         if summary:
-            summary_title = f"Summary of Section {section_id}"
+            summary_title = f"Summary of {unit_label} {section_id}"
             if title:
                 summary_title = f"{summary_title} — {title}"
             note = MemoryNote(
-                uid=make_uid(self._statute_code, "MEM", f"SEC-{section_id}-summary"),
+                uid=make_uid(self._statute_code, "MEM", f"{unit_prefix}-{section_id}-summary"),
                 kind="summary",
                 statute_code=self._statute_code,
                 title=summary_title,

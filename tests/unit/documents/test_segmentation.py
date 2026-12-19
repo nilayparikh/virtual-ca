@@ -6,11 +6,18 @@ from pathlib import Path
 
 from virtual_ca.documents.loader import SourceBundleLoader
 from virtual_ca.documents.segmentation import (
+    SubUnit,
     detect_chapters,
+    detect_forms,
     detect_schedules,
+    first_rule_region_boundary,
+    resolve_sub_units,
+    segment_bare_units,
+    segment_rule_units,
     segment_sections,
     span_text,
     split_sub_units,
+    stitch_chapter_titles,
 )
 from virtual_ca.models import SourceBlock
 
@@ -271,3 +278,183 @@ def test_span_text_extraction() -> None:
         blocks, start_block=2, start_offset=0, end_block=2, end_offset=len(blocks[2].text or "")
     )
     assert mid == "Next section. 2. (1) More."
+
+
+def test_segment_bare_units_uses_heading_blocks_and_gap_fill() -> None:
+    blocks = [
+        block("Short title, extent and commencement.", label="section_header"),
+        block("1. (1) This Act may be called the Income-tax Act, 2025."),
+        block("Definitions.", label="section_header"),
+        block("(1) In this Act, unless the context otherwise requires-", label="list_item"),
+        block("Charge of income-tax.", label="section_header"),
+        block("3. (1) Where an assessee is chargeable to tax..."),
+    ]
+    result = segment_bare_units(blocks, expected=[1, 2, 3])
+    assert [span.section_id for span in result.sections] == ["1", "2", "3"]
+    assert [span.title.rstrip(".") for span in result.sections] == [
+        "Short title, extent and commencement",
+        "Definitions",
+        "Charge of income-tax",
+    ]
+    assert [(span.start_block, span.end_block) for span in result.sections] == [
+        (0, 2),
+        (2, 4),
+        (4, 5),
+    ]
+    assert result.warnings == []
+
+
+def test_segment_bare_units_recovers_title_for_number_first_body_header() -> None:
+    blocks = [
+        block("Salaries.", label="section_header"),
+        block('16. For the purposes of this Part, "salary" includes-', label="section_header"),
+        block("(1) any salary due from an employer."),
+    ]
+    result = segment_bare_units(blocks, expected=[16])
+    assert [span.section_id for span in result.sections] == ["16"]
+    assert result.sections[0].title.rstrip(".") == "Salaries"
+    assert result.sections[0].start_block == 0
+
+
+def test_segment_bare_units_reports_missing_and_ignores_footnotes() -> None:
+    blocks = [
+        block("Short title.", label="section_header"),
+        block("1. (1) This Act may be called..."),
+        block("2. Omitted by the Finance Act, 2026.", label="footnote"),
+    ]
+    result = segment_bare_units(blocks, expected=[1, 2])
+    assert [span.section_id for span in result.sections] == ["1"]
+    assert any("sections not detected: 2" in warning for warning in result.warnings)
+
+
+def test_segment_rule_units_detects_rules_forms_and_region_boundary() -> None:
+    blocks = [
+        block(
+            "1. Short title and commencement.-(1) These rules may be called the Income-tax "
+            "Rules, 2026."
+        ),
+        block("(2) They shall come into force on the 1st April, 2026.", label="list_item"),
+        block("2. Definitions.- (1) In these rules, unless the context otherwise requires,-"),
+        block('(a) "Act" means the Income-tax Act, 2025;', label="list_item"),
+        block("3. Computation of income.- (1) The income shall be computed as follows."),
+        block("FORM NO. 3CD", label="section_header"),
+        block("Form body text."),
+    ]
+    boundary = first_rule_region_boundary(blocks)
+    assert boundary == 5
+    result = segment_rule_units(blocks, region_end_block=boundary)
+    assert [span.section_id for span in result.sections] == ["1", "2", "3"]
+    assert [span.section_number for span in result.sections] == [1, 2, 3]
+    assert [span.title for span in result.sections] == [
+        "Short title and commencement",
+        "Definitions",
+        "Computation of income",
+    ]
+    assert result.warnings == []
+
+    forms = detect_forms(blocks)
+    assert [(form.form_no, form.start_block, form.end_block) for form in forms] == [("3CD", 5, 6)]
+    assert forms[0].title == "FORM NO. 3CD"
+
+
+def test_segment_rule_units_gap_fills_title_only_candidates() -> None:
+    blocks = [
+        block("1. Short title.- (1) These rules may be called the Income-tax Rules, 2026."),
+        block("Definitions.- In these rules, unless the context otherwise requires,-"),
+        block("3. Computation of income.- (1) Income shall be computed as follows."),
+    ]
+    result = segment_rule_units(blocks)
+    assert [span.section_id for span in result.sections] == ["1", "2", "3"]
+    assert [span.title for span in result.sections] == [
+        "Short title",
+        "Definitions",
+        "Computation of income",
+    ]
+
+
+def test_first_rule_region_boundary_recognizes_appendix() -> None:
+    blocks = [
+        block("1. Short title.- (1) Rule body."),
+        block("APPENDIX I", label="section_header"),
+        block("Appendix body."),
+    ]
+    assert first_rule_region_boundary(blocks) == 1
+    assert first_rule_region_boundary([block("1. Short title.- (1) Rule body.")]) is None
+
+
+def test_stitch_chapter_titles_from_following_all_caps_block() -> None:
+    blocks = [
+        block("CHAPTER I", label="section_header"),
+        block("PRELIMINARY", label="section_header"),
+        block("Short title. 1. (1) This Act..."),
+    ]
+    chapters = detect_chapters(blocks)
+    assert chapters[0].title == ""
+    stitched = stitch_chapter_titles(blocks, chapters)
+    assert stitched[0].title == "PRELIMINARY"
+
+
+def test_split_sub_units_nested_roman_clauses() -> None:
+    text = (
+        "Computation. 10. (1) The amount: (a) first item; (i) sub item; (ii) next sub item; "
+        "(b) second item. (2) Other."
+    )
+    lead, units = split_sub_units(text)
+    assert lead == "Computation. 10."
+    assert [(u.kind, u.anchor, u.parent_anchor) for u in units] == [
+        ("sub_section", "1", None),
+        ("clause", "a", "s1"),
+        ("clause", "i", "s1-a"),
+        ("clause", "ii", "s1-a"),
+        ("clause", "b", "s1"),
+        ("sub_section", "2", None),
+    ]
+
+
+def test_resolve_sub_units_unique_uids_and_latest_parent_identity() -> None:
+    units = [
+        SubUnit(kind="sub_section", anchor="1", text="(1) One"),
+        SubUnit(kind="sub_section", anchor="1", text="(1) Duplicate"),
+        SubUnit(kind="clause", anchor="a", parent_anchor="s1", text="(a) item"),
+        SubUnit(kind="clause", anchor="i", parent_anchor="s1-a", text="(i) sub"),
+        SubUnit(kind="clause", anchor="a", parent_anchor="s1", text="(a) duplicate"),
+        SubUnit(kind="proviso", anchor="1", text="Provided that..."),
+        SubUnit(kind="proviso", anchor="1", text="Provided further that..."),
+    ]
+    resolved = resolve_sub_units("ITA_2025", "10", "ITA_2025:SEC:10", units)
+    assert [(item.entity_type, item.uid, item.parent_uid) for item in resolved] == [
+        ("subsection", "ITA_2025:SUB:10-1", "ITA_2025:SEC:10"),
+        ("subsection", "ITA_2025:SUB:10-1-2", "ITA_2025:SEC:10"),
+        ("subsection", "ITA_2025:SUB:10-1-2-a", "ITA_2025:SUB:10-1-2"),
+        ("subsection", "ITA_2025:SUB:10-1-2-a-i", "ITA_2025:SUB:10-1-2-a"),
+        ("subsection", "ITA_2025:SUB:10-1-2-a-2", "ITA_2025:SUB:10-1-2"),
+        ("proviso", "ITA_2025:PROV:10-1", "ITA_2025:SEC:10"),
+        ("proviso", "ITA_2025:PROV:10-1-2", "ITA_2025:SEC:10"),
+    ]
+
+
+def test_detect_schedules_recognizes_ordinal_and_roman_headings() -> None:
+    blocks = [
+        block("THE FIRST SCHEDULE", label="section_header"),
+        block("Rates of income-tax."),
+        block("SCHEDULE XVI", label="section_header"),
+        block("Rules for computation."),
+    ]
+    spans = detect_schedules(blocks)
+    assert [(span.roman, span.start_block, span.end_block) for span in spans] == [
+        ("I", 0, 2),
+        ("XVI", 2, 3),
+    ]
+
+
+def test_detect_schedules_dedupes_repeated_roman_and_ignores_prose_ordinals() -> None:
+    blocks = [
+        block("SCHEDULE I", label="section_header"),
+        block("First schedule body."),
+        block("THE FIRST SCHEDULE", label="section_header"),
+        block("The Second Schedule to Sixth Schedule relating to Customs."),
+        block("SCHEDULE II", label="section_header"),
+        block("Second schedule body."),
+    ]
+    spans = detect_schedules(blocks)
+    assert [(span.roman, span.start_block) for span in spans] == [("I", 0), ("II", 4)]

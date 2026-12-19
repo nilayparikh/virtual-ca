@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,10 +7,12 @@ name = "virtual-ca"
 version = "0.1.0"
 description = "Virtual CA — all-local embedded Indian Income Tax knowledge graph and hybrid GraphRAG backend"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.10"
 keywords = ["income-tax", "graphrag", "knowledge-graph", "hybrid-search", "india"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 7 - Inactive",
   "Intended Audience :: Financial and Insurance Industry",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -37,6 +39,12 @@ dev = [
   "ruff>=0.6,<1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/nilayparikh/virtual-ca"
+Repository = "https://github.com/nilayparikh/virtual-ca"
+Issues = "https://github.com/nilayparikh/virtual-ca/issues"
+License = "https://opensource.org/license/mit"
+
 [project.scripts]
 virtual-ca = "virtual_ca.cli:main"
 
@@ -48,6 +56,7 @@ include = [
   "/src",
   "/tests",
   "/README.md",
+  "/LICENSE.md",
   "/ARCHITECTURE.md",
   "/AGENTS.md",
   "/.env.example",

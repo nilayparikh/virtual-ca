@@ -40,6 +40,7 @@ from virtual_ca.serving.analyzer import (
     MentionKind,
     extract_citations,
 )
+from virtual_ca.serving.context import stub_block_from_node
 from virtual_ca.storage.protocols import GraphStore
 
 _UID_TOKEN_RE = re.compile(r"\[([A-Z0-9_]+(?::[A-Za-z0-9_.\-]+){1,3})\]")
@@ -130,11 +131,15 @@ def _uid_identifier(uid: str) -> tuple[str, str] | None:
     parsed = parse_uid(uid)
     if parsed is None:
         return None
-    _, kind, norm = parsed
+    statute, kind, norm = parsed
     mention_kind = _KIND_FROM_UID.get(kind)
     if mention_kind is None:
         return None
     if kind in ("SUB", "PROV", "EXPL"):
+        # Sub-rules / provisos / explanations of a Rule belong to that rule,
+        # not to a section of the paired Act.
+        if statute.startswith("ITR"):
+            mention_kind = "rule"
         return mention_kind, norm.split("-", 1)[0]
     return mention_kind, norm
 
@@ -157,15 +162,11 @@ def _collect_allowed(
         if identifier is not None:
             allowed_identifiers.add(identifier)
     for block in blocks:
-        if block.section_number:
-            allowed_identifiers.add(("section", block.section_number.upper()))
-        if block.entity_type in ("rule", "form", "schedule"):
-            allowed_identifiers.add((block.entity_type, (block.section_number or "").upper()))
         identifier = _uid_identifier(block.uid)
         if identifier is not None:
             allowed_identifiers.add(identifier)
-        if block.uid.startswith("CONCEPT:"):
-            continue
+        if block.entity_type in ("rule", "form", "schedule") and block.section_number:
+            allowed_identifiers.add((block.entity_type, block.section_number.upper()))
     texts = [_context_text(block) for block in blocks]
     return allowed_uids, allowed_identifiers, texts
 
@@ -258,35 +259,22 @@ def _stub_entities(
     allowed_uids: set[str],
     graph: GraphStore,
 ) -> dict[str, ContextBlock]:
-    """Map stub UID -> a synthetic block representing it (context or graph node)."""
+    """Map stub UID -> stub block (context block or built from a graph node)."""
     stubs: dict[str, ContextBlock] = {}
+    loaded_uids = {block.uid for block in blocks if block.has_full_text and not block.stub}
     for block in blocks:
         if block.stub or not block.has_full_text:
             stubs[block.uid] = block
     for uid in allowed_uids:
-        if uid in stubs:
+        if uid in stubs or uid in loaded_uids:
             continue
         node = graph.get_node(uid)
         if node is None:
             continue
         props = node.properties
         if props.get("has_full_text") is False or props.get("stub") is True:
-            stubs[uid] = ContextBlock(
-                uid=uid,
-                statute_code=uid.split(":", 1)[0],
-                entity_type="section",
-                title=str(props.get("title") or ""),
-                markdown_content="",
-                section_number=_stub_section_number(uid),
-                has_full_text=False,
-                stub=True,
-            )
+            stubs[uid] = stub_block_from_node(node)
     return stubs
-
-
-def _stub_section_number(uid: str) -> str | None:
-    identifier = _uid_identifier(uid)
-    return identifier[1] if identifier is not None else None
 
 
 def verify_answer(

@@ -1,9 +1,11 @@
 """Local regression against the real reference bundle (skipped when absent).
 
 ``data/examples/income-tax-act-2025-india/`` is git-ignored; these assertions
-cover canonical blocks (303 tables, furniture stripping), baseline
-segmentation, and deterministic learn (536 mapping rows, 43 degraded rotated
-tables excluded, validated zero-reject commit).
+cover canonical blocks (302 tables in the normalized bundle / 303 in the raw
+bundle, furniture stripping), baseline segmentation, and deterministic learn
+(536 mapping rows, 43 degraded rotated tables excluded, validated zero-reject
+commit). The bundle loads from ``bundle.json`` (normalized) with fallback to the
+raw ``Income-Tax-Act-2025.json``.
 """
 
 from __future__ import annotations
@@ -15,13 +17,45 @@ import chromadb
 import pytest
 
 from virtual_ca.config import Settings
+from virtual_ca.documents.formats import load_metadata_json
 from virtual_ca.documents.loader import SourceBundleLoader
 from virtual_ca.documents.segmentation import segment_sections
 from virtual_ca.documents.tables import build_manifests
 from virtual_ca.learning.agent import LearningAgent
+from virtual_ca.models import SourceDocument
 from virtual_ca.storage.factory import create_local_storage
 
-BUNDLE = Path("data/examples/income-tax-act-2025-india/Income-Tax-Act-2025.json")
+_BUNDLE_DIR = Path("data/examples/income-tax-act-2025-india")
+BUNDLE = next(
+    (
+        candidate
+        for candidate in (_BUNDLE_DIR / "bundle.json", _BUNDLE_DIR / "Income-Tax-Act-2025.json")
+        if candidate.is_file()
+    ),
+    _BUNDLE_DIR / "bundle.json",
+)
+GOV_ACT_DIR = Path("data/examples/income-tax-bare-2025-india/act")
+GOV_RULES_DIR = Path("data/examples/income-tax-bare-2025-india/rules")
+
+
+def _gov_bundle(bundle_dir: Path) -> Path:
+    candidates = sorted(path for path in bundle_dir.glob("*.json") if path.name != "metadata.json")
+    return candidates[0] if candidates else bundle_dir / "bundle.json"
+
+
+GOV_ACT_BUNDLE = _gov_bundle(GOV_ACT_DIR)
+GOV_RULES_BUNDLE = _gov_bundle(GOV_RULES_DIR)
+# The normalized bundle drops the front-matter author table (p11): 302 tables;
+# the raw bundle has 303. Both carry the same 29 clean mapping tables.
+EXPECTED_TABLES = 302 if BUNDLE.name == "bundle.json" else 303
+
+
+def load_reference() -> SourceDocument:
+    """Load the reference bundle file with its directory metadata.json, if present."""
+    loader = SourceBundleLoader()
+    metadata = load_metadata_json(BUNDLE.parent / "metadata.json")
+    return loader.load_file(BUNDLE, metadata=metadata)
+
 
 pytestmark = [
     pytest.mark.integration,
@@ -30,13 +64,15 @@ pytestmark = [
 
 
 def test_reference_bundle_loads_to_canonical_blocks() -> None:
-    doc = SourceBundleLoader().load_file(BUNDLE)
+    doc = load_reference()
     assert doc.source_format == "docling_json_raw"
     assert doc.page_count == 910
     assert len(doc.sha256) == 64
     assert doc.metadata.statute_code == "ITA_2025"
-    assert sum(1 for block in doc.blocks if block.kind == "table") == 303
-    assert doc.blocks[0].kind == "text"
+    assert sum(1 for block in doc.blocks if block.kind == "table") == EXPECTED_TABLES
+    # Raw bundle starts with the cover text (p1); normalized starts at the p12
+    # mapping table (front matter removed). Either way blocks are populated.
+    assert doc.blocks[0].page_no in (1, 12)
 
     joined = "\n".join(block.text or "" for block in doc.blocks)
     assert "Direct Taxes Committee" not in joined
@@ -44,9 +80,9 @@ def test_reference_bundle_loads_to_canonical_blocks() -> None:
 
 
 def test_reference_bundle_table_manifests() -> None:
-    doc = SourceBundleLoader().load_file(BUNDLE)
+    doc = load_reference()
     manifests = build_manifests(doc)
-    assert len(manifests) == 303
+    assert len(manifests) == EXPECTED_TABLES
     # The 29 clean section-mapping tables on pp. 12-40 get the deterministic
     # mapping guess; the rotated schedule tables do not.
     mapping = [
@@ -57,7 +93,7 @@ def test_reference_bundle_table_manifests() -> None:
 
 
 def test_reference_bundle_baseline_segmentation() -> None:
-    doc = SourceBundleLoader().load_file(BUNDLE)
+    doc = load_reference()
     result = segment_sections(doc.blocks, expected=range(1, 537))
     assert len(result.sections) >= 400
     assert result.sections[0].section_number == 1
@@ -74,7 +110,7 @@ def test_reference_bundle_deterministic_learn(tmp_path: Path) -> None:
         collection_name="reference_bundle_learn",
     )
     agent = LearningAgent(storage, settings=Settings(_env_file=None))
-    doc = SourceBundleLoader().load_file(BUNDLE)
+    doc = load_reference()
     report = asyncio.run(
         agent.learn_document(doc, run_id="reference-learn", mode="off", dry_run=True)
     )
@@ -154,14 +190,14 @@ def test_reference_bundle_auto_dry_run_limited(tmp_path: Path) -> None:
 
     llm = make_llm(settings, handler, cache=storage.llm_cache)  # type: ignore[arg-type]
     agent = LearningAgent(storage, settings=settings, llm=llm)
-    doc = SourceBundleLoader().load_file(BUNDLE)
+    doc = load_reference()
     report = asyncio.run(
         agent.learn_document(
             doc, run_id="ref-auto-limited", mode="auto", dry_run=True, limit_sections=3
         )
     )
     assert report.status == "dry_run"
-    assert report.counts["tables_classified"] == 233
+    assert report.counts["tables_classified"] == 232  # 233 raw; normalized drops the p11 table
     assert all(size <= 10 for size in batch_sizes)
     assert len(batch_sizes) == 24
     assert report.counts["sections_enriched"] == 3
@@ -171,4 +207,74 @@ def test_reference_bundle_auto_dry_run_limited(tmp_path: Path) -> None:
     assert storage.registry.count() == 0
     assert storage.fts.count() == 0
     assert storage.graph.stats() == {"nodes": 0, "edges": 0}
+    storage.close()
+
+
+def _load_gov_doc(bundle_dir: Path, bundle: Path) -> SourceDocument:
+    return SourceBundleLoader().load_file(
+        bundle, metadata=load_metadata_json(bundle_dir / "metadata.json")
+    )
+
+
+@pytest.mark.skipif(not GOV_ACT_BUNDLE.is_file(), reason="gov bare act bundle not present")
+def test_gov_act_segmentation_and_deterministic_learn(tmp_path: Path) -> None:
+    doc = _load_gov_doc(GOV_ACT_DIR, GOV_ACT_BUNDLE)
+    assert doc.metadata.statute_code == "ITA_2025"
+    assert doc.metadata.doc_type == "act_document"
+    assert doc.page_count == 686
+
+    storage = create_local_storage(
+        tmp_path / "kb_act",
+        chroma_client=chromadb.EphemeralClient(),
+        collection_name="gov_act_learn",
+    )
+    agent = LearningAgent(storage, settings=Settings(_env_file=None))
+    report = asyncio.run(
+        agent.learn_document(doc, run_id="gov-act-learn", mode="off", dry_run=True)
+    )
+    assert report.status == "dry_run"
+    assert report.rejected == []
+    assert report.counts["sections"] == 536
+    assert report.counts["rules"] == 0
+    assert report.counts["forms"] == 0
+    assert report.counts["mappings"] == 0
+    assert report.counts["degraded_tables"] == 0
+    assert report.counts["chapters"] == 22
+    assert report.counts["schedules"] == 16
+    assert report.counts["sub_units"] >= 7000
+    assert report.counts["chunks"] >= 7500
+    assert report.counts["nodes"] >= 7600
+    assert report.counts["edges"] >= 9900
+    assert not any("not detected" in warning for warning in report.warnings)
+    storage.close()
+
+
+@pytest.mark.skipif(not GOV_RULES_BUNDLE.is_file(), reason="gov rules bundle not present")
+def test_gov_rules_segmentation_and_deterministic_learn(tmp_path: Path) -> None:
+    doc = _load_gov_doc(GOV_RULES_DIR, GOV_RULES_BUNDLE)
+    assert doc.metadata.statute_code == "ITR_2026"
+    assert doc.metadata.doc_type == "rules"
+    assert doc.page_count == 976
+
+    storage = create_local_storage(
+        tmp_path / "kb_rules",
+        chroma_client=chromadb.EphemeralClient(),
+        collection_name="gov_rules_learn",
+    )
+    agent = LearningAgent(storage, settings=Settings(_env_file=None))
+    report = asyncio.run(
+        agent.learn_document(doc, run_id="gov-rules-learn", mode="off", dry_run=True)
+    )
+    assert report.status == "dry_run"
+    assert report.rejected == []
+    assert report.counts["sections"] == 0
+    assert report.counts["rules"] == 333
+    assert report.counts["forms"] == 138
+    assert report.counts["mappings"] == 0
+    assert report.counts["chapters"] == 0
+    assert report.counts["sub_units"] >= 3600
+    assert report.counts["chunks"] >= 4100
+    assert report.counts["nodes"] >= 4400
+    assert report.counts["edges"] >= 5200
+    assert not any("not detected" in warning for warning in report.warnings)
     storage.close()

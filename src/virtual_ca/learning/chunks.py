@@ -17,15 +17,16 @@ from collections.abc import Sequence
 from virtual_ca.documents.mapping_tables import SectionMapping
 from virtual_ca.documents.normalize import make_uid, statute_uid
 from virtual_ca.documents.segmentation import (
+    FormSpan,
     ScheduleSpan,
     SectionSpan,
     SubUnit,
+    resolve_sub_units,
     span_text,
 )
 from virtual_ca.models import (
     Chunk,
     ChunkMetadata,
-    EntityType,
     SourceDocument,
 )
 
@@ -45,9 +46,21 @@ def build_chunks(
     schedules: Sequence[ScheduleSpan],
     mapping_by_id: dict[str, SectionMapping],
     table_attachments: dict[str, str],
+    unit_kind: str = "section",
+    forms: Sequence[FormSpan] = (),
+    form_texts: dict[str, str] | None = None,
+    form_attachments: dict[str, str] | None = None,
 ) -> tuple[list[Chunk], list[str]]:
-    """Build statutory retrieval-unit chunks; returns ``(chunks, warnings)``."""
+    """Build statutory retrieval-unit chunks; returns ``(chunks, warnings)``.
+
+    ``unit_kind`` selects section (default) or rule units; ``forms`` adds form
+    chunks (entity_type ``form``) for ``FORM NO.`` spans.
+    """
     statute_code = doc.metadata.statute_code
+    unit_type = "RULE" if unit_kind == "rule" else "SEC"
+    unit_label = "Rule" if unit_kind == "rule" else "Section"
+    form_texts = form_texts or {}
+    form_attachments = form_attachments or {}
     warnings: list[str] = []
     chunks: list[Chunk] = []
     seen_uids: set[str] = set()
@@ -63,14 +76,16 @@ def build_chunks(
         text = section_texts.get(span.section_id)
         if text is None:
             continue
-        section_uid = make_uid(statute_code, "SEC", span.section_id)
+        section_uid = make_uid(statute_code, unit_type, span.section_id)
         mapping = mapping_by_id.get(span.section_id)
         title = (mapping.title if mapping and mapping.title else None) or span.title
         content = lead_by_section.get(span.section_id) or text
         attachment = table_attachments.get(span.section_id, "")
         if attachment:
             if len(content) + len(attachment) > _MAX_SECTION_CHUNK_CHARS:
-                warnings.append(f"section {span.section_id}: table attachment skipped (size cap)")
+                warnings.append(
+                    f"{unit_kind} {span.section_id}: table attachment skipped (size cap)"
+                )
             else:
                 content = f"{content}\n\n{attachment}"
         end_page = _span_end_page(doc, span)
@@ -79,14 +94,14 @@ def build_chunks(
                 uid=section_uid,
                 doc_id=doc.doc_id,
                 statute_code=statute_code,
-                entity_type="section",
+                entity_type="rule" if unit_kind == "rule" else "section",
                 section_number=span.section_id,
                 title=title,
                 markdown_content=content,
                 page_range=(span.page_no, end_page) if span.page_no else None,
                 metadata=ChunkMetadata(
                     context_header=_template_header(
-                        title, span.section_id, statute_name, "Section"
+                        title, span.section_id, statute_name, unit_label
                     ),
                     hierarchy_path=_hierarchy_path(
                         statute_code, chapter_for_section.get(span.section_id), section_uid
@@ -106,6 +121,7 @@ def build_chunks(
             section_uid=section_uid,
             sub_units=sub_units_by_section.get(span.section_id, []),
             chapter_uid=chapter_for_section.get(span.section_id),
+            unit_label=unit_label,
         ):
             add_chunk(chunk)
 
@@ -134,6 +150,41 @@ def build_chunks(
                 metadata=ChunkMetadata(
                     context_header=f"{title} — {statute_name}",
                     hierarchy_path=[statute_uid(statute_code), schedule_uid],
+                    has_full_text=True,
+                    method="deterministic",
+                ),
+            )
+        )
+
+    for form in forms:
+        form_uid = make_uid(statute_code, "FORM", form.form_no)
+        text = form_texts.get(form.form_no, "")
+        attachment = form_attachments.get(form.form_no, "")
+        content = text
+        if attachment:
+            if len(content) + len(attachment) > _MAX_SECTION_CHUNK_CHARS:
+                warnings.append(f"form {form.form_no}: table attachment skipped (size cap)")
+            else:
+                content = f"{content}\n\n{attachment}"
+        if not content.strip():
+            continue
+        title = f"Form No. {form.form_no}"
+        if form.description:
+            title = f"{title}: {form.description}"
+        end_page = _end_page(doc, form.start_block, form.end_block, form.page_no)
+        add_chunk(
+            Chunk(
+                uid=form_uid,
+                doc_id=doc.doc_id,
+                statute_code=statute_code,
+                entity_type="form",
+                section_number=form.form_no,
+                title=title,
+                markdown_content=content,
+                page_range=(form.page_no, end_page) if form.page_no else None,
+                metadata=ChunkMetadata(
+                    context_header=f"{title} — {statute_name}",
+                    hierarchy_path=[statute_uid(statute_code), form_uid],
                     has_full_text=True,
                     method="deterministic",
                 ),
@@ -179,76 +230,41 @@ def _sub_unit_chunks(
     section_uid: str,
     sub_units: list[SubUnit],
     chapter_uid: str | None,
+    unit_label: str = "Section",
 ) -> list[Chunk]:
     chunks: list[Chunk] = []
     section_id = section_span.section_id
     page_range = (section_span.page_no, section_span.page_no) if section_span.page_no else None
-    for unit in sub_units:
-        entity_type, unit_uid, unit_title = _unit_identity(
-            statute_code, section_id, unit, statute_name
-        )
-        parent_uid = (
-            _unit_parent_uid(statute_code, section_id, unit) if unit.parent_anchor else section_uid
-        )
+    for resolved in resolve_sub_units(statute_code, section_id, section_uid, sub_units):
+        unit = resolved.unit
+        if unit.kind == "proviso":
+            unit_title = f"Proviso {unit.anchor} to {unit_label} {section_id}, {statute_name}"
+        elif unit.kind == "explanation":
+            unit_title = f"Explanation {unit.anchor} to {unit_label} {section_id}, {statute_name}"
+        elif unit.kind == "clause":
+            unit_title = f"Clause ({unit.anchor}) under {unit_label} {section_id}"
+        else:
+            unit_title = f"Sub-section ({unit.anchor}) of {unit_label} {section_id}, {statute_name}"
         chunks.append(
             Chunk(
-                uid=unit_uid,
+                uid=resolved.uid,
                 doc_id=doc.doc_id,
                 statute_code=statute_code,
-                entity_type=entity_type,
+                entity_type=resolved.entity_type,
                 section_number=section_id,
                 title=unit_title,
                 markdown_content=unit.text,
                 page_range=page_range,
                 metadata=ChunkMetadata(
                     context_header=unit_title,
-                    parent_uid=parent_uid,
-                    hierarchy_path=_hierarchy_path(statute_code, chapter_uid, unit_uid),
+                    parent_uid=resolved.parent_uid,
+                    hierarchy_path=_hierarchy_path(statute_code, chapter_uid, resolved.uid),
                     has_full_text=True,
                     method="deterministic",
                 ),
             )
         )
     return chunks
-
-
-def _unit_identity(
-    statute_code: str,
-    section_id: str,
-    unit: SubUnit,
-    statute_name: str,
-) -> tuple[EntityType, str, str]:
-    if unit.kind == "proviso":
-        uid = make_uid(statute_code, "PROV", f"{section_id}-{unit.anchor}")
-        return "proviso", uid, f"Proviso {unit.anchor} to Section {section_id}, {statute_name}"
-    if unit.kind == "explanation":
-        uid = make_uid(statute_code, "EXPL", f"{section_id}-{unit.anchor}")
-        return (
-            "explanation",
-            uid,
-            f"Explanation {unit.anchor} to Section {section_id}, {statute_name}",
-        )
-    if unit.kind == "clause":
-        anchor = unit.anchor
-        if unit.parent_anchor is not None:
-            anchor = (
-                f"{unit.parent_anchor[1:]}-{anchor}"
-                if unit.parent_anchor.startswith("s")
-                else f"{unit.parent_anchor}-{anchor}"
-            )
-        uid = make_uid(statute_code, "SUB", f"{section_id}-{anchor}")
-        return "subsection", uid, f"Clause ({unit.anchor}) under Section {section_id}"
-    uid = make_uid(statute_code, "SUB", f"{section_id}-{unit.anchor}")
-    return "subsection", uid, f"Sub-section ({unit.anchor}) of Section {section_id}, {statute_name}"
-
-
-def _unit_parent_uid(statute_code: str, section_id: str, unit: SubUnit) -> str:
-    anchor = unit.parent_anchor or ""
-    if anchor.startswith("p"):
-        return make_uid(statute_code, "PROV", f"{section_id}-{anchor[1:]}")
-    if anchor.startswith("e"):
-        return make_uid(statute_code, "EXPL", f"{section_id}-{anchor[1:]}")
-    return make_uid(statute_code, "SUB", f"{section_id}-{anchor[1:]}")
 
 
 def render_table_markdown(grid: list[list[str]]) -> str:

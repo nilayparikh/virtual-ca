@@ -97,7 +97,7 @@ def unwrap_docling(payload: Any, *, max_depth: int = MAX_UNWRAP_DEPTH) -> Unwrap
 # (pattern, statute_code, statute_name, doc_type, status, year)
 _STATUTE_PATTERNS: tuple[tuple[re.Pattern[str], str, str, DocType, StatuteStatus, int], ...] = (
     (
-        re.compile(r"income[\s-]*tax[\s-]*act[,\s-]*2025", re.IGNORECASE),
+        re.compile(r"income[\s_-]*tax[\s_-]*act[,\s_-]*2025", re.IGNORECASE),
         "ITA_2025",
         "Income-tax Act, 2025",
         "act_document",
@@ -105,7 +105,7 @@ _STATUTE_PATTERNS: tuple[tuple[re.Pattern[str], str, str, DocType, StatuteStatus
         2025,
     ),
     (
-        re.compile(r"income[\s-]*tax[\s-]*act[,\s-]*1961", re.IGNORECASE),
+        re.compile(r"income[\s_-]*tax[\s_-]*act[,\s_-]*1961", re.IGNORECASE),
         "ITA_1961",
         "Income-tax Act, 1961",
         "bare_act",
@@ -113,7 +113,7 @@ _STATUTE_PATTERNS: tuple[tuple[re.Pattern[str], str, str, DocType, StatuteStatus
         1961,
     ),
     (
-        re.compile(r"income[\s-]*tax[\s-]*rules[,\s]*2026", re.IGNORECASE),
+        re.compile(r"(?:income[\s_-]*tax[\s_-]*rules|it[\s_-]*rules)[,\s_-]*2026", re.IGNORECASE),
         "ITR_2026",
         "Income-tax Rules, 2026",
         "rules",
@@ -121,7 +121,7 @@ _STATUTE_PATTERNS: tuple[tuple[re.Pattern[str], str, str, DocType, StatuteStatus
         2026,
     ),
     (
-        re.compile(r"income[\s-]*tax[\s-]*rules[,\s]*1962", re.IGNORECASE),
+        re.compile(r"(?:income[\s_-]*tax[\s_-]*rules|it[\s_-]*rules)[,\s_-]*1962", re.IGNORECASE),
         "ITR_1962",
         "Income-tax Rules, 1962",
         "rules",
