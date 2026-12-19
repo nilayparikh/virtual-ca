@@ -1,0 +1,80 @@
+# Run the Serving Agent
+
+The Serving Agent queries the local knowledge base. Check the knowledge base first:
+
+```powershell
+.\.venv\Scripts\virtual-ca.exe stats --json
+```
+
+**Context retrieval only (no LLM):**
+
+```powershell
+.\.venv\Scripts\virtual-ca.exe query "What does section 15 say?"
+.\.venv\Scripts\virtual-ca.exe query "mapping for section 20" --statute ITA_2025 --top-k 8
+.\.venv\Scripts\virtual-ca.exe query "What does section 15 say?" --json
+```
+
+**Grounded answer with citations and verification (LLM):**
+
+```powershell
+.\.venv\Scripts\virtual-ca.exe ask "What deduction applies under section 15?"
+.\.venv\Scripts\virtual-ca.exe ask "What deduction applies under section 15?" --show-trace
+.\.venv\Scripts\virtual-ca.exe ask "I am an individual. What about the second proviso?" --session-id client-1 --json
+```
+
+**Interactive multi-turn chat (persistent session with short-term memory):**
+
+```powershell
+.\.venv\Scripts\virtual-ca.exe chat --session-id client-1
+.\.venv\Scripts\virtual-ca.exe chat --new-session
+.\.venv\Scripts\virtual-ca.exe chat --session-id client-1 --reset-session
+```
+
+- `query` returns provenance-rich context blocks only and never calls the LLM.
+- `ask` returns a grounded answer with `[uid]` citations and a verification report; it persists
+  session state only when `--session-id` is supplied.
+- `chat` keeps a persistent session (profile slots, working memory, conversation summary); type
+  `exit` to quit or `reset` to clear the session.
+
+**What happens on `ask` / `chat`:** deterministic citation extraction and hybrid retrieval seed
+→ bounded tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`,
+`get_chunk`; typical 1–2 LLM calls) → RRF fusion + soft applicability boost + graph expansion +
+small-to-big hydration + authority-ordered context → deterministic verification (strict `[uid]`
+citations, plain-text mentions, split/merged/omitted mapping flags, stub `has_full_text=false`
+disclosure, groundedness) → one-shot answer repair only on hard failure → grounded answer with
+citations and `VerificationReport`. A single post-turn call updates taxpayer profile slots and
+the rolling summary; working memory is updated deterministically.
+
+**Run the Serving Agent from Python:**
+
+```python
+import asyncio
+from virtual_ca.app import VirtualCA
+
+
+async def main() -> None:
+    async with VirtualCA() as app:
+        result = await app.query("What does section 15 say?", top_k=8)
+        print(f"{len(result.blocks)} context blocks")
+
+        answer = await app.ask(
+            "What deduction applies under section 15?",
+            session_id="client-1",
+        )
+        print(answer.answer)
+        print("verified:", answer.verification.passed)
+        print("citations:", [citation.uid for citation in answer.citations])
+
+        state = app.session("client-1")
+        print("session turns:", len(state.turns))
+        print(app.stats())
+
+
+asyncio.run(main())
+```
+
+The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.ask_stream()`, `.session()`,
+`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()` and `.close()` (or use
+`async with VirtualCA() as app:`). `export_kb`/`import_kb` require `VirtualCA` to own its storage.
+For automation, `LearningAgent` and `ServingAgent` are also available directly under
+`virtual_ca.learning.agent` and `virtual_ca.serving.agent`.

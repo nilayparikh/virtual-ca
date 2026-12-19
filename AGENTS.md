@@ -35,13 +35,16 @@ only network dependency.
 1. `ARCHITECTURE.md` - **v3.2 authoritative design contract**: offline bundles, Learning/Serving
    agents, STM, contextual retrieval, small-to-big hydration, verification & stub rules,
    all-local embedded storage.
-2. `README.md` - **strictly the user guide**: installation, configuration, data availability, and
-   how to run the Learning Agent and Serving Agent. Do not put project layout, contributor
-   workflow, or internal progress notes there.
-3. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
-4. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
+2. `README.md` - **strictly the user guide landing page**: installation, configuration, data
+   availability, and how to run the Learning Agent and Serving Agent; detailed guides live in
+   `docs/` and are linked from README. Do not put project layout, contributor workflow, or
+   internal progress notes there.
+3. `docs/` - detailed user guides referenced from `README.md`: `CONFIGURATION.md`, `LEARNING.md`,
+   `SERVING.md`, `WEB_UI.md`, `KB_TRANSFER.md`.
+4. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
+5. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
    commands, and progress log.
-5. `PLAN.md` - local web UI implementation plan/progress tracker (retained for the web UI
+6. `PLAN.md` - local web UI implementation plan/progress tracker (retained for the web UI
    feature history).
 
 ## Current status
@@ -319,6 +322,8 @@ virtual-ca/
 ├── README.md                # user guide only (install/config/run Learning & Serving agents + UI)
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
 ├── PLAN.md                  # local web UI plan/phase tracker/progress log
+├── docs/                    # detailed user guides linked from README.md:
+│                            # CONFIGURATION.md, LEARNING.md, SERVING.md, WEB_UI.md, KB_TRANSFER.md
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
 ├── .env.example             # documented env vars; copy to .env
 ├── .gitignore               # ignores .env, .venv, .local_kb, .archive, raw data under data/examples/ (tracks layout READMEs + .gitkeep)
@@ -1399,6 +1404,17 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     nested lists with aligned columns/bold/code/citation styling in a screenshot; full
     `pytest -q` **544 passed, 2 skipped**; `ruff check .`/`ruff format --check .` clean and
     strict `mypy` clean. Manual browser click-through remains a human checklist item.
+
+- **2026-12-19 - README split into `docs/` guides**
+  - Slimmed root `README.md` (28.4 KB -> 12.9 KB) to the overview/quickstart/user-guide landing
+    page and moved detailed sections without losing content into `docs/CONFIGURATION.md`,
+    `docs/LEARNING.md`, `docs/SERVING.md`, `docs/WEB_UI.md`, and `docs/KB_TRANSFER.md`.
+  - Removed README duplication with existing canonical docs: configuration now links
+    `docs/CONFIGURATION.md` + `.env.example` + `ARCHITECTURE.md` §7; test commands link
+    `BENCHMARK.md`; official references link `ARCHITECTURE.md` §11. Preserved README anchors
+    `#data-availability` and `#prepare-documents` used by `data/examples/` READMEs.
+  - Updated `AGENTS.md` authoritative-documents and repository-layout sections. Docs-only change;
+    no source/test code modified.
 
 ## Delivery checklist
 
