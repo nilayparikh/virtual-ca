@@ -6,14 +6,20 @@
 
 ### Phase 0 — Sanitize the proprietary reference bundle (one-off, hardcoded, loader untouched)
 
-- [x] Write `data\examples\income-tax-act-2025-india\sanitize_bundle.py` (hardcoded, stdlib-only)
+- [x] Write one-off `sanitize_bundle.py` (hardcoded, stdlib-only; now kept in `.archive\income-tax-act-2025-india\`)
 - [x] Dry-run report produced and reviewed
 - [x] Apply: `bundle.json` + `metadata.json` written; originals moved to `.sanitize-backup\`
 - [x] Self-verification: structure, ref resolution, blocklist scan, loader smoke-test
 - [x] **User validates `bundle.json` (approved 2026-12-18)**
 - [x] Purge `.sanitize-backup\` (`--purge-backup`) — done, originals deleted
-- [ ] Remove `data\examples\Income-Tax-Act-2025.zip` (original archive) — **user decision, still present**
+- [x] Move original `data\examples\income-tax-act-2025-india\Income-Tax-Act-2025.zip` to `.archive\income-tax-act-2025-india\` — done
 - [x] Re-learn from normalized bundle on fresh `.local_kb`; re-run reference regression
+- [x] **Data trim (2026-12-19):** moved all local `.zip` archives + source PDFs (not in zips) to
+      git-ignored repo-root `.archive/`; removed `.dclx`/`.html`/`.md` files verified byte-identical
+      inside the archived zips; moved `sanitize_bundle.py` to `.archive/`; `data/examples/` now holds
+      only runtime JSONs + `metadata.json` + README (~72 MB vs ~1.9 GB) and stays git-ignored.
+      Verification: reference/gov integration 7 passed, full suite 435 passed / 2 skipped, golden
+      eval all 17 gates pass
 
 **Phase 0 verification results (2026-12-18):**
 
@@ -152,10 +158,11 @@
 
 ## Phase 0 — Sanitize the proprietary reference bundle (one-off, hardcoded, local, loader untouched)
 
-**Script:** `data\examples\income-tax-act-2025-india\sanitize_bundle.py` — lives inside the bundle
-dir (git-ignored with the rest of `data/examples`). The loader scans only top-level `*.json`
-(excluding `metadata.json`), so the script is never picked up by learning. **No sanitization or
-conditional logic is added to the loader or any runtime code.**
+**Script:** `.archive\income-tax-act-2025-india\sanitize_bundle.py` — moved from the bundle dir
+to the git-ignored repo-root `.archive/` during the 2026-12-19 data trim (its path constants still
+reflect the original location). The loader scans only top-level `*.json` (excluding
+`metadata.json`), so the script is never picked up by learning. **No sanitization or conditional
+logic is added to the loader or any runtime code.**
 
 **Commands:**
 
@@ -191,9 +198,9 @@ python sanitize_bundle.py --purge-original-zip  # delete ../Income-Tax-Act-2025.
    names, author names, contact emails/domains, imprint codes, city/imprint lines, `CA. `,
    edition/foreword/preface lines); whitelisted statutory exceptions reported (`chartered
    accountant` p700, `Income-tax Act, 2025` as the law's own name).
-8. **Separate traceability item:** `data\examples\Income-Tax-Act-2025.zip` is the original 266 MB
-   export (incl. page images with publisher cover/footers) — delete or move out of repo for full
-   traceability removal (user decision; script flag exists).
+8. **Separate traceability item:** the original `Income-Tax-Act-2025.zip` is now moved to
+   `.archive\income-tax-act-2025-india\` (git-ignored, outside `data/examples/`) during the
+   2026-12-19 data trim.
 
 Post-approval: reload with fresh `.local_kb` (doc_id/sha changes) and re-run the reference
 regression to confirm 536/536 mappings, 566 `MAPS_FROM`, 43 degraded tables, chunk/node/edge

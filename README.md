@@ -157,10 +157,12 @@ Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped resu
 
 **Bundle hygiene note:** the reference bundle used during development was normalized to a single
 `bundle.json` + `metadata.json` (front/back matter, publication furniture, and page images were
-removed by a one-off script kept with the git-ignored bundle; the loader itself has no
-sanitization logic). When you prepare your own bundles, keep only what learning needs — the
-Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page images — and do not commit
-bulky archives or third-party source files.
+removed by a one-off script now kept under the git-ignored `.archive/`; the loader itself has no
+sanitization logic). Local source archives (`.zip`), original PDFs, and other unused extraction
+outputs also live under the git-ignored `.archive/`, so `data/examples/` stays limited to the
+runtime JSON/Markdown and `metadata.json` files. When you prepare your own bundles, keep only what
+learning needs — the Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page images
+— and do not commit bulky archives or third-party source files.
 
 ## Run the Learning Agent
 
