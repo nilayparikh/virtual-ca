@@ -1,33 +1,19 @@
 # Virtual CA — Offline Dual-Loop Agentic GraphRAG Architecture (v3.2)
 
-> **Archive only — not maintained:** this repository is a scoped-down proof of concept derived
-> from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
-> it. There is no support, roadmap, or update commitment.
+> **Reference release for patterns & practices:** the main version of this agent is in
+> production. This repository is a simplified, self-contained reference implementation shared so
+> others can learn from, extend, and reuse its patterns. It is provided as-is, with no support,
+> roadmap, or update commitment.
 >
 > **Educational use only:** this project is provided under the MIT License
 > (https://opensource.org/license/mit) "as is", without warranty, for educational and research
 > purposes only; do not use it in production or for real-life legal/tax decisions. See
 > `README.md` and `LICENSE.md` for the full notice.
 
-> **Status:** Authoritative design contract. v3.1 folded the accepted v3 proposal fixes (unified
-> prompt budget, soft applicability filtering, low-latency serving hot path, Small-to-Big
-> hydration, recall-safe verification, stub awareness).
->
-> **v2 → v3.1:** Docling Serve is gone from the runtime; inputs are offline post-Docling bundles.
-> The agent has two loops: **Learning Agent** (documents → Long-Term Memory) and **Serving Agent**
-> (LTM + session Short-Term Memory → grounded answers). LLM reasoning: `qwen3.8-flash-next` at
-> the configured OpenAI-compatible endpoint (`LLM_BASE_URL`). Embeddings: `qwen3-embedding-4b`.
->
-> **v3.1 → v3.2:** Postgres + Apache AGE + pgvector removed from scope. Long-Term Memory is
-> exclusively an **all-local embedded stack** — ChromaDB (vectors), NetworkX (`graph.json`),
-> SQLite FTS5/metadata/ledger/cache (`fts.db`), SQLite sessions (`sessions.db`) — running
-> in-process. No database server, Docker container, or separate serving process; the only network
-> dependency is the OpenAI-compatible embeddings/LLM gateway.
->
-> **Web UI addendum:** an optional local browser UI (`virtual-ca ui`, `[web]` extra: FastAPI +
-> uvicorn) and streaming helpers (`ServingAgent.ask_stream` / `LLMClient.chat(stream=True)`) are
-> additive transport layers around the same Serving Agent. They add no prompts and no pipeline
-> stages; `ask()` behavior is unchanged (§5.4).
+> **Status:** Authoritative design contract for Virtual CA v3.2 — offline post-Docling bundles,
+> dual-loop Learning + Serving agents, all-local embedded storage, and the optional local web
+> UI/streaming layer (§5.4). LLM reasoning: `qwen3.8-flash-next`; embeddings:
+> `qwen3-embedding-4b`.
 
 ---
 

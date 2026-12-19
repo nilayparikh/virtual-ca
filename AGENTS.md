@@ -5,9 +5,10 @@
 > significant change, update the **Repository layout**, **Commands**, **Design invariants** (if
 > changed), and **Progress log** sections below in the same change.
 
-> **Archive only — not maintained:** this repository is a scoped-down proof of concept derived
-> from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
-> it. There is no support, roadmap, or update commitment.
+> **Reference release for patterns & practices:** the main version of this agent is in
+> production. This repository is a simplified, self-contained reference release shared so others
+> can learn from, extend, and reuse its patterns. It is provided as-is, with no support, roadmap,
+> or update commitment.
 >
 > **Educational use only:** this project is provided under the MIT License
 > (https://opensource.org/license/mit) "as is", without warranty, for educational and research
@@ -44,12 +45,10 @@ only network dependency.
 4. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
 5. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
    commands, and progress log.
-6. `PLAN.md` - local web UI implementation plan/progress tracker (retained for the web UI
-   feature history).
 
 ## Current status
 
-- **Complete, verified, and archive-only.** All components are implemented and tested; storage is
+- **Complete, verified reference release.** All components are implemented and tested; storage is
   exclusively all-local embedded (ChromaDB + NetworkX + SQLite). No Postgres/AGE/pgvector, Docker,
   database server, or external serving daemon is part of the design. The optional local UI
   (`virtual-ca ui`) is an in-process FastAPI/uvicorn server over the same embedded KB, loopback
@@ -321,7 +320,6 @@ virtual-ca/
 ├── AGENTS.md                # this file — contributor guide + progress log
 ├── README.md                # user guide only (install/config/run Learning & Serving agents + UI)
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
-├── PLAN.md                  # local web UI plan/phase tracker/progress log
 ├── docs/                    # detailed user guides linked from README.md:
 │                            # CONFIGURATION.md, LEARNING.md, SERVING.md, WEB_UI.md, KB_TRANSFER.md
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
@@ -1415,6 +1413,14 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     `#data-availability` and `#prepare-documents` used by `data/examples/` READMEs.
   - Updated `AGENTS.md` authoritative-documents and repository-layout sections. Docs-only change;
     no source/test code modified.
+
+- **2026-12-19 - User-facing narrative cleanup**
+  - Reframed docs around the release story: the main agent version is in production; this
+    repository is a simplified reference release for patterns & practices.
+  - Removed internal phase/process wording from user-facing docs (`README.md`,
+    `ARCHITECTURE.md`, `BENCHMARK.md`), removed the tracked `PLAN.md` phase/progress tracker,
+    and dropped the internal bug-story/phase notes from benchmark prose. Updated `AGENTS.md`
+    notices/status/layout accordingly.
 
 ## Delivery checklist
 

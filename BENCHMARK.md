@@ -5,7 +5,7 @@ learning completed 2026-12-19. All metrics below
 are reproducible from this checkout; commands are listed with each section. The reference
 eval is optional (it runs only when the git-ignored bundles under `data/examples/` are present)
 and uses an offline deterministic 64-dim lexical embedder, so the numbers are a conservative,
-model-independent lower bound for the production 2,560-dim `qwen3-embedding-4b` embeddings.
+model-independent lower bound for the live 2,560-dim `qwen3-embedding-4b` embeddings.
 
 ## Quick verification commands
 
@@ -37,24 +37,22 @@ model-independent lower bound for the production 2,560-dim `qwen3-embedding-4b` 
 | Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; keys redacted |
 | Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, thinking-budget selector + presets and five-level text-size control in served assets and headless Chrome DOM/screenshot |
 
-New Phase 2 coverage highlights: Docling marker restoration, dynamic embedding request budgeting,
+Additional coverage includes Docling marker restoration, dynamic embedding request budgeting,
 bare-act/rules/forms/ordinal-schedule segmentation, nested clause UIDs, Rule/Form graph extraction
 and cross-statute defaults, footnote variants, FTS metadata-preserving merge, NetworkX stub
-no-downgrade, loaded-rule/form vs genuinely-missing stub verification, and gov act/rules
-real-bundle regression. Phase 3 adds KB export/import round trips (directory and zip), stats/query
-parity, unchanged-learn skip, forced re-learn with 0 new LLM calls (cache reuse), session
-include/exclude/external/nested handling, validation/error paths, rollback, and CLI/facade
-coverage.
+no-downgrade, loaded-rule/form vs genuinely-missing stub verification, gov act/rules real-bundle
+regression, and KB export/import round trips (directory and zip) with stats/query parity,
+unchanged-learn skip, forced re-learn with 0 new LLM calls (cache reuse), session handling,
+validation/error paths, rollback, and CLI/facade coverage.
 The local web UI / streaming feature adds `MockTransport` SSE streaming tests (content/reasoning
 deltas, fragmented tool calls, cache parity, non-SSE fallback), `ask_stream` event-order/thinking
 gate/ephemeral isolation/cancellation tests, FastAPI app tests (capabilities, sessions, SSE
 bridge, validation/limits, Origin guard, busy lock, generic 500, static assets + CSP/no-inline),
-SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. The UI refinements add
-reasoning-budget `max_tokens` sizing/clamping/cache-key tests, agent budget forwarding +
-`trace.usage` token-total tests, capabilities/default/override/validation coverage and static
-model/token/text-size/budget-markup checks; the safe markdown renderer now includes GFM pipe
-tables (alignment, escaped pipes, inline citations), blockquotes and nested lists with static
-hook/CSS assertions. The frontend is zero-build static files (no Node toolchain in CI).
+SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. UI tests cover reasoning-budget
+`max_tokens` sizing/clamping/cache-key, agent budget forwarding + `trace.usage` token totals,
+capabilities/default/override/validation, static model/token/text-size/budget markup, and the safe
+markdown renderer (GFM pipe tables with alignment/escaped pipes/inline citations, blockquotes, and
+nested lists). The frontend is zero-build static files (no Node toolchain in CI).
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 
@@ -135,9 +133,8 @@ Rules 2026 LLM enrichment detail:
 
 - Initial enrichment made **1,198 LLM calls** (85 `table_classifier_v1` batches, 779
   `table_facts_v1` calls, 334 `section_enricher_v1` calls) using **1,591,543 prompt + 3,841,775
-  completion tokens** (~$2.16 estimated) within the 1,500-call budget. The commit hit a
-  table-fact target-UID bug (`ITR_2026:SEC:*` instead of `ITR_2026:RULE:*`); after the fix, the
-  retry replayed all 1,198 responses from the LLM cache with **0 new LLM calls** and committed.
+  completion tokens** (~$2.16 estimated) within the 1,500-call budget. A repeated run replayed all
+  1,198 responses from the LLM cache with **0 new LLM calls** and committed.
 - Proposal gates: **2,169 accepted** (810 tables classified + 1,039 table facts + 320 rule
   enrichments), **357 rejected**, **26 flagged for review** (20 low-confidence classifier
   fallbacks + 6 low-confidence table facts); rejected plus review items populate the
@@ -145,8 +142,8 @@ Rules 2026 LLM enrichment detail:
   truncations** (2 classifier batches, 280 table-fact calls, 10 rule calls) and **65 validation
   failures** (45 table/link evidence quotes, 12 invalid form identifiers, 6 invalid rule
   identifiers, 1 section evidence quote, 1 schema error); nothing unvalidated is committed.
-- LLM enrichment was intentionally not run for the proprietary reference bundle (deterministic
-  learn only) to avoid double spend.
+- The proprietary reference bundle was learned deterministically (`--llm off`) without LLM
+  enrichment.
 
 ## 4. Why these benchmarks outperform generic RAG on legal and complex structured documents
 
@@ -200,6 +197,6 @@ first, and uses the LLM only behind validation gates:
    retrieval on real gov bundles, table-classification accuracy and proposal safety. High scores
    are therefore not an artifact of easy similarity queries; and because the architecture does the
    heavy lifting deterministically, the offline 64-dim lexical-embedding proxy already reaches
-   **Hit@8 1.000 / 0.963 / 1.000** with **sub-200 ms p95** raw retrieval latency, while production
-   uses 2,560-dim `qwen3-embedding-4b` vectors plus the same deterministic parsing, graph and
-   hybrid fusion.
+   **Hit@8 1.000 / 0.963 / 1.000** with **sub-200 ms p95** raw retrieval latency, while the
+   default gateway configuration uses 2,560-dim `qwen3-embedding-4b` vectors plus the same
+   deterministic parsing, graph and hybrid fusion.

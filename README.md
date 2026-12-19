@@ -2,32 +2,32 @@
 
 Virtual CA is a self-hosted, offline-document **Learning + Serving** GraphRAG backend for Indian
 Income Tax statutes: the **Indian Income-tax Act, 2025 / Income-tax Rules, 2026** and the historical
-**Indian Income-tax Act, 1961 / Income-tax Rules, 1962** and Finance Acts. It is a worked example of a
-**Continuous Learning Agent** — an agent built for continuously changing domains such as finance,
-compliance, tax, and law, where new rules, laws, or guidelines can be learned on the fly and
-applied immediately.
+**Indian Income-tax Act, 1961 / Income-tax Rules, 1962** and Finance Acts. It is a reference
+release of a **Continuous Learning Agent** — the pattern behind a production agent that learns
+new rules, laws, and guidelines on the fly and applies them immediately.
 
-The Learning Agent turns each new eligible document bundle into structured, validated local
-memory (knowledge graph + vectors + full-text search); the Serving Agent draws on that memory on
-the very next question — no retraining or redeployment — so answers reflect the newly learned
-material with citations and deterministic verification.
+The main version of this agent runs in production. This repository shares a simplified,
+self-contained reference implementation for patterns and practices: the Learning Agent turns each
+new eligible document bundle into structured, validated local memory (knowledge graph + vectors
++ full-text search); the Serving Agent draws on that memory on the very next question — no
+retraining or redeployment — so answers reflect the newly learned material with citations and
+deterministic verification.
 
-> **Project notices**
+> **Reference release for patterns & practices**
 >
-> - **Archive only — not maintained.** This repository is a scoped-down proof of concept derived
->   from original work, disclosed as-is so others can learn from, extend, reuse, and benefit from
->   it. There is no support, roadmap, or update commitment; issues and pull requests may not be
->   reviewed.
-> - **Educational use only — not for production or real-life reliance.** Provided under the
->   [MIT License](LICENSE.md) "as is", without warranty of any kind. It does not provide legal,
->   tax, or professional advice; always verify against official statutory sources and consult a
->   qualified professional before relying on any output.
-> - **Reduced, hardcoded reference implementation.** Commercially sensitive code and practices
->   were removed and replaced with hardcoded simplifications, especially around LLM-based graph
->   construction and enrichment in the Learning Agent. Validation is now static/deterministic;
->   originally it was implemented with a custom LoRA based on IBM Granite Guardian. Other
->   adjustments keep the example lightweight and easy to learn. The hardcoding is intentional, not
->   a production defect.
+> This repository is a simplified, self-contained reference release shared so others can learn
+> from, extend, and reuse its patterns. It is provided as-is, with no support, roadmap, or update
+> commitment; issues and pull requests may not be reviewed.
+>
+> **Educational use only — not for production or real-life reliance.** Provided under the
+> [MIT License](LICENSE.md) "as is", without warranty of any kind. It does not provide legal,
+> tax, or professional advice; always verify against official statutory sources and consult a
+> qualified professional before relying on any output.
+>
+> **Simplified implementation.** The production version keeps additional proprietary components;
+> this release replaces them with simpler deterministic choices (especially around LLM-based
+> graph construction, enrichment, and validation) so the patterns stay lightweight and easy to
+> learn.
 
 ## Continuous Learning Agent
 
@@ -37,7 +37,7 @@ is an agent that remains useful in such an environment by converting new, author
 into durable knowledge as it arrives and applying that knowledge immediately to subsequent work —
 without retraining the underlying model or rebuilding the system.
 
-Virtual CA demonstrates this pattern in an educational, self-contained form:
+This reference release demonstrates the pattern in a self-contained form:
 
 1. **Learn continuously** — the Learning Agent ingests new offline post-Docling document bundles
    (statutes, rules, Finance Acts, circulars, notifications), reconstructs statutory structure
@@ -56,8 +56,8 @@ Virtual CA demonstrates this pattern in an educational, self-contained form:
    items go to a review queue instead of entering the knowledge base.
 
 The loop is domain-agnostic: supply another eligible corpus (a different jurisdiction, financial
-regulation, or compliance framework) and the agent can continuously learn and apply it. The
-project remains strictly an educational and research example — not a production compliance system
+regulation, or compliance framework) and the agent can continuously learn and apply it. This
+reference release is shared for patterns and practices — not as a production compliance system
 or a substitute for professional advice.
 
 ## What it does
@@ -228,8 +228,6 @@ SQLite FTS5, NetworkX JSON graph).
 This project is licensed under the **MIT License**. See [LICENSE.md](LICENSE.md) for the full
 license text, or read the canonical license at <https://opensource.org/licenses/mit>.
 
-The MIT License applies to the code and artifacts in this repository. Archive and
-not-maintained status describe the project's maintenance posture only; they do not limit the
-rights granted by the license.
+The MIT License applies to the code and artifacts in this repository.
 
 Copyright © 2026 Nilay Parikh.
