@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-19T11:53:29.352044+00:00",
+  "generated_at": "2026-12-19T16:05:37.025354+00:00",
   "overall_passed": true,
   "gates": {
     "retrieval_hit_at_8": true,
@@ -37,8 +37,8 @@
     "mapping_pair_recall": 1.0,
     "mapping_pairs_total": 9,
     "mapping_pairs_found": 9,
-    "query_p50_ms": 10.11,
-    "query_p95_ms": 12.05,
+    "query_p50_ms": 14.21,
+    "query_p95_ms": 17.18,
     "gate_passed": true,
     "per_category": {
       "conceptual": {
@@ -365,7 +365,7 @@
     "prompt_tokens": 48,
     "completion_tokens": 24,
     "estimated_cost_usd": 1.9e-05,
-    "latency_ms": 131.97,
+    "latency_ms": 149.53,
     "accepted_items": 29,
     "rejected_items": 0,
     "review_items": 0,
@@ -383,8 +383,8 @@
     "mapping_pair_recall": 1.0,
     "mapping_pairs_total": 17,
     "mapping_pairs_found": 17,
-    "query_p50_ms": 59.57,
-    "query_p95_ms": 92.29,
+    "query_p50_ms": 90.53,
+    "query_p95_ms": 139.03,
     "gate_passed": true,
     "per_category": {
       "direct_lookup": {
@@ -443,8 +443,8 @@
     "mapping_pair_recall": 1.0,
     "mapping_pairs_total": 0,
     "mapping_pairs_found": 0,
-    "query_p50_ms": 86.62,
-    "query_p95_ms": 116.53,
+    "query_p50_ms": 121.12,
+    "query_p95_ms": 172.85,
     "gate_passed": true,
     "per_category": {
       "form_lookup": {

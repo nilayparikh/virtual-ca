@@ -19,6 +19,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _MULTI_SLASH = re.compile(r"/{2,}")
 
+# Thinking-budget presets offered by the local web UI (tokens, passed to the
+# gateway as ``reasoning_budget_tokens``). MAX equals the default model context.
+THINKING_BUDGET_PRESETS: tuple[int, ...] = (65536, 98304, 131072, 196608, 262144)
+DEFAULT_THINKING_BUDGET_TOKENS: int = 65536
+
 
 def normalize_url(url: str) -> str:
     """Normalize an HTTP(S) URL: collapse duplicate path slashes, drop trailing slash.
@@ -78,6 +83,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=180.0, gt=0)
     llm_max_retries: int = Field(default=3, ge=0)
     llm_max_output_tokens: int = Field(default=4096, gt=0)
+    llm_context_window_tokens: int = Field(default=262144, gt=0)
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_concurrency: int = Field(default=2, gt=0)
     llm_cache_enabled: bool = True
@@ -106,6 +112,11 @@ class Settings(BaseSettings):
 
     # --- Logging ---
     log_level: str = "INFO"
+
+    # --- Local Web UI (`virtual-ca ui`) ---
+    web_host: str = Field(default="127.0.0.1", min_length=1)
+    web_port: int = Field(default=8000, ge=1, le=65535)
+    web_allow_thinking: bool = False
 
     @field_validator("embedding_api_url", "llm_base_url")
     @classmethod

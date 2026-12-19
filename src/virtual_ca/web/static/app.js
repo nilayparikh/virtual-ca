@@ -1,0 +1,3536 @@
+/* Virtual CA — local web UI (zero-build ES module, no dependencies).
+   All model/document text is rendered through DOM text nodes; markdown
+   rendering is intentionally minimal and safe (no raw HTML, http(s)-only
+   links). Model reasoning is shown as plain text only. */
+
+const STORAGE_KEYS = {
+  session: 'virtual-ca.session.v1',
+  toggles: 'virtual-ca.toggles.v1',
+  theme: 'virtual-ca.theme.v1',
+  textSize: 'virtual-ca.textSize.v1',
+};
+
+const TEXT_SIZE_LEVELS = ['xs', 'sm', 'md', 'lg', 'xl'];
+const DEFAULT_TEXT_SIZE = 'md';
+
+const TOGGLE_DEFAULTS = {
+  streaming: true,
+  thinking: false,
+  trace: true,
+  sources: true,
+  session: true,
+  raw_events: false,
+};
+
+const TOGGLE_KEYS = Object.keys(TOGGLE_DEFAULTS);
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const STATUTE_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
+
+const STAGE_LABELS = {
+  retrieval: 'Retrieving context',
+  answering: 'Composing grounded answer',
+  verification: 'Verifying citations',
+  repair: 'Repairing answer',
+  memory: 'Updating session memory',
+};
+
+const RESET_REASONS = {
+  tool_call: 'tool call requested',
+  retry: 'empty response retry',
+  reconcile: 'draft reconciled to authoritative response',
+  repair: 'verifier requested repair',
+};
+
+const STAT_ORDER = [
+  ['documents', 'Documents', true],
+  ['chunks', 'Chunks', true],
+  ['sections', 'Sections', true],
+  ['rules', 'Rules', true],
+  ['forms', 'Forms', true],
+  ['schedules', 'Schedules', true],
+  ['vectors', 'Vectors', false],
+  ['nodes', 'Graph nodes', false],
+  ['edges', 'Graph edges', false],
+  ['subsections', 'Subsections', false],
+  ['provisos', 'Provisos', false],
+  ['explanations', 'Explanations', false],
+  ['table_facts', 'Table facts', false],
+  ['memory_notes', 'Memory notes', false],
+  ['concepts', 'Concepts', false],
+];
+
+const DEFAULT_CAPABILITIES = {
+  app: 'virtual-ca',
+  version: '?',
+  llm_enabled: false,
+  llm_model: '',
+  streaming: true,
+  thinking_allowed: false,
+  thinking_budget_presets: [65536, 98304, 131072, 196608, 262144],
+  defaults: {
+    mode: 'ask',
+    stream: true,
+    thinking: false,
+    thinking_budget_tokens: 65536,
+    top_k: 8,
+    statute_code: null,
+  },
+  limits: {
+    message_chars: 8000,
+    top_k: 50,
+    max_body_bytes: 65536,
+    heartbeat_seconds: 15,
+    context_window_tokens: 262144,
+  },
+  toggles: TOGGLE_KEYS.slice(),
+};
+
+const TAB_ORDER = ['trace', 'sources', 'session', 'thinking', 'raw_events'];
+
+const state = {
+  caps: null,
+  sessionId: null,
+  sessionState: null,
+  stats: null,
+  statsError: null,
+  toggles: { ...TOGGLE_DEFAULTS },
+  theme: 'light',
+  textSize: DEFAULT_TEXT_SIZE,
+  ready: false,
+  activeTurn: null,
+  selectedTurn: null,
+  activeTab: 'trace',
+  turns: [],
+  memoSeq: 0,
+  resetting: false,
+  toastTimer: 0,
+};
+
+const dom = {};
+
+// ------------------------------------------------------------------ helpers
+
+function readStoredJSON(key, fallback) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch (_err) {
+    return fallback;
+  }
+}
+
+function writeStoredJSON(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (_err) {
+    /* storage may be unavailable (private mode) */
+  }
+}
+
+function writeStoredString(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (_err) {
+    /* ignore */
+  }
+}
+
+function readStoredString(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (_err) {
+    return null;
+  }
+}
+
+function removeStored(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch (_err) {
+    /* ignore */
+  }
+}
+
+function appendChildren(node, children) {
+  for (const child of children) {
+    if (child === null || child === undefined || child === false || child === true) continue;
+    if (Array.isArray(child)) {
+      appendChildren(node, child);
+    } else if (child instanceof Node) {
+      node.appendChild(child);
+    } else {
+      node.appendChild(document.createTextNode(String(child)));
+    }
+  }
+}
+
+function h(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = String(value);
+      else if (key === 'dataset') Object.assign(node.dataset, value);
+      else if (key === 'hidden') node.hidden = Boolean(value);
+      else if (key === 'disabled') node.disabled = Boolean(value);
+      else if (key === 'value') node.value = String(value);
+      else if (typeof value === 'function' && key.startsWith('on')) {
+        const eventName = key.slice(2).toLowerCase();
+        node.addEventListener(eventName, value);
+      } else {
+        node.setAttribute(key, value === true ? '' : String(value));
+      }
+    }
+  }
+  appendChildren(node, children);
+  return node;
+}
+
+function clearNode(node) {
+  if (node) node.replaceChildren();
+}
+
+function formatNumber(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  return num.toLocaleString('en-US');
+}
+
+function formatMs(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  const ms = Number(value);
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.round(ms)} ms`;
+}
+
+function capabilityPresets() {
+  const caps = state.caps;
+  if (caps && Array.isArray(caps.thinking_budget_presets) && caps.thinking_budget_presets.length) {
+    const parsed = caps.thinking_budget_presets
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value) && value > 0);
+    if (parsed.length) return parsed;
+  }
+  return DEFAULT_CAPABILITIES.thinking_budget_presets.slice();
+}
+
+function formatBudget(tokens) {
+  const value = Number(tokens);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const maxPreset = Math.max(...capabilityPresets());
+  if (value >= maxPreset) return `MAX (${formatNumber(value)})`;
+  if (value % 1024 === 0) return `${Math.round(value / 1024)}K`;
+  return formatNumber(value);
+}
+
+function selectedThinkingBudget() {
+  const value = dom.budgetSelect ? Number(dom.budgetSelect.value) : NaN;
+  const presets = capabilityPresets();
+  if (Number.isFinite(value) && presets.includes(value)) return value;
+  const caps = state.caps;
+  const defaults = caps && caps.defaults ? caps.defaults : DEFAULT_CAPABILITIES.defaults;
+  const fallback = Number(defaults.thinking_budget_tokens);
+  if (Number.isFinite(fallback) && presets.includes(fallback)) return fallback;
+  return presets[0];
+}
+
+function normalizeUsage(raw) {
+  const usage = raw && typeof raw === 'object' ? raw : {};
+  const prompt = Number(usage.prompt_tokens);
+  const completion = Number(usage.completion_tokens);
+  const cached = Number(usage.cached_tokens);
+  const total = Number(usage.total_tokens);
+  const calls = Number(usage.llm_calls);
+  const promptTokens = Number.isFinite(prompt) ? prompt : 0;
+  const completionTokens = Number.isFinite(completion) ? completion : 0;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: Number.isFinite(total) ? total : promptTokens + completionTokens,
+    cached_tokens: Number.isFinite(cached) ? cached : 0,
+    llm_calls: Number.isFinite(calls) ? calls : undefined,
+  };
+}
+
+function usageTotals(turn) {
+  if (!turn || turn.restored) return null;
+  const trace = turn.traceData || {};
+  if (trace.usage && typeof trace.usage === 'object') {
+    return normalizeUsage(trace.usage);
+  }
+  const calls = Array.isArray(turn.llmCalls) ? turn.llmCalls : [];
+  if (!calls.length) return null;
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cachedTokens = 0;
+  calls.forEach((call) => {
+    const usage = normalizeUsage(call && call.usage);
+    promptTokens += usage.prompt_tokens;
+    completionTokens += usage.completion_tokens;
+    cachedTokens += usage.cached_tokens;
+  });
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens,
+    cached_tokens: cachedTokens,
+    llm_calls: calls.length,
+  };
+}
+
+function modelForTurn(turn) {
+  const fallback = (state.caps && state.caps.llm_model) || '';
+  if (!turn) return fallback;
+  const trace = turn.traceData || {};
+  if (trace.model) return String(trace.model);
+  const traceCalls = Array.isArray(trace.llm_calls) ? trace.llm_calls : [];
+  for (let index = traceCalls.length - 1; index >= 0; index -= 1) {
+    if (traceCalls[index] && traceCalls[index].model) return String(traceCalls[index].model);
+  }
+  if (turn.answer && turn.answer.trace && turn.answer.trace.model) {
+    return String(turn.answer.trace.model);
+  }
+  const liveCalls = Array.isArray(turn.llmCalls) ? turn.llmCalls : [];
+  for (let index = liveCalls.length - 1; index >= 0; index -= 1) {
+    if (liveCalls[index] && liveCalls[index].model) return String(liveCalls[index].model);
+  }
+  return fallback;
+}
+
+function formatClock(ts) {
+  if (!ts) return '';
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n, len = 2) => String(n).padStart(len, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+}
+
+function shortDate(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function prettyJson(value) {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch (_err) {
+    return String(value);
+  }
+}
+
+function truncate(text, max = 160) {
+  const value = String(text ?? '');
+  if (value.length <= max) return value;
+  return `${value.slice(0, max - 1)}…`;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function announce(message) {
+  if (!dom.srAnnouncer) return;
+  dom.srAnnouncer.textContent = '';
+  window.setTimeout(() => {
+    dom.srAnnouncer.textContent = message;
+  }, 20);
+}
+
+function toast(message, duration = 3400) {
+  if (!dom.toast) return;
+  dom.toast.textContent = message;
+  dom.toast.hidden = false;
+  if (state.toastTimer) window.clearTimeout(state.toastTimer);
+  state.toastTimer = window.setTimeout(() => {
+    dom.toast.hidden = true;
+    state.toastTimer = 0;
+  }, duration);
+}
+
+function friendlyError(err) {
+  if (err instanceof TypeError) {
+    return 'Could not reach the local server. Is `virtual-ca ui` still running?';
+  }
+  return err && err.message ? err.message : String(err);
+}
+
+async function readErrorResponse(resp) {
+  let detail = '';
+  try {
+    const data = await resp.json();
+    detail = data && data.detail !== undefined ? data.detail : data;
+  } catch (_err) {
+    try {
+      detail = await resp.text();
+    } catch (_err2) {
+      detail = '';
+    }
+  }
+  if (Array.isArray(detail)) {
+    detail = detail
+      .map((item) => {
+        if (item && typeof item === 'object') {
+          const loc = Array.isArray(item.loc)
+            ? item.loc.filter((part) => part !== 'body').join('.')
+            : '';
+          const msg = item.msg || 'invalid value';
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .join('; ');
+  } else if (detail && typeof detail === 'object') {
+    detail = JSON.stringify(detail);
+  }
+  const text = String(detail || '').trim();
+  if (resp.status === 409) {
+    return text || 'This session is already processing a turn. Wait for it to finish or stop it first.';
+  }
+  if (resp.status === 413) {
+    return text || 'The request body is too large.';
+  }
+  if (resp.status === 422) {
+    return text ? `Validation failed: ${text}` : 'Validation failed.';
+  }
+  if (resp.status === 403) {
+    return text || 'Cross-origin requests are not allowed.';
+  }
+  return text ? `HTTP ${resp.status}: ${text}` : `HTTP ${resp.status}`;
+}
+
+async function fetchJSON(url, options) {
+  const resp = await fetch(url, options);
+  if (!resp.ok) {
+    throw new Error(await readErrorResponse(resp));
+  }
+  return resp.json();
+}
+
+// -------------------------------------------------------------- DOM caching
+
+function cacheDom() {
+  dom.capBadges = document.getElementById('cap-badges');
+  dom.statsToggle = document.getElementById('stats-toggle');
+  dom.featuresToggle = document.getElementById('features-toggle');
+  dom.themeToggle = document.getElementById('theme-toggle');
+  dom.statsPanel = document.getElementById('stats-panel');
+  dom.featuresPanel = document.getElementById('features-panel');
+  dom.statsGrid = document.getElementById('stats-grid');
+  dom.statsNote = document.getElementById('stats-note');
+  dom.thinkingGateCopy = document.getElementById('thinking-gate-copy');
+  dom.sessionId = document.getElementById('session-id');
+  dom.newSession = document.getElementById('new-session');
+  dom.resetSession = document.getElementById('reset-session');
+  dom.inspectorToggle = document.getElementById('inspector-toggle');
+  dom.inspectorClose = document.getElementById('inspector-close');
+  dom.inspector = document.getElementById('inspector');
+  dom.inspectorBackdrop = document.getElementById('inspector-backdrop');
+  dom.inspectorBody = document.getElementById('inspector-body');
+  dom.messages = document.getElementById('messages');
+  dom.emptyState = document.getElementById('empty-state');
+  dom.sessionBanner = document.getElementById('session-banner');
+  dom.composer = document.getElementById('composer');
+  dom.modeSelect = document.getElementById('mode-select');
+  dom.budgetSelect = document.getElementById('budget-select');
+  dom.statuteInput = document.getElementById('statute-input');
+  dom.topkInput = document.getElementById('topk-input');
+  dom.composerInput = document.getElementById('composer-input');
+  dom.sendBtn = document.getElementById('send-btn');
+  dom.stopBtn = document.getElementById('stop-btn');
+  dom.composerStatus = document.getElementById('composer-status');
+  dom.modelNote = document.getElementById('model-note');
+  dom.thinkingGateNote = document.getElementById('thinking-gate-note');
+  dom.srAnnouncer = document.getElementById('sr-announcer');
+  dom.toast = document.getElementById('toast');
+  dom.textSizeButtons = Array.from(document.querySelectorAll('.text-size-btn'));
+
+  dom.toggleInputs = {};
+  dom.toggleFields = {};
+  document.querySelectorAll('[data-toggle]').forEach((input) => {
+    const key = input.dataset.toggle;
+    dom.toggleInputs[key] = input;
+    dom.toggleFields[key] = input.closest('.switch-field');
+  });
+
+  dom.tabButtons = {};
+  document.querySelectorAll('.inspector-tabs [role="tab"]').forEach((button) => {
+    dom.tabButtons[button.dataset.panel] = button;
+  });
+
+  dom.panels = {};
+  document.querySelectorAll('#inspector-body .panel').forEach((panel) => {
+    dom.panels[panel.dataset.panel] = panel;
+  });
+
+  dom.inspectorEmpty = h('p', {
+    id: 'inspector-empty',
+    class: 'panel-placeholder',
+    hidden: true,
+  });
+  dom.inspectorBody.appendChild(dom.inspectorEmpty);
+  dom.promptChips = Array.from(document.querySelectorAll('.prompt-chip'));
+}
+
+// -------------------------------------------------------------------- theme
+
+function applyTheme(theme, persist = true) {
+  state.theme = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', state.theme);
+  if (dom.themeToggle) {
+    const dark = state.theme === 'dark';
+    dom.themeToggle.textContent = dark ? '☀' : '☾';
+    const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
+    dom.themeToggle.setAttribute('aria-label', label);
+    dom.themeToggle.setAttribute('title', label);
+  }
+  if (persist) writeStoredString(STORAGE_KEYS.theme, state.theme);
+}
+
+function initTheme() {
+  const stored = readStoredString(STORAGE_KEYS.theme);
+  let initial = stored === 'dark' || stored === 'light' ? stored : null;
+  if (!initial) {
+    const prefersDark =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    initial = prefersDark ? 'dark' : 'light';
+  }
+  applyTheme(initial, false);
+}
+
+function toggleTheme() {
+  applyTheme(state.theme === 'dark' ? 'light' : 'dark', true);
+}
+
+// -------------------------------------------------------------- text size
+
+function applyTextSize(level, persist = true) {
+  const size = TEXT_SIZE_LEVELS.includes(level) ? level : DEFAULT_TEXT_SIZE;
+  state.textSize = size;
+  document.documentElement.setAttribute('data-text-size', size);
+  if (Array.isArray(dom.textSizeButtons)) {
+    dom.textSizeButtons.forEach((button) => {
+      const selected = button.dataset.textSize === size;
+      button.setAttribute('aria-checked', selected ? 'true' : 'false');
+      button.tabIndex = selected ? 0 : -1;
+    });
+  }
+  if (persist) writeStoredString(STORAGE_KEYS.textSize, size);
+}
+
+function initTextSize() {
+  const stored = readStoredString(STORAGE_KEYS.textSize);
+  applyTextSize(TEXT_SIZE_LEVELS.includes(stored) ? stored : DEFAULT_TEXT_SIZE, false);
+}
+
+function handleTextSizeKeydown(event, index) {
+  let nextIndex = null;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIndex = (index + 1) % TEXT_SIZE_LEVELS.length;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIndex = (index - 1 + TEXT_SIZE_LEVELS.length) % TEXT_SIZE_LEVELS.length;
+  } else if (event.key === 'Home') {
+    nextIndex = 0;
+  } else if (event.key === 'End') {
+    nextIndex = TEXT_SIZE_LEVELS.length - 1;
+  }
+  if (nextIndex === null) return;
+  event.preventDefault();
+  const nextSize = TEXT_SIZE_LEVELS[nextIndex];
+  applyTextSize(nextSize);
+  if (dom.textSizeButtons) {
+    const target = dom.textSizeButtons.find((button) => button.dataset.textSize === nextSize);
+    if (target) target.focus();
+  }
+}
+
+// ---------------------------------------------------------------- popovers
+
+function setPopover(name, open) {
+  const panel = name === 'stats' ? dom.statsPanel : dom.featuresPanel;
+  const toggle = name === 'stats' ? dom.statsToggle : dom.featuresToggle;
+  if (!panel || !toggle) return;
+  panel.hidden = !open;
+  toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && name === 'stats') loadStats();
+}
+
+function closePopovers() {
+  setPopover('stats', false);
+  setPopover('features', false);
+}
+
+function togglePopover(name) {
+  const panel = name === 'stats' ? dom.statsPanel : dom.featuresPanel;
+  const isOpen = panel && !panel.hidden;
+  closePopovers();
+  if (!isOpen) setPopover(name, true);
+}
+
+// ------------------------------------------------------------------- stats
+
+async function loadStats(options = {}) {
+  if (!options.silent) {
+    dom.statsGrid.replaceChildren(h('p', { class: 'placeholder', text: 'Reading local KB counts…' }));
+  }
+  try {
+    const data = await fetchJSON('/api/stats');
+    state.stats = data.stats || {};
+    state.statsError = null;
+  } catch (err) {
+    state.statsError = friendlyError(err);
+  }
+  renderStats();
+}
+
+function renderStats() {
+  if (!dom.statsGrid) return;
+  if (state.statsError) {
+    dom.statsGrid.replaceChildren(h('p', { class: 'placeholder', text: state.statsError }));
+    dom.statsNote.textContent = '';
+    return;
+  }
+  if (!state.stats) return;
+  const cells = STAT_ORDER.map(([key, label, primary]) =>
+    h(
+      'div',
+      { class: `stat-cell${primary ? ' is-primary' : ''}` },
+      h('span', { class: 'stat-value', text: formatNumber(state.stats[key] ?? 0) }),
+      h('span', { class: 'stat-label', text: label })
+    )
+  );
+  dom.statsGrid.replaceChildren(...cells);
+  dom.statsNote.textContent = 'Read from the local embedded KB. Nothing leaves this machine.';
+}
+
+// ------------------------------------------------------------ capabilities
+
+function effectiveToggles() {
+  const thinkingAllowed = Boolean(state.caps && state.caps.thinking_allowed);
+  return {
+    streaming: Boolean(state.toggles.streaming),
+    thinking: Boolean(state.toggles.thinking) && thinkingAllowed,
+    trace: Boolean(state.toggles.trace),
+    sources: Boolean(state.toggles.sources),
+    session: Boolean(state.toggles.session),
+    raw_events: Boolean(state.toggles.raw_events),
+  };
+}
+
+function featureVisible(name) {
+  const toggles = effectiveToggles();
+  if (name === 'raw_events') return toggles.raw_events;
+  if (name === 'thinking') return toggles.thinking;
+  return Boolean(toggles[name]);
+}
+
+function applyCapabilities() {
+  const caps = state.caps;
+  if (!caps) return;
+  const maxChars = caps.limits.message_chars || 8000;
+  dom.composerInput.maxLength = maxChars;
+  dom.topkInput.max = String(caps.limits.top_k || 50);
+
+  const askOption = dom.modeSelect.querySelector('option[value="ask"]');
+  if (askOption) {
+    askOption.disabled = !caps.llm_enabled;
+    askOption.textContent = caps.llm_enabled
+      ? 'Ask — grounded & cited'
+      : 'Ask — unavailable (LLM disabled)';
+  }
+  if (!caps.llm_enabled && dom.modeSelect.value === 'ask') {
+    dom.modeSelect.value = 'query';
+  }
+
+  if (dom.budgetSelect) {
+    const defaults = caps.defaults || {};
+    const defaultBudget = Number(defaults.thinking_budget_tokens);
+    if (Number.isFinite(defaultBudget)) {
+      const hasOption = Array.from(dom.budgetSelect.options).some(
+        (option) => Number(option.value) === defaultBudget
+      );
+      if (hasOption) dom.budgetSelect.value = String(defaultBudget);
+    }
+  }
+
+  if (dom.thinkingGateCopy) {
+    dom.thinkingGateCopy.textContent = caps.thinking_allowed
+      ? 'Thinking is an ephemeral, unverified diagnostic feed. When enabled it streams model reasoning to this page only; it is never stored in the answer, trace, citations, session or exports.'
+      : 'Thinking diagnostics are disabled by the server. Restart with --allow-thinking or set WEB_ALLOW_THINKING=true to make the per-turn toggle available.';
+  }
+  syncToggleInputs();
+  renderCapBadges();
+  updateComposerHint();
+  updateTabVisibility();
+  renderActivePanel();
+}
+
+function renderCapBadges() {
+  if (!dom.capBadges || !state.caps) return;
+  const caps = state.caps;
+  const thinkingAllowed = Boolean(caps.thinking_allowed);
+  const thinkingOn = thinkingAllowed && Boolean(state.toggles.thinking);
+  const chips = [];
+  const modelName = caps.llm_model ? String(caps.llm_model) : '';
+  if (modelName) {
+    const contextWindow = Number(caps.limits && caps.limits.context_window_tokens);
+    const contextTitle =
+      Number.isFinite(contextWindow) && contextWindow > 0
+        ? ` · context window ${formatNumber(contextWindow)} tokens`
+        : '';
+    chips.push(
+      h(
+        'span',
+        {
+          class: 'cap-chip cap-chip-model',
+          title: `Configured LLM model${contextTitle}`,
+        },
+        `Model ${modelName}`
+      )
+    );
+  }
+  chips.push(
+    h(
+      'span',
+      {
+        class: 'cap-chip',
+        title: caps.llm_enabled
+          ? 'LLM gateway is configured; Ask mode produces grounded answers.'
+          : 'LLM disabled (LLM_ENABLED=false). Query mode still retrieves context.',
+      },
+      h('span', { class: `cap-dot ${caps.llm_enabled ? 'ok' : 'off'}` }),
+      caps.llm_enabled ? 'LLM on' : 'LLM off'
+    )
+  );
+  chips.push(
+    h(
+      'span',
+      {
+        class: 'cap-chip',
+        title: 'Server-Sent Events streaming transport over POST /api/chat/stream.',
+      },
+      h('span', { class: `cap-dot ${caps.streaming ? 'ok' : 'off'}` }),
+      'Streaming'
+    )
+  );
+  chips.push(
+    h(
+      'span',
+      {
+        class: 'cap-chip',
+        title: !thinkingAllowed
+          ? 'Server gate off: start with --allow-thinking or WEB_ALLOW_THINKING=true.'
+          : thinkingOn
+            ? 'Ephemeral, unverified model reasoning will be requested for the next turn.'
+            : 'Thinking diagnostics are allowed by the server but toggled off.',
+      },
+      h('span', {
+        class: `cap-dot ${!thinkingAllowed ? 'off' : thinkingOn ? 'ok' : 'warn'}`,
+      }),
+      !thinkingAllowed ? 'Thinking gated' : thinkingOn ? 'Thinking on' : 'Thinking off'
+    )
+  );
+  chips.push(
+    h(
+      'span',
+      { class: 'cap-chip', title: `Virtual CA ${caps.version}` },
+      `v${caps.version}`
+    )
+  );
+  dom.capBadges.replaceChildren(...chips);
+}
+
+async function loadCapabilities() {
+  const data = await fetchJSON('/api/capabilities');
+  const limits = { ...DEFAULT_CAPABILITIES.limits, ...(data.limits || {}) };
+  const defaults = { ...DEFAULT_CAPABILITIES.defaults, ...(data.defaults || {}) };
+  state.caps = {
+    ...DEFAULT_CAPABILITIES,
+    ...data,
+    limits,
+    defaults,
+    toggles: Array.isArray(data.toggles) ? data.toggles : DEFAULT_CAPABILITIES.toggles,
+  };
+  applyCapabilities();
+}
+
+// ----------------------------------------------------------------- toggles
+
+function loadToggleState() {
+  const stored = readStoredJSON(STORAGE_KEYS.toggles, {});
+  const merged = { ...TOGGLE_DEFAULTS };
+  for (const key of TOGGLE_KEYS) {
+    if (stored && typeof stored[key] === 'boolean') merged[key] = stored[key];
+  }
+  state.toggles = merged;
+}
+
+function persistToggles() {
+  const out = {};
+  for (const key of TOGGLE_KEYS) out[key] = Boolean(state.toggles[key]);
+  writeStoredJSON(STORAGE_KEYS.toggles, out);
+}
+
+function syncToggleInputs() {
+  const caps = state.caps;
+  const allowed = caps ? Boolean(caps.thinking_allowed) : false;
+  const effective = effectiveToggles();
+  for (const key of TOGGLE_KEYS) {
+    const input = dom.toggleInputs[key];
+    if (!input) continue;
+    if (key === 'thinking') {
+      input.checked = Boolean(effective.thinking);
+      input.disabled = !allowed;
+      if (dom.toggleFields[key]) {
+        dom.toggleFields[key].classList.toggle('is-disabled', !allowed);
+      }
+    } else {
+      input.checked = Boolean(state.toggles[key]);
+    }
+  }
+}
+
+function updateComposerHint() {
+  if (dom.modelNote) {
+    const caps = state.caps;
+    const model = caps && caps.llm_model ? String(caps.llm_model) : '';
+    const contextWindow = caps && caps.limits ? Number(caps.limits.context_window_tokens) : NaN;
+    if (model) {
+      dom.modelNote.textContent =
+        Number.isFinite(contextWindow) && contextWindow > 0
+          ? `Model ${model} · context ${formatNumber(contextWindow)} tokens`
+          : `Model ${model}`;
+      dom.modelNote.hidden = false;
+    } else {
+      dom.modelNote.hidden = true;
+      dom.modelNote.textContent = '';
+    }
+  }
+  if (!dom.thinkingGateNote) return;
+  const on = Boolean(state.caps && state.caps.thinking_allowed && state.toggles.thinking);
+  dom.thinkingGateNote.hidden = !on;
+  dom.thinkingGateNote.textContent = on
+    ? `Thinking diagnostics on · budget ${formatBudget(selectedThinkingBudget())} · ephemeral, unverified`
+    : '';
+}
+
+function applyToggleEffects() {
+  persistToggles();
+  syncToggleInputs();
+  renderCapBadges();
+  updateComposerHint();
+  updateTabVisibility();
+  renderActivePanel();
+}
+
+function handleToggleChange(key, checked) {
+  if (!(key in TOGGLE_DEFAULTS)) return;
+  if (key === 'thinking' && !(state.caps && state.caps.thinking_allowed)) {
+    syncToggleInputs();
+    return;
+  }
+  state.toggles[key] = Boolean(checked);
+  applyToggleEffects();
+}
+
+// ------------------------------------------------------- safe markdown view
+
+const INLINE_TOKEN_RE =
+  /(`[^`\n]+`)|(\[([A-Za-z0-9_]+:[A-Za-z0-9_]+:[A-Za-z0-9._-]+)\])|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))|(\*\*([^*\n]+)\*\*)/g;
+
+function renderInline(parent, text, options) {
+  const source = String(text ?? '');
+  INLINE_TOKEN_RE.lastIndex = 0;
+  let cursor = 0;
+  let match;
+  while ((match = INLINE_TOKEN_RE.exec(source)) !== null) {
+    if (match.index > cursor) {
+      parent.appendChild(document.createTextNode(source.slice(cursor, match.index)));
+    }
+    if (match[1]) {
+      parent.appendChild(h('code', { text: match[1].slice(1, -1) }));
+    } else if (match[2]) {
+      const uid = match[3];
+      parent.appendChild(
+        h('button', {
+          type: 'button',
+          class: 'citation',
+          title: `Inspect source ${uid}`,
+          text: `[${uid}]`,
+          onClick: (event) => {
+            event.preventDefault();
+            if (options && typeof options.onCitation === 'function') {
+              options.onCitation(uid);
+            }
+          },
+        })
+      );
+    } else if (match[4]) {
+      const label = match[5];
+      const href = match[6];
+      const link = h('a', {
+        href,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: label,
+      });
+      parent.appendChild(link);
+    } else if (match[7]) {
+      parent.appendChild(h('strong', { text: match[8] }));
+    }
+    cursor = INLINE_TOKEN_RE.lastIndex;
+  }
+  if (cursor < source.length) {
+    parent.appendChild(document.createTextNode(source.slice(cursor)));
+  }
+}
+
+function isMarkdownBlockStart(line) {
+  if (!line || !line.trim()) return true;
+  if (/^\s*```/.test(line)) return true;
+  if (/^\s{0,3}#{1,4}\s+/.test(line)) return true;
+  if (/^\s{0,3}[-*+]\s+/.test(line)) return true;
+  if (/^\s{0,3}\d+[.)]\s+/.test(line)) return true;
+  if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
+  return false;
+}
+
+function renderMarkdownParagraph(parent, textLines, options) {
+  const p = h('p');
+  textLines.forEach((line, index) => {
+    if (index > 0) p.appendChild(h('br'));
+    renderInline(p, line, options);
+  });
+  parent.appendChild(p);
+}
+
+function renderMarkdown(container, source, options = {}) {
+  clearNode(container);
+  const text = String(source ?? '').replace(/\r\n?/g, '\n');
+  const lines = text.split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      container.appendChild(h('pre', null, h('code', { text: codeLines.join('\n') })));
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,4})\s+(.*?)\s*#*\s*$/);
+    if (heading) {
+      const tag = heading[1].length >= 4 ? 'h4' : 'h3';
+      const headingEl = h(tag);
+      renderInline(headingEl, heading[2], options);
+      container.appendChild(headingEl);
+      i += 1;
+      continue;
+    }
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      container.appendChild(h('hr'));
+      i += 1;
+      continue;
+    }
+    if (/^\s{0,3}[-*+]\s+/.test(line)) {
+      const ul = h('ul');
+      while (i < lines.length) {
+        const itemMatch = lines[i].match(/^\s{0,3}[-*+]\s+(.*)$/);
+        if (!itemMatch) break;
+        const li = h('li');
+        renderInline(li, itemMatch[1], options);
+        ul.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+    if (/^\s{0,3}\d+[.)]\s+/.test(line)) {
+      const ol = h('ol');
+      while (i < lines.length) {
+        const itemMatch = lines[i].match(/^\s{0,3}\d+[.)]\s+(.*)$/);
+        if (!itemMatch) break;
+        const li = h('li');
+        renderInline(li, itemMatch[1], options);
+        ol.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+    const paragraph = [line];
+    i += 1;
+    while (i < lines.length && !isMarkdownBlockStart(lines[i])) {
+      paragraph.push(lines[i]);
+      i += 1;
+    }
+    renderMarkdownParagraph(container, paragraph, options);
+  }
+}
+
+// ------------------------------------------------------------- turn models
+
+function makeTurn(options) {
+  return {
+    id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    turnId: null,
+    mode: options.mode,
+    question: options.question,
+    status: 'streaming',
+    draft: '',
+    answer: null,
+    result: null,
+    error: null,
+    rawEvents: [],
+    traceEvents: [],
+    llmCalls: [],
+    thinkingBlocks: [],
+    thinkingDom: new Map(),
+    thinkingRendered: false,
+    traceData: {},
+    stmDelta: null,
+    blocks: [],
+    citations: [],
+    verification: null,
+    warnings: [],
+    activeStage: null,
+    stageStatus: null,
+    stageData: null,
+    queryDurationMs: null,
+    restored: false,
+    ui: null,
+    _raf: 0,
+    _thinkingRaf: 0,
+    _resolveFinished: null,
+    finished: null,
+  };
+}
+
+function makeTurnFinished(turn) {
+  turn.finished = new Promise((resolve) => {
+    turn._resolveFinished = resolve;
+  });
+}
+
+function finishTurnPromise(turn) {
+  if (turn && typeof turn._resolveFinished === 'function') {
+    turn._resolveFinished();
+    turn._resolveFinished = null;
+  }
+}
+
+function makeRestoredTurn(assistantTurn) {
+  const turn = makeTurn({ mode: 'ask', question: '' });
+  const cited = Array.isArray(assistantTurn.cited_uids)
+    ? assistantTurn.cited_uids.filter((uid) => typeof uid === 'string' && uid)
+    : [];
+  turn.restored = true;
+  turn.status = 'done';
+  turn.answer = {
+    answer: String(assistantTurn.content || ''),
+    citations: cited.map((uid) => ({ uid })),
+    blocks: [],
+    warnings: [],
+    llm_calls: 0,
+    trace: {},
+    stm_delta: {},
+    verification: null,
+  };
+  turn.draft = turn.answer.answer;
+  turn.citations = turn.answer.citations;
+  return turn;
+}
+
+function streamingStatusText(turn) {
+  if (turn.mode === 'query') return 'Retrieving';
+  switch (turn.activeStage) {
+    case 'retrieval':
+      return 'Retrieving';
+    case 'answering':
+      return turn.draft ? 'Drafting' : 'Composing';
+    case 'verification':
+      return 'Verifying';
+    case 'repair':
+      return 'Repairing';
+    case 'memory':
+      return 'Saving memory';
+    default:
+      return 'Working';
+  }
+}
+
+function turnStatusInfo(turn) {
+  if (turn.restored) return { text: 'Restored', cls: 'is-done' };
+  if (turn.status === 'done') {
+    if (turn.mode === 'query') return { text: 'Retrieved', cls: 'is-done' };
+    const passed = !turn.verification || turn.verification.passed !== false;
+    return passed
+      ? { text: 'Verified', cls: 'is-done' }
+      : { text: 'Needs review', cls: 'is-error' };
+  }
+  if (turn.status === 'error') return { text: 'Error', cls: 'is-error' };
+  if (turn.status === 'stopped') return { text: 'Stopped', cls: 'is-stopped' };
+  return { text: streamingStatusText(turn), cls: 'is-streaming' };
+}
+
+function activityText(turn) {
+  if (turn.mode === 'query') {
+    if (turn.activeStage === 'retrieval' && turn.stageStatus === 'done') {
+      return 'Context blocks assembled…';
+    }
+    return 'Retrieving context blocks…';
+  }
+  const name = turn.activeStage;
+  const phase = turn.stageStatus;
+  if (name === 'retrieval') {
+    return phase === 'done' ? 'Context retrieved — preparing the draft…' : 'Retrieving context blocks…';
+  }
+  if (name === 'answering') {
+    if (turn.draft) return 'Streaming the grounded draft…';
+    if (turn.thinkingBlocks.length) return 'Model reasoning in progress…';
+    return phase === 'done' ? 'Draft complete — verifying…' : 'Composing grounded answer…';
+  }
+  if (name === 'verification') {
+    return phase === 'done' ? 'Verifying citations…' : 'Running deterministic verifier…';
+  }
+  if (name === 'repair') {
+    return phase === 'done' ? 'Repair complete — re-verifying…' : 'Repairing answer against verified context…';
+  }
+  if (name === 'memory') {
+    return phase === 'done' ? 'Session memory updated…' : 'Updating session memory…';
+  }
+  return 'Working on the turn…';
+}
+
+function createUserMessage(text) {
+  return h('div', { class: 'message message-user' }, h('div', { class: 'user-bubble', text }));
+}
+
+function createAssistantTurn(turn) {
+  const statusText = h('span', { text: 'Working' });
+  const statusPill = h(
+    'span',
+    { class: 'memo-status is-streaming' },
+    h('span', { class: 'status-dot' }),
+    statusText
+  );
+  const memoLabel = turn.mode === 'query' ? 'Retrieval memo' : 'Grounded memo';
+  const memoIndex = h('span', { class: 'memo-index' });
+  if (turn.restored) {
+    memoIndex.textContent = 'Session history';
+  } else {
+    state.memoSeq += 1;
+    memoIndex.textContent = `Memo ${String(state.memoSeq).padStart(2, '0')}`;
+  }
+  const activityTextEl = h('span');
+  const activityLine = h(
+    'div',
+    { class: 'activity-line' },
+    h('span', { class: 'activity-dot' }),
+    activityTextEl
+  );
+  const bodyHost = h('div', { class: 'answer-host' });
+  const extras = h('div', { class: 'memo-extras' });
+  const metaEl = h('div', { class: 'memo-meta' });
+  const card = h(
+    'article',
+    { class: 'memo-card' },
+    h('div', { class: 'memo-head' }, h('span', { class: 'memo-label', text: memoLabel }), memoIndex, statusPill),
+    activityLine,
+    bodyHost,
+    extras,
+    metaEl
+  );
+  const root = h('div', { class: 'message message-assistant' }, card);
+  turn.ui = {
+    root,
+    card,
+    statusPill,
+    statusText,
+    activityLine,
+    activityText: activityTextEl,
+    bodyHost,
+    extras,
+    metaEl,
+    _lastDraft: null,
+    _lastStatus: null,
+    _lastRestored: null,
+  };
+  return root;
+}
+
+function badge(text, extraClass = '', title = '') {
+  return h('span', { class: `badge ${extraClass}`.trim(), text, title: title || null });
+}
+
+function errorCard(error, title = 'Turn failed') {
+  const info = error && typeof error === 'object' ? error : { message: String(error || 'Unknown error') };
+  const kind = info.kind ? ` · ${info.kind}` : '';
+  return h(
+    'div',
+    { class: 'error-card' },
+    h('span', { class: 'error-title', text: `${title}${kind}` }),
+    h('p', { class: 'error-detail', text: info.message || 'The turn failed.' })
+  );
+}
+
+function collectedWarnings(turn) {
+  const out = [];
+  const seen = new Set();
+  const push = (text) => {
+    const value = String(text || '').trim();
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    out.push(value);
+  };
+  const base = turn.answer && Array.isArray(turn.answer.warnings) ? turn.answer.warnings : turn.warnings;
+  if (Array.isArray(base)) base.forEach(push);
+  const verification = turn.verification;
+  if (verification && verification.passed === false) {
+    const failures = Array.isArray(verification.hard_failures) ? verification.hard_failures : [];
+    failures.forEach((failure) => {
+      const code = failure && failure.code ? `${failure.code}: ` : '';
+      const message = failure && failure.message ? failure.message : prettyJson(failure);
+      push(`Verification failed · ${code}${message}`);
+    });
+  }
+  return out;
+}
+
+function citationChip(turn, uid) {
+  return h('button', {
+    type: 'button',
+    class: 'citation-chip',
+    title: `Inspect source ${uid}`,
+    text: uid,
+    onClick: () => focusSource(turn, uid),
+  });
+}
+
+function renderQueryBody(turn) {
+  const result = turn.result || {};
+  const blocks = Array.isArray(result.blocks) ? result.blocks : [];
+  const question = truncate(String(result.question || turn.question || '').replace(/\s+/g, ' ').trim(), 140);
+  const wrapper = h('div', { class: 'query-results' });
+  wrapper.appendChild(
+    h('p', {
+      class: 'query-summary',
+      text: blocks.length
+        ? `Retrieved ${blocks.length} context block${blocks.length === 1 ? '' : 's'} for “${question}”. Select a block to open its provenance in Sources.`
+        : `No context blocks matched “${question}”.`,
+    })
+  );
+  if (blocks.length) {
+    const list = h('div', { class: 'query-block-list' });
+    blocks.forEach((block, index) => {
+      const snippet = truncate(String(block.markdown_content || '').replace(/\s+/g, ' ').trim(), 220);
+      const item = h(
+        'button',
+        {
+          type: 'button',
+          class: 'query-block-item',
+          title: 'Open this block in Sources',
+          onClick: () => focusSource(turn, block.uid),
+        },
+        h('span', {
+          class: 'query-block-uid',
+          text: `${String(index + 1).padStart(2, '0')} · ${block.uid}`,
+        }),
+        h('span', { class: 'query-block-title', text: block.title || block.entity_type || '' }),
+        h('span', { class: 'query-block-snippet', text: snippet || '(no text)' })
+      );
+      list.appendChild(item);
+    });
+    wrapper.appendChild(list);
+  }
+  return wrapper;
+}
+
+function updateTurnChrome(turn) {
+  if (!turn || !turn.ui) return;
+  const info = turnStatusInfo(turn);
+  turn.ui.statusPill.className = `memo-status ${info.cls}`;
+  turn.ui.statusText.textContent = info.text;
+  const showActivity =
+    !turn.restored && turn.status === 'streaming' && (turn.mode === 'query' || !turn.draft);
+  turn.ui.activityLine.hidden = !showActivity;
+  if (showActivity) turn.ui.activityText.textContent = activityText(turn);
+}
+
+function renderTurnExtras(turn) {
+  const { extras, metaEl } = turn.ui;
+  clearNode(extras);
+  clearNode(metaEl);
+
+  if (turn.restored) {
+    const citations = Array.isArray(turn.citations) ? turn.citations : [];
+    if (citations.length) {
+      const row = h('div', { class: 'citations-row' }, h('span', { class: 'citations-label', text: 'Cited' }));
+      citations.forEach((citation) => row.appendChild(citationChip(turn, citation.uid)));
+      extras.appendChild(row);
+    }
+    metaEl.appendChild(h('span', { class: 'restored-tag', text: 'Restored' }));
+    metaEl.appendChild(
+      h('span', {
+        class: 'meta-item',
+        text: 'Live trace, sources and thinking were not stored with session history.',
+      })
+    );
+    return;
+  }
+
+  const status = turn.status;
+  if (status === 'done') {
+    if (turn.mode === 'query') {
+      const trace = turn.traceData || {};
+      const blocks = Array.isArray(turn.blocks) ? turn.blocks.length : 0;
+      const row = h('div', { class: 'verification-row' }, badge('Context only', 'badge-brass'));
+      row.appendChild(badge(`${blocks} block${blocks === 1 ? '' : 's'}`, 'badge-muted'));
+      if (Number.isFinite(Number(turn.queryDurationMs))) {
+        row.appendChild(badge(formatMs(turn.queryDurationMs), 'badge-muted'));
+      }
+      if (trace && trace.ranked_uids && Array.isArray(trace.ranked_uids)) {
+        row.appendChild(badge(`${trace.ranked_uids.length} ranked`, 'badge-muted'));
+      }
+      extras.appendChild(row);
+    } else {
+      const answer = turn.answer || {};
+      const verification = turn.verification || answer.verification || {};
+      const trace = turn.traceData || answer.trace || {};
+      const row = h('div', { class: 'verification-row' });
+      row.appendChild(
+        verification && verification.passed === false
+          ? badge('Needs review', 'badge-oxblood')
+          : badge('Verified', 'badge-teal')
+      );
+      const calls = Number(answer.llm_calls ?? 0);
+      row.appendChild(badge(`${calls} LLM call${calls === 1 ? '' : 's'}`, 'badge-muted'));
+      const usage = usageTotals(turn);
+      if (usage) {
+        row.appendChild(
+          badge(
+            `${formatNumber(usage.total_tokens)} tokens`,
+            'badge-muted',
+            `Prompt ${formatNumber(usage.prompt_tokens)} · completion ${formatNumber(usage.completion_tokens)} · cached ${formatNumber(usage.cached_tokens)}`
+          )
+        );
+      }
+      const repairs = Number(trace.repairs || 0);
+      if (repairs > 0) {
+        row.appendChild(badge(`${repairs} repair${repairs === 1 ? '' : 's'}`, 'badge-brass'));
+      }
+      const timings = trace.timings_ms || {};
+      if (Number.isFinite(Number(timings.total_ms))) {
+        row.appendChild(badge(formatMs(timings.total_ms), 'badge-muted'));
+      }
+      extras.appendChild(row);
+
+      const warnings = collectedWarnings(turn);
+      if (warnings.length) {
+        const list = h('ul', { class: 'warnings-list' });
+        warnings.forEach((text) => list.appendChild(h('li', { class: 'warning-item', text })));
+        extras.appendChild(list);
+      }
+      const citations = Array.isArray(turn.citations) ? turn.citations : [];
+      if (citations.length) {
+        const rowCit = h(
+          'div',
+          { class: 'citations-row' },
+          h('span', { class: 'citations-label', text: 'Citations' })
+        );
+        citations.forEach((citation) => {
+          const uid = typeof citation === 'string' ? citation : citation.uid;
+          if (uid) rowCit.appendChild(citationChip(turn, uid));
+        });
+        extras.appendChild(rowCit);
+      }
+    }
+  } else if (status === 'error') {
+    extras.appendChild(errorCard(turn.error || { message: 'The turn failed.' }));
+  } else if (status === 'stopped') {
+    const message = turn.draft
+      ? 'Stopped before completion — the partial draft is unverified and was not saved to the session.'
+      : 'Stopped before completion — no partial result was saved to the session.';
+    extras.appendChild(h('ul', { class: 'warnings-list' }, h('li', { class: 'warning-item', text: message })));
+  }
+
+  // Footer metadata for live turns.
+  const sourceCount = Array.isArray(turn.blocks) ? turn.blocks.length : 0;
+  const metaParts = [];
+  metaParts.push(h('span', { class: 'meta-item' }, 'Mode ', h('strong', { text: turn.mode })));
+  if (status === 'done' && turn.mode === 'ask') {
+    metaParts.push(
+      h(
+        'span',
+        { class: 'meta-item' },
+        h('strong', { text: String(sourceCount) }),
+        ` source${sourceCount === 1 ? '' : 's'}`
+      )
+    );
+    const citCount = Array.isArray(turn.citations) ? turn.citations.length : 0;
+    metaParts.push(
+      h(
+        'span',
+        { class: 'meta-item' },
+        h('strong', { text: String(citCount) }),
+        ` citation${citCount === 1 ? '' : 's'}`
+      )
+    );
+  } else if (status === 'done' && turn.mode === 'query') {
+    metaParts.push(
+      h('span', { class: 'meta-item' }, h('strong', { text: String(sourceCount) }), ' context blocks')
+    );
+  } else if (status === 'streaming') {
+    metaParts.push(h('span', { class: 'meta-item', text: 'Turn in progress' }));
+  }
+  if (turn.mode === 'ask') {
+    const modelName = modelForTurn(turn);
+    if (modelName) {
+      metaParts.push(
+        h(
+          'span',
+          { class: 'meta-item', title: 'LLM model configured for this turn' },
+          'Model ',
+          h('strong', { text: modelName })
+        )
+      );
+    }
+  }
+  metaParts.push(
+    h('button', {
+      type: 'button',
+      class: 'inspect-btn',
+      text: 'Case file',
+      onClick: () => {
+        selectTurn(turn);
+        ensureActiveTab();
+        openInspector();
+      },
+    })
+  );
+  metaParts.forEach((item) => metaEl.appendChild(item));
+}
+
+function updateAssistantTurn(turn) {
+  if (!turn || !turn.ui) return;
+  const stick = isNearBottom();
+  updateTurnChrome(turn);
+
+  const { bodyHost, extras, metaEl } = turn.ui;
+  clearNode(extras);
+  clearNode(metaEl);
+
+  let content = '';
+  let showCursor = false;
+  if (turn.mode === 'ask') {
+    if (turn.restored) {
+      content = (turn.answer && turn.answer.answer) || '';
+    } else if (turn.status === 'streaming') {
+      content = turn.draft || '';
+      showCursor = Boolean(content);
+    } else if (turn.status === 'done') {
+      content = (turn.answer && turn.answer.answer) ?? turn.draft ?? '';
+    } else {
+      content = turn.draft || '';
+    }
+  }
+
+  if (turn.mode === 'query') {
+    if (!turn.restored && turn.status === 'done' && turn.result) {
+      bodyHost.replaceChildren(renderQueryBody(turn));
+      turn.ui._lastDraft = null;
+      turn.ui._lastStatus = turn.status;
+    } else {
+      clearNode(bodyHost);
+      turn.ui._lastDraft = null;
+      turn.ui._lastStatus = turn.status;
+    }
+  } else {
+    const needsRender =
+      turn.ui._lastDraft !== content ||
+      turn.ui._lastStatus !== turn.status ||
+      turn.ui._lastRestored !== turn.restored;
+    if (content) {
+      if (needsRender) {
+        const answerEl = h('div', { class: 'answer-content' });
+        renderMarkdown(answerEl, content, {
+          onCitation: (uid) => focusSource(turn, uid),
+        });
+        if (showCursor) answerEl.appendChild(h('span', { class: 'stream-cursor', 'aria-hidden': 'true' }));
+        bodyHost.replaceChildren(answerEl);
+      } else if (showCursor) {
+        // draft unchanged: cursor already present if previously streaming
+      }
+      turn.ui._lastDraft = content;
+      turn.ui._lastStatus = turn.status;
+      turn.ui._lastRestored = turn.restored;
+    } else {
+      clearNode(bodyHost);
+      turn.ui._lastDraft = null;
+      turn.ui._lastStatus = turn.status;
+      turn.ui._lastRestored = turn.restored;
+    }
+  }
+
+  renderTurnExtras(turn);
+  if (turn.ui._lastActivityHidden !== turn.ui.activityLine.hidden) {
+    turn.ui._lastActivityHidden = turn.ui.activityLine.hidden;
+  }
+  if (stick) scrollToBottom(false);
+}
+
+function scheduleTurnRender(turn) {
+  if (!turn || !turn.ui) return;
+  if (turn._raf) return;
+  turn._raf = window.requestAnimationFrame(() => {
+    turn._raf = 0;
+    updateAssistantTurn(turn);
+  });
+}
+
+function cancelScheduledRender(turn) {
+  if (turn && turn._raf) {
+    window.cancelAnimationFrame(turn._raf);
+    turn._raf = 0;
+  }
+}
+
+// ------------------------------------------------------- inspector helpers
+
+function isNearBottom() {
+  if (!dom.messages) return true;
+  return dom.messages.scrollHeight - dom.messages.scrollTop - dom.messages.clientHeight < 120;
+}
+
+function scrollToBottom(force = false) {
+  if (!dom.messages) return;
+  if (force || isNearBottom()) {
+    dom.messages.scrollTop = dom.messages.scrollHeight;
+  }
+}
+
+function panelPlaceholder(strongText, bodyText) {
+  return h(
+    'p',
+    { class: 'panel-placeholder' },
+    strongText ? h('strong', { text: strongText }) : null,
+    bodyText || ''
+  );
+}
+
+function panelHeading(label, count) {
+  return h(
+    'h3',
+    { class: 'panel-heading' },
+    h('span', { text: label }),
+    count !== null && count !== undefined ? h('span', { class: 'count', text: String(count) }) : null
+  );
+}
+
+function addPanelSection(panel, title, count, children) {
+  const section = h('div', { class: 'panel-section' });
+  section.appendChild(panelHeading(title, count));
+  appendChildren(section, children);
+  panel.appendChild(section);
+  return section;
+}
+
+function formatMapping(mapping) {
+  if (!mapping || typeof mapping !== 'object') return '';
+  const oldUids = Array.isArray(mapping.old_uids) ? mapping.old_uids.join(', ') : '';
+  const suffix = mapping.mapping_type ? ` (${mapping.mapping_type})` : '';
+  return `${mapping.new_uid || '?'} → ${oldUids || '?'}${suffix}`;
+}
+
+function humanizeKey(key) {
+  return String(key || '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+// -------------------------------------------------------------- tab state
+
+function updateTabVisibility() {
+  if (!dom.tabButtons || !dom.panels) return;
+  const visible = [];
+  for (const name of TAB_ORDER) {
+    const button = dom.tabButtons[name];
+    if (!button) continue;
+    const show = featureVisible(name);
+    button.hidden = !show;
+    if (show) visible.push(name);
+  }
+  if (!state.activeTab || !visible.includes(state.activeTab)) {
+    state.activeTab = visible.length ? visible[0] : null;
+  }
+  for (const name of TAB_ORDER) {
+    const button = dom.tabButtons[name];
+    const panel = dom.panels[name];
+    const selected = state.activeTab === name;
+    if (button) {
+      button.setAttribute('aria-selected', selected ? 'true' : 'false');
+      button.tabIndex = selected ? 0 : -1;
+    }
+    if (panel) panel.hidden = !selected;
+  }
+  if (dom.inspectorEmpty) dom.inspectorEmpty.hidden = Boolean(state.activeTab);
+}
+
+function selectTab(name, options = {}) {
+  if (!featureVisible(name)) return;
+  state.activeTab = name;
+  updateTabVisibility();
+  renderActivePanel();
+  if (options.focus && dom.tabButtons[name]) dom.tabButtons[name].focus();
+}
+
+function ensureActiveTab() {
+  if (!state.activeTab || !featureVisible(state.activeTab)) {
+    updateTabVisibility();
+  }
+}
+
+function selectTurn(turn) {
+  const previous = state.selectedTurn;
+  if (previous && previous.ui && previous.ui.root) {
+    previous.ui.root.classList.remove('is-inspected');
+  }
+  state.selectedTurn = turn || null;
+  if (turn && turn.ui && turn.ui.root) {
+    turn.ui.root.classList.add('is-inspected');
+  }
+  renderActivePanel();
+}
+
+function openInspector() {
+  const mobile =
+    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1080px)').matches;
+  if (!mobile) return;
+  document.body.classList.add('inspector-open');
+  if (dom.inspectorBackdrop) dom.inspectorBackdrop.hidden = false;
+  if (dom.inspectorToggle) dom.inspectorToggle.setAttribute('aria-expanded', 'true');
+}
+
+function closeInspector() {
+  document.body.classList.remove('inspector-open');
+  if (dom.inspectorBackdrop) dom.inspectorBackdrop.hidden = true;
+  if (dom.inspectorToggle) dom.inspectorToggle.setAttribute('aria-expanded', 'false');
+}
+
+function focusSource(turn, uid) {
+  if (!turn) return;
+  if (turn.restored) {
+    toast('Sources are not stored with restored session history.');
+    return;
+  }
+  if (!state.toggles.sources) {
+    toast('Turn on “Sources & citations” in Features to inspect retrieved blocks.');
+    return;
+  }
+  selectTurn(turn);
+  selectTab('sources');
+  openInspector();
+  const cards = dom.panels.sources
+    ? Array.from(dom.panels.sources.querySelectorAll('.source-card'))
+    : [];
+  const card = cards.find((node) => node.dataset.uid === uid);
+  if (!card) {
+    if (turn.status === 'streaming') {
+      toast('Sources attach when the turn completes — this citation has no retrieved block yet.');
+    } else {
+      toast(`No retrieved source block with UID ${uid}.`);
+    }
+    return;
+  }
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  card.classList.remove('flash');
+  void card.offsetWidth;
+  card.classList.add('flash');
+  window.setTimeout(() => card.classList.remove('flash'), 1600);
+}
+
+// ------------------------------------------------------------- trace panel
+
+function renderTraceItem(event) {
+  const li = h('li', {
+    class: `timeline-item kind-${event.kind}${event.stateClass ? ` ${event.stateClass}` : ''}`,
+  });
+  const body = h('div', { class: 'timeline-body' });
+  body.appendChild(
+    h(
+      'div',
+      { class: 'timeline-title' },
+      h('span', { text: event.title }),
+      event.ts ? h('span', { class: 'timeline-time', text: formatClock(event.ts) }) : null
+    )
+  );
+  if (event.detail) body.appendChild(h('p', { class: 'timeline-detail', text: event.detail }));
+  if (event.data !== undefined) {
+    body.appendChild(
+      h(
+        'details',
+        { class: 'raw-details' },
+        h('summary', { text: 'Event data' }),
+        h('pre', { class: 'json-pre', text: prettyJson(event.data) })
+      )
+    );
+  }
+  li.appendChild(h('span', { class: 'timeline-dot' }));
+  li.appendChild(body);
+  return li;
+}
+
+function timingCell(label, value) {
+  return h(
+    'div',
+    { class: 'timing-cell' },
+    h('span', { class: 'timing-label', text: label }),
+    h('span', { class: 'timing-value', text: formatMs(value) })
+  );
+}
+
+function statCell(label, text) {
+  return h(
+    'div',
+    { class: 'timing-cell' },
+    h('span', { class: 'timing-label', text: label }),
+    h('span', { class: 'timing-value', text: text || '—' })
+  );
+}
+
+function renderTracePanel(panel) {
+  const turn = state.selectedTurn;
+  if (!turn) {
+    panel.appendChild(
+      panelPlaceholder(
+        'No turn selected',
+        'Ask a question or choose “Case file” on a memo to see stages, model calls, tools and verifier checks.'
+      )
+    );
+    return;
+  }
+  if (turn.restored) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Trace not stored',
+        'Restored session history keeps only the answer text and cited UIDs. Ask a new question for a live trace.'
+      )
+    );
+    return;
+  }
+
+  panel.appendChild(
+    panelHeading('Live trace', `${turn.traceEvents.length} event${turn.traceEvents.length === 1 ? '' : 's'}`)
+  );
+  const trace = turn.traceData || {};
+  const timings = trace.timings_ms || {};
+  const timingGrid = h(
+    'div',
+    { class: 'timing-grid' },
+    timingCell('Total', timings.total_ms),
+    timingCell('Retrieval', timings.retrieval_ms),
+    timingCell('Answering', timings.answering_ms),
+    timingCell('Verification', timings.verification_ms),
+    timingCell('Repair', timings.repair_ms),
+    timingCell('Memory', timings.memory_ms)
+  );
+  panel.appendChild(timingGrid);
+
+  if (turn.mode === 'ask') {
+    const usage = usageTotals(turn);
+    const modelName = modelForTurn(turn);
+    const budgetTokens =
+      trace.thinking_budget_tokens !== undefined && trace.thinking_budget_tokens !== null
+        ? trace.thinking_budget_tokens
+        : turn.turnMeta && turn.turnMeta.thinking_budget_tokens;
+    const usageGrid = h(
+      'div',
+      { class: 'timing-grid usage-grid' },
+      statCell('Model', modelName),
+      statCell('Total tokens', usage ? formatNumber(usage.total_tokens) : ''),
+      statCell(
+        'Prompt → completion',
+        usage
+          ? `${formatNumber(usage.prompt_tokens)} → ${formatNumber(usage.completion_tokens)}`
+          : ''
+      ),
+      statCell('Cached tokens', usage ? formatNumber(usage.cached_tokens) : ''),
+      statCell(
+        'LLM calls',
+        usage && usage.llm_calls !== undefined ? formatNumber(usage.llm_calls) : ''
+      ),
+      statCell(
+        'Thinking budget',
+        budgetTokens !== undefined && budgetTokens !== null ? formatBudget(budgetTokens) : ''
+      )
+    );
+    panel.appendChild(usageGrid);
+  }
+
+  const metaRow = h('div', { class: 'trace-meta-row' });
+  if (turn.status === 'streaming') metaRow.appendChild(badge('Live', 'badge-brass'));
+  else if (turn.status === 'done') metaRow.appendChild(badge('Complete', 'badge-teal'));
+  else if (turn.status === 'error') metaRow.appendChild(badge('Error', 'badge-oxblood'));
+  else if (turn.status === 'stopped') metaRow.appendChild(badge('Stopped', 'badge-brass'));
+  const meta = turn.turnMeta || {};
+  metaRow.appendChild(badge(`mode ${meta.mode || turn.mode}`, 'badge-muted'));
+  if (typeof meta.streaming === 'boolean') {
+    metaRow.appendChild(badge(`streaming ${meta.streaming ? 'on' : 'off'}`, 'badge-muted'));
+  }
+  if (typeof meta.thinking === 'boolean') {
+    metaRow.appendChild(badge(`thinking ${meta.thinking ? 'on' : 'off'}`, 'badge-muted'));
+  }
+  if (Number.isFinite(Number(trace.hot_path_llm_calls))) {
+    metaRow.appendChild(badge(`${trace.hot_path_llm_calls} hot-path LLM`, 'badge-muted'));
+  }
+  if (Number.isFinite(Number(trace.repairs)) && Number(trace.repairs) > 0) {
+    metaRow.appendChild(badge(`${trace.repairs} repair${Number(trace.repairs) === 1 ? '' : 's'}`, 'badge-brass'));
+  }
+  if (turn.verification) {
+    metaRow.appendChild(
+      turn.verification.passed === false
+        ? badge('verification failed', 'badge-oxblood')
+        : badge('verification passed', 'badge-teal')
+    );
+  }
+  panel.appendChild(metaRow);
+
+  if (!turn.traceEvents.length) {
+    panel.appendChild(
+      panelPlaceholder('Waiting for events…', 'Stages will appear here as the turn progresses.')
+    );
+    return;
+  }
+  const timeline = h('ol', { class: 'timeline' });
+  turn.traceEvents.forEach((event) => timeline.appendChild(renderTraceItem(event)));
+  panel.appendChild(timeline);
+
+  if (trace && Object.keys(trace).length) {
+    panel.appendChild(
+      h(
+        'details',
+        { class: 'raw-details' },
+        h('summary', { text: 'Final trace payload' }),
+        h('pre', { class: 'json-pre', text: prettyJson(trace) })
+      )
+    );
+  }
+}
+
+// ------------------------------------------------------------ sources panel
+
+function renderSourceCard(turn, block, cited) {
+  const content = String(block.markdown_content || '');
+  const isStub = Boolean(block.stub) || block.has_full_text === false;
+  const card = h('article', {
+    class: `source-card${cited ? ' is-cited' : ''}${isStub ? ' is-stub' : ''}`,
+    dataset: { uid: block.uid },
+  });
+  const head = h('div', { class: 'source-head' });
+  head.appendChild(h('span', { class: 'source-uid', text: block.uid }));
+  if (block.entity_type) head.appendChild(badge(block.entity_type, 'badge-muted'));
+  if (block.statute_code) head.appendChild(badge(block.statute_code));
+  if (block.mapping_type) head.appendChild(badge(`maps ${block.mapping_type}`, 'badge-brass'));
+  if (block.stub) head.appendChild(badge('stub · full text not loaded', 'badge-brass'));
+  else if (block.has_full_text === false) head.appendChild(badge('full text not loaded', 'badge-brass'));
+  if (cited) head.appendChild(badge('cited', 'badge-oxblood'));
+  card.appendChild(head);
+
+  card.appendChild(h('h3', { class: 'source-title', text: block.title || '(untitled block)' }));
+  if (block.context_header) {
+    card.appendChild(h('p', { class: 'source-context', text: block.context_header }));
+  }
+  if (block.mapping_type || block.mapping_remarks) {
+    const remarks = block.mapping_remarks ? ` — ${block.mapping_remarks}` : '';
+    const kind = block.mapping_type ? `Mapping (${block.mapping_type})` : 'Mapping';
+    card.appendChild(h('p', { class: 'source-context', text: `${kind}${remarks}` }));
+  }
+  const metaParts = [];
+  if (block.section_number) metaParts.push(`Section ${block.section_number}`);
+  if (Array.isArray(block.page_range) && block.page_range.length === 2) {
+    metaParts.push(`pp. ${block.page_range[0]}–${block.page_range[1]}`);
+  }
+  if (block.authority_tier) metaParts.push(block.authority_tier);
+  if (metaParts.length) card.appendChild(h('p', { class: 'source-meta', text: metaParts.join(' · ') }));
+
+  const contentEl = h('div', {
+    class: 'source-content',
+    text: content || (isStub ? '(full statutory text is not loaded in the KB)' : '(empty content)'),
+  });
+  card.appendChild(contentEl);
+
+  const foot = h('div', { class: 'source-foot' });
+  const pageText = Array.isArray(block.page_range) && block.page_range.length === 2 ? `pp. ${block.page_range[0]}–${block.page_range[1]}` : '';
+  foot.appendChild(h('span', { class: 'source-page', text: pageText }));
+  if (content.length > 420) {
+    let expanded = false;
+    const toggle = h('button', {
+      type: 'button',
+      class: 'source-toggle',
+      text: 'Expand',
+      'aria-expanded': 'false',
+      onClick: () => {
+        expanded = !expanded;
+        contentEl.classList.toggle('is-expanded', expanded);
+        toggle.textContent = expanded ? 'Collapse' : 'Expand';
+        toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      },
+    });
+    foot.appendChild(toggle);
+  } else {
+    foot.appendChild(h('span'));
+  }
+  card.appendChild(foot);
+  return card;
+}
+
+function renderSourcesPanel(panel) {
+  const turn = state.selectedTurn;
+  if (!turn) {
+    panel.appendChild(
+      panelPlaceholder(
+        'No turn selected',
+        'Retrieved context blocks with provenance, mapping flags and stub disclosures appear here.'
+      )
+    );
+    return;
+  }
+  if (turn.restored) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Sources not stored',
+        'Restored session history keeps the answer and cited UIDs only. Ask a new question to inspect sources.'
+      )
+    );
+    return;
+  }
+  const blocks = Array.isArray(turn.blocks) ? turn.blocks : [];
+  if (turn.mode === 'ask' && turn.status === 'streaming' && !blocks.length) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Sources pending',
+        'Retrieved context blocks attach to the memo as soon as the turn completes.'
+      )
+    );
+    return;
+  }
+  panel.appendChild(
+    panelHeading(
+      'Retrieved context',
+      `${blocks.length} block${blocks.length === 1 ? '' : 's'}`
+    )
+  );
+  if (!blocks.length) {
+    panel.appendChild(
+      panelPlaceholder(
+        turn.mode === 'query' ? 'No blocks retrieved' : 'No context blocks',
+        'No context blocks were returned for this turn.'
+      )
+    );
+    return;
+  }
+  const cited = new Set();
+  (turn.citations || []).forEach((citation) => {
+    const uid = typeof citation === 'string' ? citation : citation.uid;
+    if (uid) cited.add(uid);
+  });
+  blocks.forEach((block) => panel.appendChild(renderSourceCard(turn, block, cited.has(block.uid))));
+}
+
+// ------------------------------------------------------------ session panel
+
+const PROFILE_SLOTS = [
+  ['assessee_type', 'Assessee type'],
+  ['tax_regime', 'Tax regime'],
+  ['assessment_year', 'Assessment year'],
+  ['residential_status', 'Residential status'],
+];
+
+function chipList(items) {
+  return h(
+    'div',
+    { class: 'chip-list' },
+    items.map((item) => h('span', { class: 'uid-chip', text: String(item) }))
+  );
+}
+
+function profileSlotRow(name, label, slot) {
+  const evidence = slot.evidence_quote
+    ? `“${truncate(slot.evidence_quote, 140)}”`
+    : 'no evidence quote';
+  const source = slot.source_turn !== null && slot.source_turn !== undefined ? `turn ${slot.source_turn}` : 'turn —';
+  const confidence = Number.isFinite(Number(slot.confidence))
+    ? `${Math.round(Number(slot.confidence) * 100)}%`
+    : '—';
+  return h(
+    'div',
+    { class: 'slot-row' },
+    h('span', { class: 'slot-name', text: label || humanizeKey(name) }),
+    h(
+      'div',
+      { class: 'slot-body' },
+      h('span', { class: 'slot-value', text: slot.value ?? '—' }),
+      h('span', { class: 'slot-evidence', text: `${evidence} · ${source} · confidence ${confidence}` })
+    )
+  );
+}
+
+function contextSlotRow(name, valueNode) {
+  return h(
+    'div',
+    { class: 'slot-row' },
+    h('span', { class: 'slot-name', text: humanizeKey(name) }),
+    h('div', { class: 'slot-body' }, valueNode)
+  );
+}
+
+function renderSessionPanel(panel) {
+  panel.appendChild(panelHeading('Session memory', state.sessionId || ''));
+  const session = state.sessionState;
+  if (!session) {
+    panel.appendChild(
+      panelPlaceholder('Session unavailable', 'Session state has not been loaded from the server.')
+    );
+    return;
+  }
+  const turns = Array.isArray(session.turns) ? session.turns : [];
+  const ctx = session.active_context || {};
+  const overview = h(
+    'div',
+    { class: 'session-stats' },
+    h(
+      'div',
+      { class: 'timing-cell' },
+      h('span', { class: 'timing-label', text: 'Turns in buffer' }),
+      h('span', { class: 'timing-value', text: String(turns.length) })
+    ),
+    h(
+      'div',
+      { class: 'timing-cell' },
+      h('span', { class: 'timing-label', text: 'Active UIDs' }),
+      h('span', {
+        class: 'timing-value',
+        text: String(Array.isArray(ctx.active_uids) ? ctx.active_uids.length : 0),
+      })
+    ),
+    h(
+      'div',
+      { class: 'timing-cell' },
+      h('span', { class: 'timing-label', text: 'Updated' }),
+      h('span', { class: 'timing-value', text: shortDate(session.updated_at) })
+    ),
+    h(
+      'div',
+      { class: 'timing-cell' },
+      h('span', { class: 'timing-label', text: 'Tokens (est.)' }),
+      h('span', { class: 'timing-value', text: formatNumber(session.token_estimate || 0) })
+    )
+  );
+  panel.appendChild(overview);
+
+  const selected = state.selectedTurn;
+  const delta = selected && selected.stmDelta ? selected.stmDelta : null;
+  if (delta) {
+    const lines = [];
+    const applied = Array.isArray(delta.applied_slots) ? delta.applied_slots : [];
+    lines.push(`Applied slots: ${applied.length ? applied.join(', ') : 'none'}`);
+    if (delta.profile && typeof delta.profile === 'object') {
+      const profileKeys = Object.keys(delta.profile).filter((key) => delta.profile[key]);
+      if (profileKeys.length) {
+        lines.push(`Profile slots set: ${profileKeys.join(', ')}`);
+      }
+    }
+    lines.push(`Rolling summary updated: ${delta.summary_updated ? 'yes' : 'no'}`);
+    if (Number.isFinite(Number(delta.turn_count))) lines.push(`Turn count: ${delta.turn_count}`);
+    const working = delta.working_memory || {};
+    if (working.active_section) lines.push(`Active section: ${working.active_section}`);
+    if (working.active_mapping) lines.push(`Active mapping: ${formatMapping(working.active_mapping)}`);
+    if (Array.isArray(working.last_provisos) && working.last_provisos.length) {
+      lines.push(`Last provisos: ${working.last_provisos.join(', ')}`);
+    }
+    if (working.recent_topic) lines.push(`Recent topic: ${working.recent_topic}`);
+    addPanelSection(
+      panel,
+      'This turn',
+      null,
+      h(
+        'div',
+        { class: 'delta-box' },
+        lines.map((line) => h('div', { text: line }))
+      )
+    );
+  }
+
+  const profile = session.profile || {};
+  const slotRows = [];
+  for (const [name, label] of PROFILE_SLOTS) {
+    if (profile[name]) slotRows.push(profileSlotRow(name, label, profile[name]));
+  }
+  if (profile.extras && typeof profile.extras === 'object') {
+    for (const [name, slot] of Object.entries(profile.extras)) {
+      if (slot) slotRows.push(profileSlotRow(name, humanizeKey(name), slot));
+    }
+  }
+  addPanelSection(
+    panel,
+    'Taxpayer profile',
+    slotRows.length || null,
+    slotRows.length
+      ? slotRows
+      : h('p', {
+          class: 'empty-line',
+          text: 'No profile slots captured yet. Mention assessee type, regime, assessment year or residency.',
+        })
+  );
+
+  const contextChildren = [];
+  if (ctx.active_section) {
+    contextChildren.push(
+      contextSlotRow('active_section', h('span', { class: 'slot-value', text: ctx.active_section }))
+    );
+  }
+  if (ctx.active_mapping) {
+    contextChildren.push(
+      contextSlotRow(
+        'active_mapping',
+        h('span', { class: 'slot-value', text: formatMapping(ctx.active_mapping) })
+      )
+    );
+  }
+  if (ctx.recent_topic) {
+    contextChildren.push(
+      contextSlotRow('recent_topic', h('span', { class: 'slot-value', text: ctx.recent_topic }))
+    );
+  }
+  if (Array.isArray(ctx.last_provisos) && ctx.last_provisos.length) {
+    contextChildren.push(contextSlotRow('last_provisos', chipList(ctx.last_provisos)));
+  }
+  if (Array.isArray(ctx.active_uids) && ctx.active_uids.length) {
+    contextChildren.push(contextSlotRow('active_uids', chipList(ctx.active_uids)));
+  }
+  addPanelSection(
+    panel,
+    'Working memory',
+    null,
+    contextChildren.length
+      ? contextChildren
+      : h('p', { class: 'empty-line', text: 'No active legal context yet.' })
+  );
+
+  const summary = session.rolling_summary
+    ? h('p', { class: 'summary-quote', text: session.rolling_summary })
+    : h('p', { class: 'empty-line', text: 'No rolling summary yet.' });
+  addPanelSection(panel, 'Rolling summary', null, summary);
+
+  const turnRows = turns.map((turn) => {
+    const isAssistant = turn.role === 'assistant';
+    return h(
+      'div',
+      { class: `turn-row${isAssistant ? ' is-assistant' : ''}` },
+      h('span', {
+        class: 'turn-role',
+        text: `${turn.role} · turn ${turn.turn_index}`,
+      }),
+      h('p', { class: 'turn-text', text: turn.content || '' })
+    );
+  });
+  addPanelSection(
+    panel,
+    'Conversation buffer',
+    turns.length || null,
+    turnRows.length
+      ? h('div', { class: 'turns-list' }, turnRows)
+      : h('p', { class: 'empty-line', text: 'No conversation turns stored yet.' })
+  );
+}
+
+// ----------------------------------------------------------- thinking panel
+
+function renderThinkingPanel(panel) {
+  const turn = state.selectedTurn;
+  const count = turn && Array.isArray(turn.thinkingBlocks) ? turn.thinkingBlocks.length : 0;
+  panel.appendChild(panelHeading('Model thinking', count || null));
+  if (!turn) {
+    panel.appendChild(
+      panelPlaceholder(
+        'No turn selected',
+        'Enable “Show thinking” and ask a question to stream ephemeral model reasoning here.'
+      )
+    );
+    return;
+  }
+  if (turn.restored) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Thinking not stored',
+        'Reasoning is ephemeral and never written to session history, traces, citations or exports.'
+      )
+    );
+    return;
+  }
+  if (!(state.caps && state.caps.thinking_allowed)) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Thinking gated by server',
+        'Restart the UI with --allow-thinking or set WEB_ALLOW_THINKING=true to enable model thinking diagnostics.'
+      )
+    );
+    return;
+  }
+  if (!state.toggles.thinking) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Thinking toggle off',
+        'Turn on “Show thinking” in Features to request ephemeral reasoning_content for the next turn.'
+      )
+    );
+    return;
+  }
+  panel.appendChild(
+    h('p', {
+      class: 'diagnostic-banner',
+      text: 'Ephemeral model reasoning — unverified diagnostic output. Never part of the answer, trace, citations, session or exports.',
+    })
+  );
+  const blocks = Array.isArray(turn.thinkingBlocks) ? turn.thinkingBlocks : [];
+  if (!blocks.length) {
+    if (turn.status === 'streaming') {
+      panel.appendChild(
+        panelPlaceholder(
+          'Waiting for reasoning…',
+          'No reasoning_content has arrived yet for this turn.'
+        )
+      );
+    } else {
+      panel.appendChild(
+        panelPlaceholder(
+          'No reasoning captured',
+          'The model returned no reasoning_content for this turn, or thinking was toggled off when the turn started.'
+        )
+      );
+    }
+    turn.thinkingRendered = false;
+    turn.thinkingDom = new Map();
+    return;
+  }
+  const domMap = new Map();
+  blocks.forEach((block) => {
+    const pre = h('pre', { class: 'thinking-text', text: block.text });
+    domMap.set(block.key, pre);
+    panel.appendChild(
+      h(
+        'div',
+        { class: 'thinking-block' },
+        h(
+          'div',
+          { class: 'thinking-head' },
+          h('span', { text: `Reasoning · call ${block.call}` }),
+          h('span', { class: 'thinking-call', text: block.promptVersion || '' })
+        ),
+        pre
+      )
+    );
+  });
+  turn.thinkingDom = domMap;
+  turn.thinkingRendered = true;
+}
+
+// ---------------------------------------------------------------- raw panel
+
+function renderRawPanel(panel) {
+  const turn = state.selectedTurn;
+  const count = turn && Array.isArray(turn.rawEvents) ? turn.rawEvents.length : 0;
+  panel.appendChild(panelHeading('Raw SSE events', count || null));
+  if (!turn) {
+    panel.appendChild(
+      panelPlaceholder(
+        'No turn selected',
+        'Every Server-Sent Event envelope received for the selected live turn is listed here.'
+      )
+    );
+    return;
+  }
+  if (turn.restored) {
+    panel.appendChild(
+      panelPlaceholder(
+        'Events not stored',
+        'Restored session history has no SSE event log. Ask a new question with Raw events enabled.'
+      )
+    );
+    return;
+  }
+  const events = Array.isArray(turn.rawEvents) ? turn.rawEvents : [];
+  if (!events.length) {
+    panel.appendChild(
+      panelPlaceholder(
+        turn.status === 'streaming' ? 'Waiting for events…' : 'No events recorded',
+        'Envelope frames from POST /api/chat/stream will appear here.'
+      )
+    );
+    return;
+  }
+  const list = h('ul', { class: 'raw-list' });
+  events.forEach((raw, index) => {
+    const details = h('details', { class: 'raw-item' });
+    const pre = h('pre');
+    let filled = false;
+    const fill = () => {
+      if (filled) return;
+      filled = true;
+      pre.textContent = prettyJson(raw);
+    };
+    details.addEventListener('toggle', () => {
+      if (details.open) fill();
+    });
+    const isLiveLatest =
+      turn.status === 'streaming' && index === events.length - 1 && raw.type !== 'done' && raw.type !== 'error';
+    if (isLiveLatest) {
+      details.open = true;
+      fill();
+    }
+    details.appendChild(
+      h(
+        'summary',
+        null,
+        h('span', { class: 'raw-seq', text: `#${raw.seq ?? index + 1}` }),
+        h('span', { class: 'raw-type', text: raw.type || raw.event || 'event' }),
+        h('span', { class: 'raw-time', text: formatClock(raw.ts) })
+      )
+    );
+    details.appendChild(pre);
+    list.appendChild(details);
+  });
+  panel.appendChild(list);
+}
+
+// ------------------------------------------------------------ panel router
+
+function renderActivePanel() {
+  if (!dom.inspectorBody) return;
+  updateTabVisibility();
+  if (!state.activeTab) {
+    if (dom.inspectorEmpty) {
+      dom.inspectorEmpty.replaceChildren(
+        h('strong', { text: 'No case-file panels visible' }),
+        'Turn on Trace timeline, Sources & citations, Session memory, Thinking or Raw events in Features.'
+      );
+    }
+    return;
+  }
+  const panel = dom.panels[state.activeTab];
+  if (!panel) return;
+  clearNode(panel);
+  switch (state.activeTab) {
+    case 'trace':
+      renderTracePanel(panel);
+      break;
+    case 'sources':
+      renderSourcesPanel(panel);
+      break;
+    case 'session':
+      renderSessionPanel(panel);
+      break;
+    case 'thinking':
+      renderThinkingPanel(panel);
+      break;
+    case 'raw_events':
+      renderRawPanel(panel);
+      break;
+    default:
+      break;
+  }
+}
+
+// ------------------------------------------------------ SSE + event intake
+
+async function consumeEventStream(response, onEnvelope) {
+  if (!response.body) {
+    throw new Error('Streaming response has no readable body.');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let dataLines = [];
+
+  const dispatch = () => {
+    if (!dataLines.length) return;
+    const payload = dataLines.join('\n');
+    dataLines = [];
+    try {
+      const envelope = JSON.parse(payload);
+      if (envelope && typeof envelope === 'object') onEnvelope(envelope);
+    } catch (_err) {
+      /* ignore malformed frame payloads; stream guards terminal below */
+    }
+  };
+
+  const processLine = (line) => {
+    if (line === '') {
+      dispatch();
+      return;
+    }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'data') dataLines.push(value);
+  };
+
+  const feedLines = (text) => {
+    buffer += text;
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const rawLine of lines) {
+      processLine(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) feedLines(decoder.decode(value, { stream: true }));
+    }
+    const tail = decoder.decode();
+    if (tail) feedLines(tail);
+    if (buffer) {
+      processLine(buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer);
+      buffer = '';
+    }
+    dispatch();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+}
+
+function pushTrace(turn, kind, title, detail, data, ts, stateClass) {
+  turn.traceEvents.push({
+    kind,
+    title,
+    detail: detail || '',
+    data,
+    ts: ts || new Date().toISOString(),
+    stateClass: stateClass || '',
+  });
+}
+
+function stageDetail(data) {
+  const parts = [];
+  if (data.blocks !== undefined) parts.push(`blocks=${data.blocks}`);
+  if (data.max_tool_calls !== undefined) parts.push(`max_tool_calls=${data.max_tool_calls}`);
+  if (data.llm_calls !== undefined) parts.push(`llm_calls=${data.llm_calls}`);
+  if (data.tools !== undefined) parts.push(`tools=${data.tools}`);
+  if (data.passed !== undefined) parts.push(`passed=${data.passed}`);
+  if (data.failures !== undefined) parts.push(`failures=${data.failures}`);
+  if (data.calls !== undefined) parts.push(`calls=${data.calls}`);
+  if (data.turn_count !== undefined) parts.push(`turn_count=${data.turn_count}`);
+  if (Array.isArray(data.applied_slots) && data.applied_slots.length) {
+    parts.push(`applied_slots=${data.applied_slots.join(',')}`);
+  }
+  if (data.duration_ms !== undefined) parts.push(`duration=${formatMs(data.duration_ms)}`);
+  return parts.join(' · ');
+}
+
+function llmCallDetail(data) {
+  const usage = data.usage || {};
+  const promptTokens = usage.prompt_tokens ?? 0;
+  const completionTokens = usage.completion_tokens ?? 0;
+  const parts = [];
+  if (data.model) parts.push(`model=${data.model}`);
+  if (data.duration_ms !== undefined) parts.push(formatMs(data.duration_ms));
+  parts.push(`tokens ${promptTokens}→${completionTokens}`);
+  if (data.cached) parts.push('cached');
+  if (Number(data.attempts) > 1) parts.push(`attempts=${data.attempts}`);
+  if (data.finish_reason) parts.push(`finish=${data.finish_reason}`);
+  if (Array.isArray(data.tool_calls) && data.tool_calls.length) {
+    parts.push(`tools=[${data.tool_calls.join(', ')}]`);
+  }
+  return parts.join(' · ');
+}
+
+function verificationDetail(data) {
+  const parts = [];
+  const checks = data.checks && typeof data.checks === 'object' ? data.checks : {};
+  const keys = Object.keys(checks);
+  if (keys.length) {
+    const passed = keys.filter((key) => checks[key]).length;
+    parts.push(`checks ${passed}/${keys.length}`);
+  }
+  const failures = Array.isArray(data.hard_failures) ? data.hard_failures : [];
+  failures.forEach((failure) => {
+    const code = failure && failure.code ? `${failure.code}: ` : '';
+    const message = failure && failure.message ? failure.message : '';
+    parts.push(`${code}${message}`.trim());
+  });
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  warnings.slice(0, 3).forEach((warning) => parts.push(`warning: ${warning}`));
+  return parts.filter(Boolean).join(' · ');
+}
+
+function refreshPanelsAfter(turn, panels) {
+  if (state.selectedTurn !== turn) return;
+  if (state.activeTab && panels.includes(state.activeTab)) {
+    renderActivePanel();
+  }
+}
+
+function schedulePanelRefresh(turn) {
+  if (!turn || turn._panelRaf) return;
+  turn._panelRaf = window.requestAnimationFrame(() => {
+    turn._panelRaf = 0;
+    if (state.selectedTurn === turn && state.activeTab === 'raw_events') {
+      renderActivePanel();
+    }
+  });
+}
+
+function processThinkingEvent(turn, data) {
+  const call = data.call ?? 0;
+  const promptVersion = data.prompt_version || '';
+  const key = `${call}|${promptVersion}`;
+  let block = turn.thinkingBlocks.find((item) => item.key === key);
+  let isNew = false;
+  if (!block) {
+    block = { key, call, promptVersion, text: '' };
+    turn.thinkingBlocks.push(block);
+    isNew = true;
+  }
+  block.text += String(data.text || '');
+
+  if (state.selectedTurn === turn && state.activeTab === 'thinking') {
+    if (!isNew && turn.thinkingRendered && turn.thinkingDom && turn.thinkingDom.has(key)) {
+      const pre = turn.thinkingDom.get(key);
+      const stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48;
+      pre.textContent = block.text;
+      if (stick) pre.scrollTop = pre.scrollHeight;
+    } else {
+      renderActivePanel();
+    }
+  }
+  if (state.selectedTurn === turn && state.activeTab === 'raw_events') {
+    schedulePanelRefresh(turn);
+  }
+  updateTurnChrome(turn);
+}
+
+function processDoneEvent(turn, data, ts) {
+  const mode = data.mode || turn.mode;
+  if (turn.mode === 'query' || mode === 'query') {
+    const result = data.result || {};
+    turn.result = result;
+    turn.blocks = Array.isArray(result.blocks) ? result.blocks : [];
+    turn.traceData = result.trace || {};
+    turn.activeStage = 'retrieval';
+    turn.stageStatus = 'done';
+    pushTrace(
+      turn,
+      'done',
+      'Retrieval complete',
+      `${turn.blocks.length} block${turn.blocks.length === 1 ? '' : 's'} · ${formatMs(turn.queryDurationMs)}`,
+      {
+        blocks: turn.blocks.length,
+        ranked_uids: Array.isArray(turn.traceData.ranked_uids)
+          ? turn.traceData.ranked_uids.length
+          : undefined,
+        duration_ms: turn.queryDurationMs,
+      },
+      ts
+    );
+  } else {
+    const answer = data.answer || {};
+    turn.answer = answer;
+    turn.draft = typeof answer.answer === 'string' ? answer.answer : turn.draft || '';
+    turn.blocks = Array.isArray(answer.blocks) ? answer.blocks : [];
+    turn.citations = Array.isArray(answer.citations) ? answer.citations : [];
+    if (answer.verification) turn.verification = answer.verification;
+    turn.warnings = Array.isArray(answer.warnings) ? answer.warnings : turn.warnings;
+    turn.traceData = answer.trace && typeof answer.trace === 'object' ? answer.trace : {};
+    if (answer.stm_delta && typeof answer.stm_delta === 'object') {
+      turn.stmDelta = answer.stm_delta;
+    }
+    turn.activeStage = 'memory';
+    turn.stageStatus = 'done';
+    const timings = turn.traceData.timings_ms || {};
+    const passed = turn.verification ? turn.verification.passed !== false : true;
+    const usage = usageTotals(turn);
+    const parts = [];
+    if (Number.isFinite(Number(timings.total_ms))) parts.push(formatMs(timings.total_ms));
+    parts.push(`${turn.blocks.length} source${turn.blocks.length === 1 ? '' : 's'}`);
+    parts.push(`${turn.citations.length} citation${turn.citations.length === 1 ? '' : 's'}`);
+    parts.push(`verification ${passed ? 'passed' : 'failed'}`);
+    if (usage) parts.push(`${formatNumber(usage.total_tokens)} tokens`);
+    pushTrace(
+      turn,
+      'done',
+      'Turn complete',
+      parts.join(' · '),
+      {
+        llm_calls: answer.llm_calls,
+        repairs: turn.traceData.repairs,
+        verification_passed: passed,
+        session_id: answer.session_id,
+        model: modelForTurn(turn) || undefined,
+        total_tokens: usage ? usage.total_tokens : undefined,
+      },
+      ts
+    );
+  }
+  turn.status = 'done';
+  cancelScheduledRender(turn);
+  updateAssistantTurn(turn);
+  if (state.selectedTurn === turn) renderActivePanel();
+}
+
+function processEnvelope(turn, envelope) {
+  turn.rawEvents.push(envelope);
+  if (!turn.turnId && envelope.turn_id) turn.turnId = envelope.turn_id;
+  const type = envelope.type || envelope.event || '';
+  const data = envelope.data && typeof envelope.data === 'object' ? envelope.data : {};
+  const ts = envelope.ts || new Date().toISOString();
+
+  switch (type) {
+    case 'turn_started': {
+      const budgetTokens = data.thinking_budget_tokens;
+      turn.turnMeta = {
+        mode: data.mode || turn.mode,
+        streaming: Boolean(data.streaming),
+        thinking: Boolean(data.thinking),
+        thinking_budget_tokens:
+          budgetTokens !== undefined && budgetTokens !== null ? Number(budgetTokens) : null,
+      };
+      const budgetNote =
+        turn.turnMeta.mode === 'ask' && turn.turnMeta.thinking_budget_tokens
+          ? ` · budget ${formatBudget(turn.turnMeta.thinking_budget_tokens)}`
+          : '';
+      pushTrace(
+        turn,
+        'turn',
+        'Turn started',
+        `${turn.turnMeta.mode} · streaming ${turn.turnMeta.streaming ? 'on' : 'off'} · thinking ${turn.turnMeta.thinking ? 'on' : 'off'}${budgetNote}`,
+        data,
+        ts
+      );
+      updateTurnChrome(turn);
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'stage': {
+      const name = data.name || '';
+      const status = data.status || 'start';
+      turn.activeStage = name || turn.activeStage;
+      turn.stageStatus = status;
+      turn.stageData = data;
+      const label = STAGE_LABELS[name] || humanizeKey(name || 'stage');
+      const title = `${label} · ${status === 'done' ? 'done' : 'started'}`;
+      const detail = stageDetail(data);
+      if (name === 'retrieval' && status === 'done' && Number.isFinite(Number(data.duration_ms))) {
+        if (turn.mode === 'query') turn.queryDurationMs = Number(data.duration_ms);
+      }
+      pushTrace(turn, 'stage', title, detail, data, ts, status === 'done' && data.passed === false ? 'failed' : '');
+      updateTurnChrome(turn);
+      updateComposerForStage(turn, name, status, data);
+      refreshPanelsAfter(turn, ['trace', 'raw_events', 'session']);
+      break;
+    }
+    case 'thinking': {
+      processThinkingEvent(turn, data);
+      break;
+    }
+    case 'llm_call': {
+      const index = data.index !== undefined ? data.index : '?';
+      if (!Array.isArray(turn.llmCalls)) turn.llmCalls = [];
+      turn.llmCalls.push({
+        index: data.index,
+        prompt_version: data.prompt_version || '',
+        model: data.model || '',
+        usage: data.usage && typeof data.usage === 'object' ? data.usage : {},
+      });
+      pushTrace(
+        turn,
+        'llm',
+        `LLM call #${index} · ${data.prompt_version || 'model'}`,
+        llmCallDetail(data),
+        data,
+        ts
+      );
+      updateAssistantTurn(turn);
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'answer_reset': {
+      const reason = RESET_REASONS[data.reason] || data.reason || 'reset';
+      pushTrace(
+        turn,
+        'reset',
+        `Draft reset · ${reason}`,
+        data.call !== undefined ? `call #${data.call}` : '',
+        data,
+        ts
+      );
+      turn.draft = '';
+      cancelScheduledRender(turn);
+      updateAssistantTurn(turn);
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'answer_delta': {
+      turn.draft += String(data.text || '');
+      if (!turn.ui || !turn.ui.root) break;
+      scheduleTurnRender(turn);
+      if (state.selectedTurn === turn && state.activeTab === 'raw_events') {
+        schedulePanelRefresh(turn);
+      }
+      break;
+    }
+    case 'tool_call': {
+      pushTrace(
+        turn,
+        'tool_call',
+        `Tool call · ${data.name || 'tool'}`,
+        JSON.stringify(data.arguments ?? {}),
+        data,
+        ts
+      );
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'tool_result': {
+      const parts = [`${data.block_count ?? 0} block${data.block_count === 1 ? '' : 's'}`];
+      if (data.error) parts.push(`error: ${data.error}`);
+      if (Array.isArray(data.block_uids) && data.block_uids.length) {
+        parts.push(`uids: ${truncate(data.block_uids.join(', '), 140)}`);
+      }
+      pushTrace(
+        turn,
+        'tool_result',
+        `Tool result · ${data.name || 'tool'}`,
+        parts.join(' · '),
+        data,
+        ts
+      );
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'verification': {
+      const stage = data.stage || 'initial';
+      const passed = Boolean(data.passed);
+      turn.verification = data;
+      pushTrace(
+        turn,
+        'verification',
+        `Verification · ${stage} ${passed ? 'passed' : 'failed'}`,
+        verificationDetail(data),
+        data,
+        ts,
+        passed ? 'passed' : 'failed'
+      );
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'stm_update': {
+      const delta = data.delta && typeof data.delta === 'object' ? data.delta : null;
+      turn.stmDelta = delta;
+      turn.stageStatus = 'done';
+      const applied = delta && Array.isArray(delta.applied_slots) ? delta.applied_slots : [];
+      const detail = delta
+        ? `applied_slots=${applied.length ? applied.join(',') : 'none'} · summary_updated=${Boolean(delta.summary_updated)} · turn_count=${delta.turn_count ?? '?'}`
+        : '';
+      pushTrace(turn, 'stm', 'Session memory updated', detail, data, ts);
+      updateComposerStatus('Updating session memory…', true);
+      refreshPanelsAfter(turn, ['trace', 'raw_events', 'session']);
+      break;
+    }
+    case 'warning': {
+      const message = String(data.message || '').trim();
+      if (message && !turn.warnings.includes(message)) turn.warnings.push(message);
+      pushTrace(turn, 'warning', 'Warning', message, data, ts);
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
+    case 'error': {
+      turn.status = 'error';
+      turn.error = {
+        message: String(data.message || 'The turn failed.'),
+        kind: String(data.kind || 'Error'),
+      };
+      pushTrace(
+        turn,
+        'error',
+        'Stream error',
+        `${turn.error.kind}: ${turn.error.message}`,
+        data,
+        ts
+      );
+      cancelScheduledRender(turn);
+      updateAssistantTurn(turn);
+      updateComposerStatus('Turn failed — see the memo for details.', false);
+      if (state.selectedTurn === turn) renderActivePanel();
+      return true;
+    }
+    case 'done': {
+      processDoneEvent(turn, data, ts);
+      return true;
+    }
+    default: {
+      if (state.selectedTurn === turn && state.activeTab === 'raw_events') {
+        schedulePanelRefresh(turn);
+      }
+      break;
+    }
+  }
+  return false;
+}
+
+// ---------------------------------------------------- session + composer UI
+
+function renderSessionHeader() {
+  if (!dom.sessionId) return;
+  dom.sessionId.textContent = state.sessionId || '—';
+  dom.sessionId.title = state.sessionId
+    ? `Session ${state.sessionId} · short-term memory`
+    : 'No session yet';
+}
+
+function setSessionBanner(text, isError = false) {
+  if (!dom.sessionBanner) return;
+  if (!text) {
+    dom.sessionBanner.hidden = true;
+    dom.sessionBanner.textContent = '';
+    state.bannerError = false;
+    return;
+  }
+  dom.sessionBanner.hidden = false;
+  dom.sessionBanner.textContent = text;
+  state.bannerError = Boolean(isError);
+}
+
+function adoptSession(session) {
+  state.sessionId = session.session_id;
+  state.sessionState = session;
+  writeStoredString(STORAGE_KEYS.session, session.session_id);
+  renderSessionHeader();
+}
+
+function clearRenderedMessages() {
+  dom.messages.querySelectorAll('.message').forEach((node) => node.remove());
+}
+
+function applyFreshSession(session) {
+  adoptSession(session);
+  state.memoSeq = 0;
+  state.selectedTurn = null;
+  state.turns = [];
+  clearRenderedMessages();
+  setSessionBanner('');
+  dom.emptyState.hidden = false;
+  closeInspector();
+  renderActivePanel();
+  updateComposerState();
+}
+
+function renderRestoredSession() {
+  clearRenderedMessages();
+  state.memoSeq = 0;
+  state.turns = [];
+  state.selectedTurn = null;
+  const turns = state.sessionState && Array.isArray(state.sessionState.turns)
+    ? state.sessionState.turns
+    : [];
+  const nodes = [];
+  for (const rawTurn of turns) {
+    if (!rawTurn || typeof rawTurn !== 'object') continue;
+    if (rawTurn.role === 'user') {
+      nodes.push(createUserMessage(String(rawTurn.content || '')));
+    } else if (rawTurn.role === 'assistant') {
+      const restored = makeRestoredTurn(rawTurn);
+      state.turns.push(restored);
+      const node = createAssistantTurn(restored);
+      nodes.push(node);
+      updateAssistantTurn(restored);
+    }
+  }
+  if (nodes.length) {
+    dom.emptyState.hidden = true;
+    nodes.forEach((node) => dom.messages.appendChild(node));
+    setSessionBanner(
+      `Restored ${turns.length} stored turn${turns.length === 1 ? '' : 's'} from session ${state.sessionId}. Live trace, sources and thinking were not stored with session history.`
+    );
+    scrollToBottom(true);
+  } else {
+    dom.emptyState.hidden = false;
+    setSessionBanner('');
+  }
+  renderActivePanel();
+}
+
+async function createServerSession() {
+  const data = await fetchJSON('/api/sessions', {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  });
+  if (!data || !data.session || !data.session.session_id) {
+    throw new Error('The server returned an invalid session payload.');
+  }
+  return data.session;
+}
+
+async function initSession() {
+  state.sessionId = null;
+  state.sessionState = null;
+  const stored = readStoredString(STORAGE_KEYS.session);
+  if (stored) {
+    if (SESSION_ID_RE.test(stored)) {
+      try {
+        const data = await fetchJSON(`/api/sessions/${encodeURIComponent(stored)}`, {
+          headers: { Accept: 'application/json' },
+        });
+        if (data && data.session && data.session.session_id) {
+          adoptSession(data.session);
+          renderRestoredSession();
+          updateComposerStatus('Ready · session restored.');
+          return;
+        }
+      } catch (_err) {
+        /* fall through to a new session */
+      }
+    }
+    removeStored(STORAGE_KEYS.session);
+  }
+  try {
+    const session = await createServerSession();
+    applyFreshSession(session);
+    updateComposerStatus('Ready · ask a question.');
+  } catch (err) {
+    state.sessionId = null;
+    state.sessionState = null;
+    renderSessionHeader();
+    setSessionBanner(
+      `Could not load or create a session: ${friendlyError(err)}. A new session will be requested when you send a question.`,
+      true
+    );
+    updateComposerStatus('Ready — a session will be created on first send.');
+    renderActivePanel();
+  }
+}
+
+async function ensureSession() {
+  if (state.sessionId) return state.sessionId;
+  if (!state._ensuringSession) {
+    state._ensuringSession = (async () => {
+      const session = await createServerSession();
+      adoptSession(session);
+      if (state.bannerError) setSessionBanner('');
+      return state.sessionId;
+    })().finally(() => {
+      state._ensuringSession = null;
+    });
+  }
+  return state._ensuringSession;
+}
+
+async function refreshSession() {
+  if (!state.sessionId) return;
+  const requested = state.sessionId;
+  try {
+    const data = await fetchJSON(`/api/sessions/${encodeURIComponent(requested)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (
+      data &&
+      data.session &&
+      data.session.session_id === state.sessionId &&
+      state.sessionId === requested
+    ) {
+      state.sessionState = data.session;
+      if (state.activeTab === 'session') renderActivePanel();
+    }
+  } catch (_err) {
+    /* silent: session panel keeps the last known snapshot */
+  }
+}
+
+function updateComposerStatus(text, busy = false) {
+  if (!dom.composerStatus) return;
+  dom.composerStatus.textContent = text;
+  dom.composerStatus.classList.toggle('is-busy', Boolean(busy));
+}
+
+function updateComposerForStage(turn, name, status, data) {
+  if (state.activeTurn !== turn || turn.detached) return;
+  if (turn.mode === 'query') {
+    if (status === 'done') updateComposerStatus('Context retrieved.', false);
+    else updateComposerStatus('Retrieving context blocks…', true);
+    return;
+  }
+  if (name === 'retrieval') {
+    updateComposerStatus(
+      status === 'done' ? 'Context retrieved — composing…' : 'Retrieving context blocks…',
+      true
+    );
+  } else if (name === 'answering') {
+    updateComposerStatus(
+      status === 'done' ? 'Answer drafted — verifying citations…' : 'Streaming grounded answer…',
+      true
+    );
+  } else if (name === 'verification') {
+    if (status === 'done') {
+      updateComposerStatus(
+        data.passed === false
+          ? 'Verification flagged issues — repairing…'
+          : 'Verified — updating session memory…',
+        true
+      );
+    } else {
+      updateComposerStatus('Verifying citations…', true);
+    }
+  } else if (name === 'repair') {
+    if (status === 'done') {
+      updateComposerStatus(
+        data.passed === false
+          ? 'Repair did not pass verification.'
+          : 'Repair verified — updating session memory…',
+        true
+      );
+    } else {
+      updateComposerStatus('Repairing answer against verified context…', true);
+    }
+  } else if (name === 'memory') {
+    updateComposerStatus('Updating session memory…', true);
+  }
+}
+
+function updateComposerState() {
+  if (!dom.sendBtn) return;
+  const busy = Boolean(state.activeTurn);
+  const hasText = Boolean(dom.composerInput.value.trim());
+  dom.sendBtn.disabled = busy || !state.ready || !hasText || state.resetting;
+  dom.sendBtn.hidden = busy;
+  if (dom.stopBtn) {
+    dom.stopBtn.hidden = !busy;
+    if (busy) dom.stopBtn.disabled = false;
+  }
+  if (dom.resetSession) dom.resetSession.disabled = Boolean(state.resetting);
+  if (dom.newSession) dom.newSession.disabled = Boolean(state.resetting);
+  if (Array.isArray(dom.promptChips)) {
+    dom.promptChips.forEach((chip) => {
+      chip.disabled = busy || !state.ready || Boolean(state.resetting);
+    });
+  }
+}
+
+function updateComposerPlaceholder() {
+  if (!dom.composerInput) return;
+  const query = dom.modeSelect && dom.modeSelect.value === 'query';
+  dom.composerInput.placeholder = query
+    ? 'Retrieve context blocks for a topic, section, rule or form…'
+    : 'Ask about a provision, rule, form, or section mapping…';
+  if (dom.budgetSelect) {
+    dom.budgetSelect.disabled = query;
+    dom.budgetSelect.title = query
+      ? 'Thinking budget applies to Ask mode only.'
+      : 'Reasoning token budget for Ask mode (passed to the gateway as reasoning_budget_tokens). MAX equals the model context window.';
+  }
+}
+
+function adjustComposerRows() {
+  if (!dom.composerInput) return;
+  const value = dom.composerInput.value || '';
+  const lines = value.split('\n');
+  let rows = 0;
+  lines.forEach((line) => {
+    rows += Math.max(1, Math.ceil(line.length / 72));
+  });
+  dom.composerInput.rows = Math.min(6, Math.max(1, rows));
+}
+
+function stopActiveTurn(options = {}) {
+  const turn = state.activeTurn;
+  if (!turn) return;
+  if (options.detach) turn.detached = true;
+  if (turn.controller) turn.controller.abort();
+  if (!options.detach) {
+    if (dom.stopBtn) dom.stopBtn.disabled = true;
+    updateComposerStatus('Stopping…', true);
+  }
+}
+
+// --------------------------------------------------------------- send flow
+
+async function sendCurrentMessage() {
+  if (state.activeTurn || state.resetting) {
+    if (state.activeTurn) toast('A turn is already in progress. Stop it or wait for it to finish.');
+    return;
+  }
+  if (!state.ready || !state.caps) {
+    toast('The local server is not ready yet.');
+    return;
+  }
+  const text = dom.composerInput.value.trim();
+  if (!text) {
+    dom.composerInput.focus();
+    return;
+  }
+  const maxChars = state.caps.limits.message_chars || 8000;
+  if (text.length > maxChars) {
+    toast(`Message is too long (${text.length}/${maxChars} characters).`);
+    dom.composerInput.focus();
+    return;
+  }
+  const mode = dom.modeSelect.value === 'query' ? 'query' : 'ask';
+  if (mode === 'ask' && !state.caps.llm_enabled) {
+    toast('Ask mode is unavailable because the LLM is disabled. Switch to Query mode.');
+    return;
+  }
+  const topkRaw = dom.topkInput.value.trim();
+  let topK = null;
+  if (topkRaw) {
+    const parsed = Number(topkRaw);
+    const maxK = state.caps.limits.top_k || 50;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > maxK) {
+      toast(`Top K must be an integer between 1 and ${maxK}.`);
+      dom.topkInput.focus();
+      return;
+    }
+    topK = parsed;
+  }
+  let statute = dom.statuteInput.value.trim().toUpperCase();
+  if (statute && !STATUTE_CODE_RE.test(statute)) {
+    toast('Statute must be a short code such as ITA_2025.');
+    dom.statuteInput.focus();
+    return;
+  }
+  if (dom.statuteInput) dom.statuteInput.value = statute;
+
+  let sessionId;
+  try {
+    sessionId = await ensureSession();
+  } catch (err) {
+    toast(friendlyError(err));
+    return;
+  }
+  if (!sessionId) return;
+
+  const toggles = effectiveToggles();
+  const streamingRequested = Boolean(state.toggles.streaming);
+  const thinkingRequested = mode === 'ask' && Boolean(toggles.thinking);
+  const thinkingBudget = mode === 'ask' ? selectedThinkingBudget() : null;
+  const turn = makeTurn({ mode, question: text });
+  makeTurnFinished(turn);
+  turn.turnMeta = {
+    mode,
+    streaming: mode === 'ask' && streamingRequested,
+    thinking: thinkingRequested,
+    thinking_budget_tokens: thinkingBudget,
+  };
+  state.activeTurn = turn;
+  state.turns.push(turn);
+
+  dom.emptyState.hidden = true;
+  const userNode = createUserMessage(text);
+  const assistantNode = createAssistantTurn(turn);
+  dom.messages.appendChild(userNode);
+  dom.messages.appendChild(assistantNode);
+  selectTurn(turn);
+  updateAssistantTurn(turn);
+  scrollToBottom(true);
+  dom.composerInput.value = '';
+  adjustComposerRows();
+  updateComposerState();
+  updateComposerStatus(
+    mode === 'query' ? 'Retrieving context blocks…' : 'Starting turn…',
+    true
+  );
+  announce('Question sent. Waiting for response.');
+
+  const controller = new AbortController();
+  turn.controller = controller;
+  const payload = {
+    message: text,
+    session_id: sessionId,
+    mode,
+    top_k: topK,
+    statute_code: statute || null,
+    stream: streamingRequested,
+    thinking: thinkingRequested,
+    thinking_budget_tokens: thinkingBudget,
+  };
+  let terminalReceived = false;
+
+  try {
+    const response = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(await readErrorResponse(response));
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('text/event-stream')) {
+      throw new Error(`Unexpected response type: ${contentType || 'unknown'}`);
+    }
+    await consumeEventStream(response, (envelope) => {
+      if (terminalReceived) return;
+      const terminal = processEnvelope(turn, envelope);
+      if (terminal) terminalReceived = true;
+    });
+    if (!terminalReceived && turn.status === 'streaming') {
+      turn.status = 'error';
+      turn.error = {
+        message: 'The stream ended before a terminal event (done or error) arrived.',
+        kind: 'StreamProtocolError',
+      };
+      pushTrace(
+        turn,
+        'error',
+        'Stream error',
+        turn.error.message,
+        { kind: turn.error.kind },
+        new Date().toISOString()
+      );
+      cancelScheduledRender(turn);
+      if (!turn.detached) updateAssistantTurn(turn);
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      turn.status = 'stopped';
+      cancelScheduledRender(turn);
+      updateAssistantTurn(turn);
+      if (!turn.detached) {
+        updateComposerStatus('Stopped — partial output was not saved to the session.', false);
+        announce('Response stopped.');
+      }
+    } else {
+      turn.status = 'error';
+      const message = friendlyError(err);
+      turn.error = {
+        message,
+        kind: err && err.name && err.name !== 'Error' ? err.name : 'RequestError',
+      };
+      pushTrace(
+        turn,
+        'error',
+        'Request failed',
+        message,
+        { kind: turn.error.kind },
+        new Date().toISOString()
+      );
+      cancelScheduledRender(turn);
+      updateAssistantTurn(turn);
+      if (!turn.detached) {
+        updateComposerStatus('Turn failed — see the memo for details.', false);
+        announce('The turn failed.');
+      }
+    }
+  } finally {
+    const wasCurrent = state.activeTurn === turn;
+    if (wasCurrent) state.activeTurn = null;
+    finishTurnPromise(turn);
+    if (wasCurrent && !turn.detached) {
+      if (turn.status === 'done') {
+        if (turn.mode === 'query') {
+          updateComposerStatus('Context retrieved.', false);
+          announce('Context retrieved.');
+        } else {
+          const passed = !(turn.verification && turn.verification.passed === false);
+          updateComposerStatus(
+            passed
+              ? 'Answer ready — verified locally.'
+              : 'Answer ready — verification flagged issues; review the warnings.',
+            false
+          );
+          announce(passed ? 'Answer complete.' : 'Answer complete with verification warnings.');
+        }
+        const answerSessionId = turn.answer && turn.answer.session_id;
+        if (
+          answerSessionId &&
+          answerSessionId !== state.sessionId &&
+          SESSION_ID_RE.test(String(answerSessionId))
+        ) {
+          state.sessionId = String(answerSessionId);
+          writeStoredString(STORAGE_KEYS.session, state.sessionId);
+          renderSessionHeader();
+        }
+        refreshSession();
+      }
+      updateComposerState();
+      dom.composerInput.focus();
+    }
+  }
+}
+
+async function newSession() {
+  if (state.resetting) return;
+  if (state.activeTurn) {
+    stopActiveTurn({ detach: true });
+    state.activeTurn = null;
+  }
+  state.resetting = true;
+  updateComposerState();
+  try {
+    const session = await createServerSession();
+    applyFreshSession(session);
+    updateComposerStatus('New session ready.', false);
+    toast('New session started.');
+    announce('New session started.');
+  } catch (err) {
+    updateComposerStatus('Could not start a new session.', false);
+    toast(friendlyError(err));
+  } finally {
+    state.resetting = false;
+    updateComposerState();
+    dom.composerInput.focus();
+  }
+}
+
+async function resetSession() {
+  if (state.resetting) return;
+  state.resetting = true;
+  updateComposerState();
+  try {
+    if (state.activeTurn) {
+      const active = state.activeTurn;
+      stopActiveTurn();
+      await Promise.race([active.finished || Promise.resolve(), sleep(2000)]);
+    }
+    const sid = state.sessionId;
+    if (sid) {
+      let deleted = false;
+      let lastError = null;
+      for (let attempt = 0; attempt < 10 && !deleted; attempt += 1) {
+        if (attempt > 0) await sleep(150);
+        try {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, {
+            method: 'DELETE',
+            headers: { Accept: 'application/json' },
+          });
+          if (resp.status === 409) {
+            lastError = new Error(await readErrorResponse(resp));
+            continue;
+          }
+          if (resp.ok || resp.status === 404) {
+            deleted = true;
+            break;
+          }
+          throw new Error(await readErrorResponse(resp));
+        } catch (err) {
+          lastError = err;
+          if (attempt === 3) throw err;
+        }
+      }
+      if (!deleted) throw lastError || new Error('Could not reset the session.');
+    }
+    const session = await createServerSession();
+    applyFreshSession(session);
+    updateComposerStatus('Session reset — new session ready.', false);
+    toast('Session reset. New session started.');
+    announce('Session reset.');
+  } catch (err) {
+    updateComposerStatus('Reset failed.', false);
+    toast(friendlyError(err));
+  } finally {
+    state.resetting = false;
+    updateComposerState();
+    dom.composerInput.focus();
+  }
+}
+
+// ------------------------------------------------------------- event wiring
+
+function handleTabKeydown(event, name) {
+  const visible = TAB_ORDER.filter((tab) => featureVisible(tab));
+  const index = visible.indexOf(name);
+  if (index === -1) return;
+  let nextIndex = null;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % visible.length;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + visible.length) % visible.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = visible.length - 1;
+  if (nextIndex === null) return;
+  event.preventDefault();
+  const nextName = visible[nextIndex];
+  selectTab(nextName, { focus: true });
+}
+
+function bindEvents() {
+  dom.themeToggle.addEventListener('click', toggleTheme);
+  if (Array.isArray(dom.textSizeButtons)) {
+    dom.textSizeButtons.forEach((button, index) => {
+      button.addEventListener('click', () => applyTextSize(button.dataset.textSize, true));
+      button.addEventListener('keydown', (event) => handleTextSizeKeydown(event, index));
+    });
+  }
+  dom.statsToggle.addEventListener('click', () => togglePopover('stats'));
+  dom.featuresToggle.addEventListener('click', () => togglePopover('features'));
+
+  document.querySelectorAll('[data-close-popover]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const target = button.dataset.closePopover;
+      setPopover(target === 'stats-panel' ? 'stats' : 'features', false);
+    });
+  });
+
+  for (const key of TOGGLE_KEYS) {
+    const input = dom.toggleInputs[key];
+    if (!input) continue;
+    input.addEventListener('change', () => handleToggleChange(key, input.checked));
+  }
+
+  dom.composer.addEventListener('submit', (event) => {
+    event.preventDefault();
+    sendCurrentMessage();
+  });
+  dom.composerInput.addEventListener('input', () => {
+    adjustComposerRows();
+    updateComposerState();
+  });
+  dom.composerInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (!dom.sendBtn.disabled) sendCurrentMessage();
+    }
+  });
+  dom.stopBtn.addEventListener('click', () => stopActiveTurn());
+  dom.newSession.addEventListener('click', newSession);
+  dom.resetSession.addEventListener('click', resetSession);
+  dom.inspectorToggle.addEventListener('click', openInspector);
+  dom.inspectorClose.addEventListener('click', closeInspector);
+  dom.inspectorBackdrop.addEventListener('click', closeInspector);
+  dom.statuteInput.addEventListener('blur', () => {
+    dom.statuteInput.value = dom.statuteInput.value.trim().toUpperCase();
+  });
+  dom.modeSelect.addEventListener('change', updateComposerPlaceholder);
+  if (dom.budgetSelect) dom.budgetSelect.addEventListener('change', updateComposerHint);
+
+  dom.promptChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (state.activeTurn) {
+        toast('Wait for the current turn to finish or stop it first.');
+        return;
+      }
+      if (!state.ready) return;
+      dom.composerInput.value = chip.dataset.prompt || '';
+      adjustComposerRows();
+      updateComposerState();
+      sendCurrentMessage();
+    });
+  });
+
+  for (const name of TAB_ORDER) {
+    const button = dom.tabButtons[name];
+    if (!button) continue;
+    button.addEventListener('click', () => selectTab(name));
+    button.addEventListener('keydown', (event) => handleTabKeydown(event, name));
+  }
+
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (
+      target.closest('.popover') ||
+      target.closest('#stats-toggle') ||
+      target.closest('#features-toggle')
+    ) {
+      return;
+    }
+    closePopovers();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const popoverOpen =
+      (dom.statsPanel && !dom.statsPanel.hidden) ||
+      (dom.featuresPanel && !dom.featuresPanel.hidden);
+    if (popoverOpen) {
+      closePopovers();
+      return;
+    }
+    if (document.body.classList.contains('inspector-open')) closeInspector();
+  });
+
+  window.addEventListener('resize', () => {
+    if (
+      typeof window.matchMedia === 'function' &&
+      !window.matchMedia('(max-width: 1080px)').matches
+    ) {
+      closeInspector();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (state.activeTurn && state.activeTurn.controller) {
+      state.activeTurn.controller.abort();
+    }
+  });
+}
+
+// -------------------------------------------------------------------- boot
+
+async function init() {
+  cacheDom();
+  initTheme();
+  initTextSize();
+  loadToggleState();
+  syncToggleInputs();
+  bindEvents();
+  adjustComposerRows();
+  updateComposerPlaceholder();
+  updateComposerState();
+  updateTabVisibility();
+  renderActivePanel();
+  updateComposerStatus('Connecting to local server…', true);
+
+  try {
+    await loadCapabilities();
+  } catch (err) {
+    state.ready = false;
+    updateComposerStatus('Offline — could not reach the local server.', false);
+    setSessionBanner(
+      `Could not connect to the local Virtual CA server: ${friendlyError(err)}. Start it with “virtual-ca ui” and reload this page.`,
+      true
+    );
+    updateComposerState();
+    return;
+  }
+
+  await initSession();
+  state.ready = true;
+  updateComposerState();
+  updateComposerPlaceholder();
+  loadStats({ silent: true });
+  if (window.matchMedia && window.matchMedia('(min-width: 1081px)').matches) {
+    dom.composerInput.focus();
+  }
+}
+
+init();
+

@@ -77,9 +77,19 @@ class MemoryCommitter:
         """Upsert FTS, embeddings/vector store, and graph; ``force`` reconciles first.
 
         All upserts are idempotent, so re-learning identical content is a
-        zero-net-change operation even under ``force``.
+        zero-net-change operation even under ``force``. Edge endpoints are
+        validated before any store is mutated so an invalid graph raises
+        without leaving a partial commit behind.
         """
         result = CommitResult()
+        missing = self._missing_edge_endpoints(
+            edges,
+            incoming_uids={node.uid for node in nodes},
+            doc_id=doc_id,
+            force=force,
+        )
+        if missing:
+            raise KeyError(f"edge endpoint(s) not found: {', '.join(missing)}")
         if force:
             self._graph.delete_by_doc(doc_id)
             self._fts.delete_by_doc(doc_id)
@@ -133,3 +143,27 @@ class MemoryCommitter:
         self._graph.upsert_edges(list(edges))
         self._graph.flush()
         return result
+
+    def _missing_edge_endpoints(
+        self,
+        edges: Sequence[GraphEdge],
+        *,
+        incoming_uids: set[str],
+        doc_id: str,
+        force: bool,
+    ) -> list[str]:
+        """Return edge endpoints absent after the optional forced reconcile."""
+        missing: list[str] = []
+        existing: dict[str, bool] = {}
+        for edge in edges:
+            for uid in (edge.source_uid, edge.target_uid):
+                if uid in incoming_uids:
+                    continue
+                if uid not in existing:
+                    node = self._graph.get_node(uid)
+                    existing[uid] = node is not None and not (
+                        force and node.properties.get("source_doc_id") == doc_id
+                    )
+                if not existing[uid] and uid not in missing:
+                    missing.append(uid)
+        return missing

@@ -73,6 +73,7 @@ def chat_response(
     tool_calls: list[dict[str, Any]] | None = None,
     usage: dict[str, Any] | None = None,
     model: str = "test-model",
+    finish_reason: str = "stop",
 ) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": content}
     if reasoning is not None:
@@ -80,7 +81,7 @@ def chat_response(
     if tool_calls is not None:
         message["tool_calls"] = tool_calls
     body: dict[str, Any] = {
-        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
         "model": model,
     }
     if usage is not None:
@@ -291,6 +292,49 @@ async def test_nonzero_temperature_not_cached() -> None:
     assert cache.count() == 0
 
 
+async def test_truncated_response_not_cached() -> None:
+    calls = 0
+    cache = FakeLLMCache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=chat_response("partial", finish_reason="length"))
+
+    client = make_client(make_settings(), handler, cache=cache)
+    first = await client.chat(MESSAGES, prompt_version="test_v1")
+    second = await client.chat(MESSAGES, prompt_version="test_v1")
+    assert calls == 2
+    assert cache.count() == 0
+    assert first.finish_reason == second.finish_reason == "length"
+    assert client.stats_cache_hits == 0
+
+
+async def test_cached_truncated_response_is_discarded() -> None:
+    calls = 0
+    cache = FakeLLMCache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        content = "cached answer" if calls == 1 else "fresh answer"
+        return httpx.Response(200, json=chat_response(content))
+
+    client = make_client(make_settings(), handler, cache=cache)
+    first = await client.chat(MESSAGES, prompt_version="test_v1")
+    assert first.content == "cached answer"
+    assert cache.count() == 1
+    stale = next(iter(cache.entries.values()))
+    stale.response["finish_reason"] = "length"
+    cache.set(stale)
+    second = await client.chat(MESSAGES, prompt_version="test_v1")
+    assert calls == 2
+    assert second.content == "fresh answer"
+    assert second.cached is False
+    assert client.stats_cache_hits == 0
+    assert next(iter(cache.entries.values())).response["finish_reason"] == "stop"
+
+
 async def test_cache_can_be_disabled_per_call() -> None:
     calls = 0
     cache = FakeLLMCache()
@@ -379,6 +423,66 @@ async def test_argument_validation() -> None:
         await client.chat(MESSAGES, prompt_version=" ")
     with pytest.raises(ValueError, match="messages"):
         await client.chat([], prompt_version="test_v1")
+    with pytest.raises(ValueError, match="reasoning_budget_tokens"):
+        await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=0)
+    with pytest.raises(ValueError, match="reasoning_budget_tokens"):
+        await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=-5)
+
+
+async def test_reasoning_budget_payload_raises_max_tokens() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json=chat_response("ok"))
+
+    settings = make_settings(llm_max_output_tokens=256)
+    client = make_client(settings, handler)
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
+    payload = captured["payload"]
+    assert payload["reasoning_budget_tokens"] == 65536
+    # Budget + output reserve fits comfortably inside the default 262,144 window.
+    assert payload["max_tokens"] == 65536 + 256
+
+    await client.chat(MESSAGES, prompt_version="test_v1")
+    assert "reasoning_budget_tokens" not in captured["payload"]
+    assert captured["payload"]["max_tokens"] == 256
+
+
+async def test_reasoning_budget_clamps_max_tokens_to_context_window() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json=chat_response("ok"))
+
+    settings = make_settings(llm_max_output_tokens=256, llm_context_window_tokens=12000)
+    client = make_client(settings, handler)
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
+    payload = captured["payload"]
+    assert payload["reasoning_budget_tokens"] == 65536
+    assert 256 < payload["max_tokens"] < 65536 + 256
+    # Leaves the safety margin inside the configured context window.
+    assert payload["max_tokens"] <= 12000 - 4096
+
+
+async def test_reasoning_budget_participates_in_cache_key() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json=chat_response("ok"))
+
+    cache = FakeLLMCache()
+    client = make_client(make_settings(), handler, cache=cache)
+    await client.chat(MESSAGES, prompt_version="test_v1")
+    await client.chat(MESSAGES, prompt_version="test_v1")
+    assert len(calls) == 1
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
+    assert len(calls) == 2
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=131072)
+    assert len(calls) == 3
 
 
 async def test_concurrency_semaphore_limits_in_flight() -> None:

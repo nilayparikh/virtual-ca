@@ -1,6 +1,6 @@
 # BENCHMARK.md — Tests, Golden Evaluation & Real-Bundle Benchmarks
 
-Measured locally on Windows (Python 3.10.11, repo `.venv`) on 2026-12-18; live `.local_kb`
+Measured locally on Windows (Python 3.10.11, repo `.venv`) on 2026-12-19; live `.local_kb`
 learning completed 2026-12-19. All metrics below
 are reproducible from this checkout; commands are listed with each section. The reference
 eval is optional (it runs only when the git-ignored bundles under `data/examples/` are present)
@@ -28,13 +28,14 @@ model-independent lower bound for the production 2,560-dim `qwen3-embedding-4b` 
 
 | Check | Result |
 |---|---|
-| `pytest` (unit + integration + eval tests) | **435 passed, 2 skipped** (437 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
+| `pytest` (unit + integration + eval tests) | **544 passed, 2 skipped** (546 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
 | `ruff check .` | All checks passed |
-| `ruff format --check .` | 140 files already formatted |
-| `mypy` (strict, `src/`) | Success: no issues in 51 source files |
-| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (8,070 statements, 593 missed; branch coverage enabled) |
+| `ruff format --check .` | 156 files already formatted |
+| `mypy` (strict, `src/`) | Success: no issues in 57 source files |
+| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
-| Live gateway integration (`scripts/integration_check.py`, earlier live run) | Models/chat/JSON/tool/embeddings/mini-learn/query/ask/session all passed; keys redacted |
+| Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; keys redacted |
+| Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, thinking-budget selector + presets and five-level text-size control in served assets and headless Chrome DOM/screenshot |
 
 New Phase 2 coverage highlights: Docling marker restoration, dynamic embedding request budgeting,
 bare-act/rules/forms/ordinal-schedule segmentation, nested clause UIDs, Rule/Form graph extraction
@@ -44,6 +45,15 @@ real-bundle regression. Phase 3 adds KB export/import round trips (directory and
 parity, unchanged-learn skip, forced re-learn with 0 new LLM calls (cache reuse), session
 include/exclude/external/nested handling, validation/error paths, rollback, and CLI/facade
 coverage.
+The local web UI / streaming feature adds `MockTransport` SSE streaming tests (content/reasoning
+deltas, fragmented tool calls, cache parity, non-SSE fallback), `ask_stream` event-order/thinking
+gate/ephemeral isolation/cancellation tests, FastAPI app tests (capabilities, sessions, SSE
+bridge, validation/limits, Origin guard, busy lock, generic 500, static assets + CSP/no-inline),
+SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. The UI refinements add
+reasoning-budget `max_tokens` sizing/clamping/cache-key tests, agent budget forwarding +
+`trace.usage` token-total tests, capabilities/default/override/validation coverage and static
+model/token/text-size/budget-markup checks. The frontend is zero-build static files (no Node
+toolchain in CI).
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 
@@ -53,9 +63,9 @@ FTS5 pipeline.
 
 | Benchmark | Cases | Hit@8 | MRR | Mapping-pair recall | p50 / p95 latency |
 |---|---:|---:|---:|---:|---:|
-| Synthetic corpus retrieval (6 categories) | 34 | **1.000** (34/34) | **0.919** | **1.000** (9/9) | 10.1 / 12.1 ms |
-| Reference ITA_2025 bundle (deterministic learn) | 27 | **0.963** (26/27) | **0.890** | **1.000** (17/17) | 59.6 / 92.3 ms |
-| Gov ITR_2026 rules/forms + ITA_2025 schedules | 13 | **1.000** (13/13) | **0.769** | n/a | 86.6 / 116.5 ms |
+| Synthetic corpus retrieval (6 categories) | 34 | **1.000** (34/34) | **0.919** | **1.000** (9/9) | 14.2 / 17.2 ms |
+| Reference ITA_2025 bundle (deterministic learn) | 27 | **0.963** (26/27) | **0.890** | **1.000** (17/17) | 90.5 / 139.0 ms |
+| Gov ITR_2026 rules/forms + ITA_2025 schedules | 13 | **1.000** (13/13) | **0.769** | n/a | 121.1 / 172.9 ms |
 
 Per-category retrieval:
 

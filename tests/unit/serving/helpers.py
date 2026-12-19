@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +193,193 @@ def make_serving_llm(
                     "prompt_tokens_details": {"cached_tokens": 0},
                 },
             },
+        )
+
+    return LLMClient(
+        settings,
+        cache=cache,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+        backoff_base=0.0,
+    )
+
+
+class _SSEStream(httpx.AsyncByteStream):
+    """Async byte stream for scripted SSE responses, with an optional gate."""
+
+    def __init__(
+        self,
+        frames: list[bytes],
+        *,
+        pause_after: int | None = None,
+        gate: asyncio.Event | None = None,
+    ) -> None:
+        self._frames = frames
+        self._pause_after = pause_after
+        self._gate = gate
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for index, frame in enumerate(self._frames):
+            if (
+                self._gate is not None
+                and self._pause_after is not None
+                and index >= self._pause_after
+            ):
+                await self._gate.wait()
+            yield frame
+
+
+def _sse_frame(payload: dict[str, Any] | str) -> bytes:
+    data = payload if isinstance(payload, str) else json.dumps(payload)
+    return f"data: {data}\n\n".encode()
+
+
+def _text_chunks(text: str, size: int) -> list[str]:
+    if not text:
+        return []
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def make_streaming_serving_llm(
+    settings: Settings,
+    handler: ServingHandler,
+    *,
+    cache: LLMCache | None = None,
+    calls: list[dict[str, Any]] | None = None,
+    reasoning: str = "internal reasoning that must not leak",
+    chunk_size: int = 12,
+    pause_after: int | None = None,
+    gate: asyncio.Event | None = None,
+) -> LLMClient:
+    """Like :func:`make_serving_llm`, but answers ``stream=true`` with SSE.
+
+    Reasoning and content are split into small chunks; tool calls are emitted
+    as fragmented argument deltas. ``pause_after``/``gate`` suspend the SSE
+    byte stream after a frame count (used for cancellation tests).
+    """
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if calls is not None:
+            calls.append(payload)
+        prompt = identify_serving_prompt(payload)
+        data = last_user_data(payload)
+        result = handler(payload, prompt, data)
+        if isinstance(result, httpx.Response):
+            return result
+        tool_mode = (
+            isinstance(result, dict)
+            and "tool_calls" in result
+            and prompt == "serving_agent_system_v1"
+        )
+        if tool_mode:
+            raw_calls = list(result["tool_calls"])
+            content = result.get("content")
+            message: dict[str, Any] = {
+                "role": "assistant",
+                "content": content,
+                "reasoning_content": reasoning,
+                "tool_calls": [
+                    {
+                        "id": str(entry.get("id") or f"call_{index}"),
+                        "type": "function",
+                        "function": {
+                            "name": str(entry["name"]),
+                            "arguments": json.dumps(entry.get("arguments", {})),
+                        },
+                    }
+                    for index, entry in enumerate(raw_calls)
+                ],
+            }
+            finish_reason = "tool_calls"
+        else:
+            raw_calls = []
+            if result is None:
+                content = ""
+            elif isinstance(result, str):
+                content = result
+            else:
+                content = json.dumps(result)
+            message = {
+                "role": "assistant",
+                "content": content,
+                "reasoning_content": reasoning,
+            }
+            finish_reason = "stop"
+        usage = {
+            "prompt_tokens": 20,
+            "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+        if not payload.get("stream"):
+            return httpx.Response(
+                200,
+                json={
+                    "model": payload["model"],
+                    "choices": [{"message": message, "finish_reason": finish_reason}],
+                    "usage": usage,
+                },
+            )
+        model = payload["model"]
+        frames: list[bytes] = []
+
+        def delta_frame(delta: dict[str, Any], finish: str | None = None) -> bytes:
+            return _sse_frame(
+                {
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                }
+            )
+
+        for piece in _text_chunks(reasoning, chunk_size):
+            frames.append(delta_frame({"reasoning_content": piece}))
+        for piece in _text_chunks(str(content or ""), chunk_size):
+            frames.append(delta_frame({"content": piece}))
+        for index, entry in enumerate(raw_calls):
+            arguments = json.dumps(entry.get("arguments", {}))
+            split_at = max(1, len(arguments) // 2)
+            frames.append(
+                delta_frame(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": index,
+                                "id": str(entry.get("id") or f"call_{index}"),
+                                "type": "function",
+                                "function": {
+                                    "name": str(entry["name"]),
+                                    "arguments": arguments[:split_at],
+                                },
+                            }
+                        ]
+                    }
+                )
+            )
+            frames.append(
+                delta_frame(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": index,
+                                "function": {"arguments": arguments[split_at:]},
+                            }
+                        ]
+                    }
+                )
+            )
+        frames.append(
+            _sse_frame(
+                {
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                    "usage": usage,
+                }
+            )
+        )
+        frames.append(_sse_frame("[DONE]"))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SSEStream(frames, pause_after=pause_after, gate=gate),
         )
 
     return LLMClient(

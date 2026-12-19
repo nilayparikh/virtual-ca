@@ -136,35 +136,55 @@ class NetworkXGraphStore:
             self._dirty = True
 
     @staticmethod
+    def _is_shared_concept(uid: str, label: object) -> bool:
+        return uid.startswith("CONCEPT:") or label == "Concept"
+
+    @staticmethod
     def _merge_node(existing: dict[str, Any], incoming: GraphNode) -> GraphNode:
         """Merge an incoming node over an existing one without downgrading.
 
         Cross-document re-learns re-create stub nodes (``stub=true``,
         ``has_full_text=false``) for referenced targets. When the same UID was
-        later learned with full text, the stub must never overwrite it:
-        full-text nodes keep ``has_full_text=true``/``stub=false``, keep their
-        title when the incoming node has none, and only gain incoming
-        provenance fields (latest ``source_doc_id``/``learn_run_id``/``method``).
+        later learned with full text, the stub must never overwrite it and
+        must never take ownership of it: full-text nodes keep their
+        properties, provenance (``source_doc_id``/``learn_run_id``), label and
+        title unchanged, so deleting the stub's document cannot remove them.
+
+        Global ``Concept`` nodes (``CONCEPT:<slug>``) are shared across
+        documents. An incoming concept keeps the existing properties and
+        provenance (so another document's LLM enrichment is never rewritten),
+        unions aliases, and only fills fields that are missing or empty.
         """
         old_props = dict(existing.get("properties") or {})
         incoming_props = dict(incoming.properties)
+        if NetworkXGraphStore._is_shared_concept(
+            incoming.uid, existing.get("label")
+        ) or NetworkXGraphStore._is_shared_concept(incoming.uid, incoming.label):
+            merged_props = copy.deepcopy(old_props)
+            if "aliases" in old_props or "aliases" in incoming_props:
+                aliases: list[Any] = list(merged_props.get("aliases") or [])
+                for alias in incoming_props.get("aliases") or []:
+                    if alias not in aliases:
+                        aliases.append(copy.deepcopy(alias))
+                merged_props["aliases"] = aliases
+            for key, value in incoming_props.items():
+                if key == "aliases":
+                    continue
+                if key not in merged_props or merged_props[key] is None or merged_props[key] == "":
+                    merged_props[key] = copy.deepcopy(value)
+            return GraphNode(
+                uid=incoming.uid,
+                label=existing.get("label") or incoming.label,
+                properties=merged_props,
+            )
         was_full = old_props.get("has_full_text") is True and old_props.get("stub") is not True
         is_stub = incoming_props.get("has_full_text") is False or incoming_props.get("stub") is True
         if was_full and is_stub:
-            incoming_props["has_full_text"] = True
-            incoming_props["stub"] = False
-            for key in (
-                "title",
-                "rule_no",
-                "section_number",
-                "kind",
-                "anchor",
-                "roman",
-                "form_no",
-                "source_page",
-            ):
-                if not incoming_props.get(key) and old_props.get(key):
-                    incoming_props[key] = old_props[key]
+            return GraphNode(
+                uid=incoming.uid,
+                label=existing.get("label") or incoming.label,
+                properties=copy.deepcopy(old_props),
+            )
         if not incoming_props.get("title") and old_props.get("title"):
             incoming_props["title"] = old_props["title"]
         label = incoming.label
@@ -173,6 +193,8 @@ class NetworkXGraphStore:
         return GraphNode(uid=incoming.uid, label=label, properties=incoming_props)
 
     def upsert_nodes(self, nodes: Sequence[GraphNode]) -> None:
+        for node in nodes:
+            _validate_properties(node.properties)
         for node in nodes:
             self.upsert_node(node)
 
@@ -190,8 +212,18 @@ class NetworkXGraphStore:
             self._dirty = True
 
     def upsert_edges(self, edges: Sequence[GraphEdge]) -> None:
-        for edge in edges:
-            self.upsert_edge(edge)
+        batch = list(edges)
+        with self._lock:
+            missing: list[str] = []
+            for edge in batch:
+                _validate_properties(edge.properties)
+                for uid in (edge.source_uid, edge.target_uid):
+                    if uid not in self._graph and uid not in missing:
+                        missing.append(uid)
+            if missing:
+                raise KeyError(f"edge endpoint(s) not found: {', '.join(missing)}")
+            for edge in batch:
+                self.upsert_edge(edge)
 
     def get_node(self, uid: str) -> GraphNode | None:
         with self._lock:
@@ -279,6 +311,29 @@ class NetworkXGraphStore:
                 self._dirty = True
         return removed
 
+    def _reassign_shared_owner(self, uid: str) -> None:
+        """Point a retained shared concept at a remaining referencing document."""
+        candidates: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
+        for source, _, key, data in self._graph.in_edges(uid, keys=True, data=True):
+            edge_props = data.get("properties") or {}
+            if edge_props.get("source_doc_id"):
+                candidates.append(((str(source), uid, str(key)), edge_props))
+        for _, target, key, data in self._graph.out_edges(uid, keys=True, data=True):
+            edge_props = data.get("properties") or {}
+            if edge_props.get("source_doc_id"):
+                candidates.append(((uid, str(target), str(key)), edge_props))
+        if not candidates:
+            return
+        candidates.sort(key=lambda item: item[0])
+        owner = candidates[0][1]
+        attrs = self._graph.nodes[uid]
+        props = copy.deepcopy(attrs.get("properties") or {})
+        for field in ("source_doc_id", "learn_run_id", "model", "prompt_version", "confidence"):
+            value = owner.get(field)
+            if value is not None:
+                props[field] = copy.deepcopy(value)
+        attrs["properties"] = props
+
     def delete_by_doc(self, doc_id: str) -> int:
         with self._lock:
             node_uids = [
@@ -294,12 +349,21 @@ class NetworkXGraphStore:
             for source, target, key in edge_keys:
                 if self._graph.has_edge(source, target, key):
                     self._graph.remove_edge(source, target, key)
+            removed = 0
             for uid in node_uids:
-                if uid in self._graph:
-                    self._graph.remove_node(uid)
+                if uid not in self._graph:
+                    continue
+                attrs = self._graph.nodes[uid]
+                if self._is_shared_concept(uid, attrs.get("label")) and self._graph.degree(uid) > 0:
+                    # Another document still references this global concept:
+                    # keep the node and hand provenance to a remaining ref.
+                    self._reassign_shared_owner(uid)
+                    continue
+                self._graph.remove_node(uid)
+                removed += 1
             if node_uids or edge_keys:
                 self._dirty = True
-            return len(node_uids)
+            return removed
 
     def stats(self) -> dict[str, int]:
         with self._lock:

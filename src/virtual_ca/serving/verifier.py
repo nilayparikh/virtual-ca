@@ -360,6 +360,9 @@ def verify_answer(
     # --- 4. Stub disclosure -------------------------------------------
     stubs = _stub_entities(blocks, allowed_uids, graph)
     relied_stubs: list[str] = []
+    loaded_texts = [
+        _context_text(block) for block in blocks if block.has_full_text and not block.stub
+    ]
     if stubs:
         for stub_uid in stubs:
             stub_identifier = _uid_identifier(stub_uid)
@@ -369,7 +372,8 @@ def verify_answer(
                 continue
             if stub_identifier is not None and stub_identifier in mention_entities:
                 # Only treat as reliance when no loaded (non-stub) context block
-                # covers the same identifier for a different statute.
+                # covers the same identifier (via its UID or verbatim text, e.g.
+                # a loaded rule/form mentioning a referenced section/form number).
                 loaded_same = [
                     block
                     for block in blocks
@@ -377,7 +381,11 @@ def verify_answer(
                     and block.has_full_text
                     and _uid_identifier(block.uid) == stub_identifier
                 ]
-                if not loaded_same and stub_uid not in relied_stubs:
+                if (
+                    not loaded_same
+                    and not _identifier_in_text(stub_identifier[1], loaded_texts)
+                    and stub_uid not in relied_stubs
+                ):
                     relied_stubs.append(stub_uid)
     stub_failures: list[VerificationFailure] = []
     if relied_stubs and not _has_stub_disclosure(body):

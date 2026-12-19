@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -18,6 +19,22 @@ from virtual_ca.config import Settings
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "integration_check.py"
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "docling_hierarchy.json"
+
+
+class _MockSSEStream(httpx.AsyncByteStream):
+    """Minimal async byte stream for mocked ``text/event-stream`` responses."""
+
+    def __init__(self, frames: list[bytes]) -> None:
+        self._frames = frames
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for frame in self._frames:
+            yield frame
+
+
+def _frame(payload: dict[str, Any] | str) -> bytes:
+    data = payload if isinstance(payload, str) else json.dumps(payload)
+    return f"data: {data}\n\n".encode()
 
 
 def _load_script() -> ModuleType:
@@ -119,18 +136,76 @@ def _fake_llm(settings: Settings) -> LLMClient:
                 "reasoning_content": "internal reasoning",
             }
             finish = "stop"
+        elif "Answer in one short sentence." in system:
+            message = {
+                "role": "assistant",
+                "content": "Section 15 allows a deduction under the new regime.",
+                "reasoning_content": "internal reasoning",
+            }
+            finish = "stop"
         else:
             raise AssertionError(f"unexpected prompt: {system[:120]}")
+        usage = {
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+        if payload.get("stream"):
+            content = str(message.get("content") or "")
+            reasoning = str(message.get("reasoning_content") or "")
+            frames: list[bytes] = []
+            for chunk in (reasoning[:10], reasoning[10:]):
+                if chunk:
+                    frames.append(
+                        _frame(
+                            {
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"reasoning_content": chunk},
+                                        "finish_reason": None,
+                                    }
+                                ]
+                            }
+                        )
+                    )
+            split_at = max(1, len(content) // 2)
+            for chunk in (content[:split_at], content[split_at:]):
+                if chunk:
+                    frames.append(
+                        _frame(
+                            {
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"content": chunk},
+                                        "finish_reason": None,
+                                    }
+                                ]
+                            }
+                        )
+                    )
+            frames.append(
+                _frame(
+                    {
+                        "model": payload["model"],
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                        "usage": usage,
+                    }
+                )
+            )
+            frames.append(_frame("[DONE]"))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_MockSSEStream(frames),
+            )
         return httpx.Response(
             200,
             json={
                 "model": payload["model"],
                 "choices": [{"message": message, "finish_reason": finish}],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 5,
-                    "prompt_tokens_details": {"cached_tokens": 0},
-                },
+                "usage": usage,
             },
         )
 
@@ -183,6 +258,9 @@ async def test_integration_check_passes_with_mocked_gateway(tmp_path: Path) -> N
     assert by_name["llm_smoke"].status == "passed"
     assert by_name["llm_smoke"].metrics["json_mode_ok"] is True
     assert "echo_value" in by_name["llm_smoke"].metrics["tool_calls"]
+    assert by_name["llm_stream"].status == "passed"
+    assert by_name["llm_stream"].metrics["streaming_used"] is True
+    assert by_name["llm_stream"].metrics["content_delta_count"] >= 1
     assert by_name["embeddings_dim"].status == "passed"
     assert by_name["embeddings_dim"].metrics["dim"] == 8
     mini = by_name["mini_learn_ask"]
@@ -190,6 +268,10 @@ async def test_integration_check_passes_with_mocked_gateway(tmp_path: Path) -> N
     assert mini.metrics["answer_verification_passed"] is True
     assert mini.metrics["citations"] == ["ITA_2025:SEC:15"]
     assert mini.metrics["unresolved_citations"] == []
+    assert mini.metrics["stream_terminal_events"] == 1
+    assert mini.metrics["stream_answer_deltas"] >= 1
+    assert "done" in mini.metrics["stream_event_types"]
+    assert "answer_delta" in mini.metrics["stream_event_types"]
     assert mini.metrics["stats"]["documents"] >= 1
     assert mini.metrics["stats"]["chunks"] >= 1
     assert mini.metrics["session_turns"] >= 2

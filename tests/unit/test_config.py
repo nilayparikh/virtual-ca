@@ -115,6 +115,19 @@ class TestValidation:
         with pytest.raises(ValidationError):
             _settings(learn_llm_mode="sometimes")
 
+    def test_web_ui_settings_defaults_and_bounds(self) -> None:
+        settings = _settings()
+        assert settings.web_host == "127.0.0.1"
+        assert settings.web_port == 8000
+        assert settings.web_allow_thinking is False
+        custom = _settings(web_host="0.0.0.0", web_port=8765, web_allow_thinking=True)
+        assert custom.web_host == "0.0.0.0"
+        assert custom.web_port == 8765
+        assert custom.web_allow_thinking is True
+        for bad in ({"web_port": 0}, {"web_port": 65536}, {"web_host": ""}):
+            with pytest.raises(ValidationError):
+                _settings(**bad)
+
 
 class TestPathHelpers:
     def test_derived_paths(self) -> None:

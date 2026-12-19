@@ -16,18 +16,20 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from types import TracebackType
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import Field
 
 from virtual_ca.clients._http import (
+    RETRYABLE_STATUS_CODES,
     RetryExhaustedError,
     backoff_delay,
     error_detail,
     post_json_with_retry,
+    retry_after_seconds,
 )
 from virtual_ca.config import Settings
 from virtual_ca.models import LLMCacheEntry, TokenUsage, _Model
@@ -80,6 +82,18 @@ class ToolCall(_Model):
     id: str = ""
     name: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMDelta(_Model):
+    """One streamed fragment from a chat-completion response.
+
+    ``reasoning`` and ``content`` deltas are always kept separate. ``reset``
+    tells an observer to discard content already emitted for the current call
+    (empty-content retry).
+    """
+
+    kind: Literal["reasoning", "content", "reset"]
+    text: str = ""
 
 
 class LLMResponse(_Model):
@@ -165,6 +179,54 @@ def _parse_usage(raw: Any) -> TokenUsage:
     )
 
 
+_PROMPT_TOKEN_SAFETY_MARGIN = 4096
+_PROMPT_CHARS_PER_TOKEN = 3
+
+
+def estimate_prompt_tokens(
+    messages: Sequence[dict[str, Any]],
+    *,
+    tools: Sequence[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
+    response_format: dict[str, Any] | None = None,
+) -> int:
+    """Conservative prompt-token estimate for a chat-completion request.
+
+    Serializes every request part and divides by a deliberately low
+    chars-per-token ratio (3) on top of per-message framing overhead, so the
+    estimate tends to exceed typical English tokenization and leaves headroom
+    for gateway tokenizer differences when ``max_tokens`` is sized.
+    """
+    chars = len(json.dumps(list(messages), ensure_ascii=False, default=str))
+    if tools:
+        chars += len(json.dumps(list(tools), ensure_ascii=False, default=str))
+    if tool_choice is not None:
+        chars += len(json.dumps(tool_choice, ensure_ascii=False, default=str))
+    if response_format is not None:
+        chars += len(json.dumps(response_format, ensure_ascii=False, default=str))
+    return chars // _PROMPT_CHARS_PER_TOKEN + 16 * len(messages) + 512
+
+
+def compute_budgeted_max_tokens(
+    *,
+    output_reserve_tokens: int,
+    reasoning_budget_tokens: int,
+    prompt_tokens_estimate: int,
+    context_window_tokens: int,
+) -> int:
+    """Size ``max_tokens`` so a reasoning budget fits inside the context window.
+
+    Gateways may count reasoning tokens inside ``max_tokens``; a reasoning
+    budget of N therefore needs up to N + output-reserve completion tokens.
+    The result is clamped to the remaining context window (after the prompt
+    estimate and a safety margin) but never drops below the output reserve.
+    """
+    desired = reasoning_budget_tokens + output_reserve_tokens
+    available = context_window_tokens - prompt_tokens_estimate - _PROMPT_TOKEN_SAFETY_MARGIN
+    ceiling = max(output_reserve_tokens, available)
+    return min(desired, ceiling)
+
+
 def _cache_key(model: str, prompt_version: str, payload: dict[str, Any]) -> str:
     canonical = json.dumps(
         {"model": model, "prompt_version": prompt_version, "request": payload},
@@ -231,7 +293,10 @@ class LLMClient:
         tool_choice: str | dict[str, Any] | None = None,
         temperature: float | None = None,
         max_output_tokens: int | None = None,
+        reasoning_budget_tokens: int | None = None,
         cache: bool = True,
+        stream: bool = False,
+        on_delta: Callable[[LLMDelta], Awaitable[None]] | None = None,
     ) -> LLMResponse:
         """One chat-completion call with retries, cache, and validation.
 
@@ -244,8 +309,15 @@ class LLMClient:
             json_schema: optional JSON schema for structured output.
             tools: OpenAI tool definitions; responses are parsed into
                 :class:`ToolCall` objects with validated JSON arguments.
+            reasoning_budget_tokens: optional gateway ``reasoning_budget_tokens``
+                cap. When set, ``max_tokens`` is raised to fit the budget plus the
+                output reserve under ``LLM_CONTEXT_WINDOW_TOKENS`` (never below
+                the output reserve).
             cache: when false the response is neither read from nor written
                 to the cache (non-zero temperatures are never cached).
+            stream: request an SSE stream and forward fragments to ``on_delta``.
+            on_delta: optional async callback receiving reasoning/content/reset
+                deltas. Reasoning is never mixed into ``content``.
         """
         if not self._settings.llm_enabled:
             raise LLMDisabledError("LLM client is disabled (LLM_ENABLED=false)")
@@ -264,6 +336,8 @@ class LLMClient:
             tool_choice=tool_choice,
             temperature=temperature,
             max_output_tokens=max_output_tokens,
+            reasoning_budget_tokens=reasoning_budget_tokens,
+            stream=stream,
         )
         effective_temperature = float(payload["temperature"])
         cacheable = (
@@ -272,20 +346,46 @@ class LLMClient:
             and self._cache is not None
             and effective_temperature == 0.0
         )
+        cache_payload = dict(payload)
+        cache_payload.pop("stream", None)
         cache_key = (
-            _cache_key(self._settings.llm_model, prompt_version, payload) if cacheable else None
+            _cache_key(self._settings.llm_model, prompt_version, cache_payload)
+            if cacheable
+            else None
         )
         if cache_key is not None and self._cache is not None:
             entry = self._cache.get(cache_key)
             if entry is not None:
-                self.stats_cache_hits += 1
                 try:
                     response = LLMResponse.model_validate(entry.response)
                 except Exception as exc:
                     logger.warning("discarding corrupt cached LLM response %s: %s", cache_key, exc)
+                    self._cache.delete(cache_key)
                 else:
-                    response.cached = True
-                    return response
+                    if response.finish_reason == "length":
+                        logger.warning("discarding truncated cached LLM response %s", cache_key)
+                        self._cache.delete(cache_key)
+                    else:
+                        self.stats_cache_hits += 1
+                        response.cached = True
+                        return response
+        if stream:
+            try:
+                return await self._request_stream_with_content_retry(
+                    payload, prompt_version, cache_key, on_delta
+                )
+            except LLMHTTPStatusError as exc:
+                if exc.status_code not in (400, 404, 405, 415, 422):
+                    raise
+                logger.warning(
+                    "LLM gateway rejected streaming (HTTP %d); falling back to non-streaming",
+                    exc.status_code,
+                )
+                non_stream_payload = dict(payload)
+                non_stream_payload.pop("stream", None)
+                return await self._request_with_content_retry(
+                    non_stream_payload, prompt_version, cache_key
+                )
         return await self._request_with_content_retry(payload, prompt_version, cache_key)
 
     def _build_payload(
@@ -300,6 +400,8 @@ class LLMClient:
         tool_choice: str | dict[str, Any] | None,
         temperature: float | None,
         max_output_tokens: int | None,
+        reasoning_budget_tokens: int | None = None,
+        stream: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": self._settings.llm_model, "messages": messages}
         if json_schema is not None:
@@ -320,9 +422,28 @@ class LLMClient:
         payload["temperature"] = (
             self._settings.llm_temperature if temperature is None else temperature
         )
-        payload["max_tokens"] = (
+        output_reserve = (
             self._settings.llm_max_output_tokens if max_output_tokens is None else max_output_tokens
         )
+        if reasoning_budget_tokens is not None:
+            if reasoning_budget_tokens <= 0:
+                raise ValueError("reasoning_budget_tokens must be positive")
+            prompt_estimate = estimate_prompt_tokens(
+                messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=payload.get("response_format"),
+            )
+            output_reserve = compute_budgeted_max_tokens(
+                output_reserve_tokens=output_reserve,
+                reasoning_budget_tokens=reasoning_budget_tokens,
+                prompt_tokens_estimate=prompt_estimate,
+                context_window_tokens=self._settings.llm_context_window_tokens,
+            )
+            payload["reasoning_budget_tokens"] = reasoning_budget_tokens
+        payload["max_tokens"] = output_reserve
+        if stream:
+            payload["stream"] = True
         return payload
 
     async def _request_with_content_retry(
@@ -369,6 +490,199 @@ class LLMClient:
             logger.warning("llm returned empty content (attempt %d/%d); retrying", used, budget)
             await asyncio.sleep(backoff_delay(used - 1, base=self._backoff_base))
 
+    async def _request_stream_with_content_retry(
+        self,
+        payload: dict[str, Any],
+        prompt_version: str,
+        cache_key: str | None,
+        on_delta: Callable[[LLMDelta], Awaitable[None]] | None,
+    ) -> LLMResponse:
+        budget = 1 + self._settings.llm_max_retries
+        attempts = 0
+        last_reasoning: str | None = None
+        while True:
+            attempts += 1
+            emitted = False
+
+            async def forward(delta: LLMDelta) -> None:
+                nonlocal emitted
+                emitted = True
+                if on_delta is not None:
+                    await on_delta(delta)
+
+            try:
+                async with (
+                    self._sem,
+                    self._client.stream(
+                        "POST",
+                        self._chat_url,
+                        json=payload,
+                        headers=self._headers(),
+                    ) as response,
+                ):
+                    if response.status_code != 200:
+                        await response.aread()
+                        if response.status_code in RETRYABLE_STATUS_CODES and attempts < budget:
+                            delay = retry_after_seconds(response)
+                            if delay is None:
+                                delay = backoff_delay(attempts - 1, base=self._backoff_base)
+                            self.stats_retries += 1
+                            logger.warning(
+                                "llm stream retryable status %d (attempt %d/%d), retrying in %.2fs",
+                                response.status_code,
+                                attempts,
+                                budget,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        raise LLMHTTPStatusError(response.status_code, error_detail(response))
+                    content_type = response.headers.get("content-type", "")
+                    if "text/event-stream" not in content_type:
+                        await response.aread()
+                        parsed = self._parse_response(response)
+                    else:
+                        parsed = await self._consume_stream(response, forward)
+            except httpx.HTTPError as exc:
+                if emitted or attempts >= budget:
+                    raise LLMTransportError(attempts, exc) from exc
+                self.stats_retries += 1
+                logger.warning(
+                    "llm stream transport error (attempt %d/%d): %s",
+                    attempts,
+                    budget,
+                    exc,
+                )
+                await asyncio.sleep(backoff_delay(attempts - 1, base=self._backoff_base))
+                continue
+            last_reasoning = parsed.reasoning
+            if parsed.tool_calls or (parsed.content is not None and parsed.content.strip()):
+                parsed.attempts = attempts
+                self.stats_calls += 1
+                if cache_key is not None:
+                    self._store_cache(cache_key, prompt_version, parsed)
+                return parsed
+            if attempts >= budget:
+                raise LLMEmptyContentError(
+                    f"LLM returned empty content after {attempts} attempt(s)",
+                    reasoning=last_reasoning,
+                )
+            self.stats_retries += 1
+            if emitted and on_delta is not None:
+                await on_delta(LLMDelta(kind="reset"))
+            logger.warning(
+                "llm stream returned empty content (attempt %d/%d); retrying", attempts, budget
+            )
+            await asyncio.sleep(backoff_delay(attempts - 1, base=self._backoff_base))
+
+    async def _consume_stream(
+        self,
+        response: httpx.Response,
+        on_delta: Callable[[LLMDelta], Awaitable[None]] | None,
+    ) -> LLMResponse:
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_fragments: dict[int, dict[str, str]] = {}
+        finish_reason: str | None = None
+        usage = TokenUsage(llm_calls=1)
+        model = self._settings.llm_model
+        async for raw_line in response.aiter_lines():
+            line = raw_line.strip()
+            if not line or line.startswith(":") or line.startswith("event:"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if not data:
+                continue
+            if data == "[DONE]":
+                break
+            try:
+                body: Any = json.loads(data)
+            except json.JSONDecodeError:
+                logger.warning("ignoring malformed LLM stream frame")
+                continue
+            if not isinstance(body, dict):
+                continue
+            body_model = body.get("model")
+            if isinstance(body_model, str) and body_model:
+                model = body_model
+            if "usage" in body:
+                usage = _parse_usage(body.get("usage"))
+            choices = body.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            choice = choices[0]
+            if not isinstance(choice, dict):
+                continue
+            finish = choice.get("finish_reason")
+            if isinstance(finish, str):
+                finish_reason = finish
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                message = choice.get("message")
+                delta = message if isinstance(message, dict) else {}
+            content = delta.get("content")
+            if isinstance(content, str) and content:
+                content_parts.append(content)
+                if on_delta is not None:
+                    await on_delta(LLMDelta(kind="content", text=content))
+            reasoning_raw = delta.get("reasoning_content")
+            if not isinstance(reasoning_raw, str):
+                reasoning_raw = delta.get("reasoning")
+            if isinstance(reasoning_raw, str) and reasoning_raw:
+                reasoning_parts.append(reasoning_raw)
+                if on_delta is not None:
+                    await on_delta(LLMDelta(kind="reasoning", text=reasoning_raw))
+            tool_calls = delta.get("tool_calls")
+            if isinstance(tool_calls, list):
+                self._accumulate_tool_fragments(tool_fragments, tool_calls)
+        raw_tool_calls: list[dict[str, Any]] = []
+        for index in sorted(tool_fragments):
+            fragment = tool_fragments[index]
+            if not fragment["name"]:
+                continue
+            raw_tool_calls.append(
+                {
+                    "id": fragment["id"],
+                    "type": "function",
+                    "function": {
+                        "name": fragment["name"],
+                        "arguments": fragment["arguments"],
+                    },
+                }
+            )
+        return LLMResponse(
+            content="".join(content_parts) if content_parts else None,
+            reasoning="".join(reasoning_parts) if reasoning_parts else None,
+            tool_calls=_parse_tool_calls(raw_tool_calls),
+            finish_reason=finish_reason,
+            model=model,
+            usage=usage,
+        )
+
+    @staticmethod
+    def _accumulate_tool_fragments(
+        fragments: dict[int, dict[str, str]], entries: list[Any]
+    ) -> None:
+        for position, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            raw_index = entry.get("index")
+            index = raw_index if isinstance(raw_index, int) else position
+            fragment = fragments.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            call_id = entry.get("id")
+            if isinstance(call_id, str) and call_id and not fragment["id"]:
+                fragment["id"] = call_id
+            function = entry.get("function")
+            if isinstance(function, dict):
+                name = function.get("name")
+                if isinstance(name, str) and name:
+                    fragment["name"] = name
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    fragment["arguments"] += arguments
+
     def _parse_response(self, response: httpx.Response) -> LLMResponse:
         try:
             body: Any = response.json()
@@ -402,6 +716,9 @@ class LLMClient:
 
     def _store_cache(self, cache_key: str, prompt_version: str, response: LLMResponse) -> None:
         if self._cache is None:
+            return
+        if response.finish_reason == "length":
+            logger.warning("not caching truncated LLM response (finish_reason=length)")
             return
         entry = LLMCacheEntry(
             cache_key=cache_key,

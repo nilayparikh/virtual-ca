@@ -6,10 +6,12 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.unit.serving.helpers import (
     build_serving_kb,
+    identify_serving_prompt,
     make_lexical_embeddings,
     make_serving_llm,
     make_settings,
@@ -29,8 +31,6 @@ def _first_question(payload: dict[str, Any]) -> str:
 
 
 def _prompts(calls: list[dict[str, Any]]) -> list[str]:
-    from tests.unit.serving.helpers import identify_serving_prompt
-
     return [identify_serving_prompt(call) for call in calls]
 
 
@@ -246,6 +246,89 @@ async def test_ask_repair_still_failing_returns_best_effort(tmp_path: Path) -> N
         "session_updater_v1",
     ]
     assert any("verification failed after repair" in warning for warning in failed.warnings)
+    await agent.close()
+    storage.close()
+
+
+async def test_ask_repair_invalid_json_is_not_returned_or_raw(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="repairinvalid")
+    calls: list[dict[str, Any]] = []
+    draft = "Section 15 allows a deduction [ITA_2025:SEC:999]."
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return draft
+        if prompt == "answer_repair_v1":
+            return '{"answer": "Section 15 allows a deduction [ITA_2025:SEC:15]"'
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_serving_llm(settings, handler, calls=calls)
+    agent = ServingAgent(
+        storage,
+        settings=settings,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    failed = await agent.ask("What does section 15 allow?")
+    assert failed.answer == draft
+    assert '{"answer"' not in failed.answer
+    assert any("invalid JSON" in warning for warning in failed.warnings)
+    assert failed.trace["repairs"] == 1
+    repair_call = next(
+        call for call in calls if identify_serving_prompt(call) == "answer_repair_v1"
+    )
+    assert repair_call["max_tokens"] == settings.llm_max_output_tokens >= 4096
+    await agent.close()
+    storage.close()
+
+
+async def test_ask_repair_truncated_response_is_not_adopted(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="repairlength")
+    calls: list[dict[str, Any]] = []
+    draft = "Section 15 allows a deduction [ITA_2025:SEC:999]."
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return draft
+        if prompt == "answer_repair_v1":
+            return httpx.Response(
+                200,
+                json={
+                    "model": payload["model"],
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"answer": "Section 15 allows a deduction',
+                                "reasoning_content": "internal reasoning",
+                            },
+                            "finish_reason": "length",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 20,
+                        "completion_tokens": 4096,
+                        "prompt_tokens_details": {"cached_tokens": 0},
+                    },
+                },
+            )
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_serving_llm(settings, handler, calls=calls)
+    agent = ServingAgent(
+        storage,
+        settings=settings,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    failed = await agent.ask("What does section 15 allow?")
+    assert failed.answer == draft
+    assert any("truncated" in warning for warning in failed.warnings)
+    assert failed.trace["repairs"] == 1
     await agent.close()
     storage.close()
 
@@ -470,6 +553,59 @@ async def test_session_updater_failure_falls_back_to_regex_and_deterministic_sum
     assert "Question about section 15" in state.rolling_summary
     assert [turn.turn_index for turn in state.turns] == [4, 5]
     assert any("session updater fallback used" in warning for warning in answer.warnings)
+    await agent.close()
+    storage.close()
+
+
+async def test_ask_thinking_budget_applies_to_answer_calls_not_updater(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="budget")
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return "Section 15 allows a deduction [ITA_2025:SEC:15]."
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_serving_llm(settings, handler, calls=calls)
+    agent = ServingAgent(
+        storage,
+        settings=settings,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    with pytest.raises(ValueError, match="thinking_budget_tokens"):
+        await agent.ask("What does section 15 allow?", thinking_budget_tokens=0)
+    assert calls == []
+
+    answer = await agent.ask(
+        "What does section 15 allow?",
+        session_id="sess-budget",
+        thinking_budget_tokens=131072,
+    )
+    assert answer.trace["thinking_budget_tokens"] == 131072
+    assert answer.trace["features"] == {"streaming": False, "thinking": False}
+    assert answer.trace["model"] == settings.llm_model
+    assert answer.trace["usage"] == {
+        "prompt_tokens": 40,
+        "completion_tokens": 20,
+        "total_tokens": 60,
+        "cached_tokens": 0,
+        "llm_calls": 2,
+        "hot_path_llm_calls": 1,
+        "updater_llm_calls": 1,
+    }
+    serving_call = next(
+        call for call in calls if identify_serving_prompt(call) == "serving_agent_system_v1"
+    )
+    assert serving_call["reasoning_budget_tokens"] == 131072
+    assert serving_call["max_tokens"] == 131072 + settings.llm_max_output_tokens
+    updater_call = next(
+        call for call in calls if identify_serving_prompt(call) == "session_updater_v1"
+    )
+    assert "reasoning_budget_tokens" not in updater_call
+    assert updater_call["max_tokens"] == 1024
     await agent.close()
     storage.close()
 

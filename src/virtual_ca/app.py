@@ -8,7 +8,7 @@ for programmatic use: ``.learn()``, ``.query()``, ``.ask()``, ``.session()``,
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from virtual_ca.config import Settings
 from virtual_ca.learning.agent import LearningAgent, LearningReport
 from virtual_ca.models import Answer, QueryResult, SessionState
 from virtual_ca.serving.agent import ServingAgent
+from virtual_ca.serving.events import AgentEvent
 from virtual_ca.serving.stm import STMService
 from virtual_ca.storage.factory import Storage, create_storage
 from virtual_ca.storage.local.transfer import KBExportReport, KBImportReport, KBTransferError
@@ -106,6 +107,7 @@ class VirtualCA:
         top_k: int | None = None,
         statute_code: str | None = None,
         session_id: str | None = None,
+        thinking_budget_tokens: int | None = None,
     ) -> Answer:
         """Grounded answer with citations, verification and STM update."""
         return await self._serving_agent().ask(
@@ -113,7 +115,35 @@ class VirtualCA:
             top_k=top_k,
             statute_code=statute_code,
             session_id=session_id,
+            thinking_budget_tokens=thinking_budget_tokens,
         )
+
+    async def ask_stream(
+        self,
+        question: str,
+        *,
+        top_k: int | None = None,
+        statute_code: str | None = None,
+        session_id: str | None = None,
+        thinking: bool = False,
+        stream: bool = True,
+        thinking_budget_tokens: int | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        """Stream typed pipeline events for one grounded turn."""
+        async for event in self._serving_agent().ask_stream(
+            question,
+            top_k=top_k,
+            statute_code=statute_code,
+            session_id=session_id,
+            thinking=thinking,
+            stream=stream,
+            thinking_budget_tokens=thinking_budget_tokens,
+        ):
+            yield event
+
+    def new_session_id(self) -> str:
+        """Return a fresh session identifier without creating the session."""
+        return self._stm.new_session_id()
 
     def session(self, session_id: str | None = None) -> SessionState:
         """Return the persisted session state (creating a new empty one if absent)."""

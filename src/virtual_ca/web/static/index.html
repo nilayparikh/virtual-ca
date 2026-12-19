@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-text-size="md">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Virtual CA — local Indian Income Tax GraphRAG bench with streaming answers, citations, trace and session memory.">
+  <title>Virtual CA — Chamber Ledger</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#composer-input">Skip to question input</a>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="seal" aria-hidden="true"><span class="seal-main">V</span><span class="seal-sub">CA</span></div>
+        <div class="brand-text">
+          <h1>Virtual CA</h1>
+          <p>Indian Income Tax &middot; GraphRAG Bench</p>
+        </div>
+      </div>
+      <div class="topbar-status">
+        <div id="cap-badges" class="status-cluster" aria-label="Server capabilities"></div>
+        <button id="stats-toggle" class="ghost-btn" type="button" aria-expanded="false" aria-controls="stats-panel">KB docket</button>
+        <button id="features-toggle" class="ghost-btn" type="button" aria-expanded="false" aria-controls="features-panel">Features</button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to dark theme" title="Switch theme">&#9790;</button>
+      </div>
+
+      <section id="stats-panel" class="popover stats-panel" hidden aria-label="Knowledge base statistics">
+        <div class="popover-head">
+          <div>
+            <p class="eyebrow">Local embedded KB</p>
+            <h2>KB docket</h2>
+          </div>
+          <button class="icon-btn" type="button" data-close-popover="stats-panel" aria-label="Close KB docket">&times;</button>
+        </div>
+        <div id="stats-grid" class="stats-grid"><p class="placeholder">Reading local KB counts&hellip;</p></div>
+        <p id="stats-note" class="popover-note"></p>
+      </section>
+
+      <section id="features-panel" class="popover features-panel" hidden aria-label="Feature toggles">
+        <div class="popover-head">
+          <div>
+            <p class="eyebrow">Display &amp; transport</p>
+            <h2>Features</h2>
+          </div>
+          <button class="icon-btn" type="button" data-close-popover="features-panel" aria-label="Close features">&times;</button>
+        </div>
+        <div class="features-row">
+          <div class="switch-copy">
+            <span class="switch-title">Text size</span>
+            <span class="switch-desc">Scale the ledger typography. M is the default; your choice is saved in this browser.</span>
+          </div>
+          <div class="text-size-control" role="radiogroup" aria-label="Text size">
+            <button type="button" class="text-size-btn" role="radio" aria-checked="false" tabindex="-1" data-text-size="xs" title="Extra small" aria-label="Extra small">XS</button>
+            <button type="button" class="text-size-btn" role="radio" aria-checked="false" tabindex="-1" data-text-size="sm" title="Small" aria-label="Small">S</button>
+            <button type="button" class="text-size-btn" role="radio" aria-checked="true" tabindex="0" data-text-size="md" title="Default" aria-label="Default">M</button>
+            <button type="button" class="text-size-btn" role="radio" aria-checked="false" tabindex="-1" data-text-size="lg" title="Large" aria-label="Large">L</button>
+            <button type="button" class="text-size-btn" role="radio" aria-checked="false" tabindex="-1" data-text-size="xl" title="Extra large" aria-label="Extra large">XL</button>
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="switch-field" for="toggle-streaming">
+            <span class="switch-copy">
+              <span class="switch-title">Streaming responses</span>
+              <span class="switch-desc">Stream tokens as the model writes. Off: the answer arrives in one piece when verified.</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-streaming" data-toggle="streaming">
+          </label>
+          <label class="switch-field" for="toggle-thinking">
+            <span class="switch-copy">
+              <span class="switch-title">Show thinking</span>
+              <span class="switch-desc">Request the model&rsquo;s ephemeral <code>reasoning_content</code> as a diagnostic feed.</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-thinking" data-toggle="thinking">
+          </label>
+          <label class="switch-field" for="toggle-trace">
+            <span class="switch-copy">
+              <span class="switch-title">Trace timeline</span>
+              <span class="switch-desc">Stages, model calls, tool calls, verifier checks and timings.</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-trace" data-toggle="trace">
+          </label>
+          <label class="switch-field" for="toggle-sources">
+            <span class="switch-copy">
+              <span class="switch-title">Sources &amp; citations</span>
+              <span class="switch-desc">Retrieved context blocks with provenance, stub and mapping badges.</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-sources" data-toggle="sources">
+          </label>
+          <label class="switch-field" for="toggle-session">
+            <span class="switch-copy">
+              <span class="switch-title">Session memory</span>
+              <span class="switch-desc">Taxpayer profile slots, working memory and rolling summary.</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-session" data-toggle="session">
+          </label>
+          <label class="switch-field" for="toggle-raw">
+            <span class="switch-copy">
+              <span class="switch-title">Raw event stream</span>
+              <span class="switch-desc">Every SSE envelope exactly as received (live turn only).</span>
+            </span>
+            <input class="switch" type="checkbox" id="toggle-raw" data-toggle="raw_events">
+          </label>
+        </div>
+        <p id="thinking-gate-copy" class="popover-note">Thinking is an ephemeral, unverified diagnostic feed and is never stored in the answer, trace, citations, session or exports.</p>
+      </section>
+    </header>
+
+    <main class="workspace">
+      <section class="chat-pane" aria-label="Chat">
+        <div class="chat-toolbar">
+          <div class="session-meta">
+            <span class="eyebrow">Session</span>
+            <code id="session-id" title="Short-term memory session id">&mdash;</code>
+          </div>
+          <div class="session-actions">
+            <button id="new-session" class="ghost-btn" type="button">New session</button>
+            <button id="reset-session" class="ghost-btn danger" type="button">Reset</button>
+            <button id="inspector-toggle" class="ghost-btn mobile-only" type="button" aria-expanded="false" aria-controls="inspector">Case file</button>
+          </div>
+        </div>
+
+        <div id="messages" class="messages" role="log" aria-label="Conversation">
+          <div id="empty-state" class="empty-state">
+            <p class="eyebrow">Chamber ledger &middot; grounded serving</p>
+            <h2>Ask the bench.</h2>
+            <p class="empty-copy">Answers are grounded in the local knowledge base and checked by a deterministic verifier. Every claim carries a <code>[UID]</code> citation; mapped prior-law stubs are disclosed rather than invented.</p>
+            <div class="empty-prompts" aria-label="Example questions">
+              <button type="button" class="prompt-chip" data-prompt="What does section 15 allow under the new regime?">What does section 15 allow under the new regime?</button>
+              <button type="button" class="prompt-chip" data-prompt="Which section of the Income-tax Act, 2025 maps to section 80C of the 1961 Act?">Which 2025 section maps to old section 80C?</button>
+              <button type="button" class="prompt-chip" data-prompt="Which rule prescribes Form 3CD?">Which rule prescribes Form 3CD?</button>
+            </div>
+          </div>
+          <div id="session-banner" class="session-banner" hidden></div>
+        </div>
+
+        <form id="composer" class="composer" novalidate>
+          <div class="composer-options">
+            <label class="inline-field" for="mode-select">
+              <span>Mode</span>
+              <select id="mode-select">
+                <option value="ask">Ask &mdash; grounded &amp; cited</option>
+                <option value="query">Query &mdash; context only</option>
+              </select>
+            </label>
+            <label class="inline-field" for="budget-select" title="Reasoning token budget for Ask mode (passed to the gateway as reasoning_budget_tokens). MAX equals the model context window.">
+              <span>Thinking budget</span>
+              <select id="budget-select">
+                <option value="65536">64K</option>
+                <option value="98304">96K</option>
+                <option value="131072">128K</option>
+                <option value="196608">192K</option>
+                <option value="262144">MAX (262,144)</option>
+              </select>
+            </label>
+            <label class="inline-field" for="statute-input">
+              <span>Statute</span>
+              <input id="statute-input" type="text" maxlength="32" placeholder="Any (e.g. ITA_2025)" autocapitalize="characters" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="inline-field narrow" for="topk-input">
+              <span>Top K</span>
+              <input id="topk-input" type="number" min="1" max="50" step="1" placeholder="8" inputmode="numeric">
+            </label>
+          </div>
+          <div class="composer-row">
+            <label class="sr-only" for="composer-input">Your question</label>
+            <textarea id="composer-input" rows="1" maxlength="8000" placeholder="Ask about a provision, rule, form, or section mapping&hellip;" enterkeyhint="send"></textarea>
+            <div class="composer-buttons">
+              <button id="send-btn" class="primary-btn" type="submit" disabled>Send</button>
+              <button id="stop-btn" class="stop-btn" type="button" hidden>Stop</button>
+            </div>
+          </div>
+          <div class="composer-hint">
+            <span id="composer-status" class="composer-status" aria-live="polite">Connecting to the local server&hellip;</span>
+            <span class="composer-notes">
+              <span id="model-note" class="model-note" hidden></span>
+              <span id="thinking-gate-note" class="gate-note" hidden></span>
+            </span>
+          </div>
+        </form>
+      </section>
+
+      <div id="inspector-backdrop" class="inspector-backdrop" hidden></div>
+      <aside id="inspector" class="inspector" aria-label="Case file inspector">
+        <div class="inspector-head">
+          <div>
+            <p class="eyebrow">Live &amp; current turn</p>
+            <h2>Case file</h2>
+          </div>
+          <button id="inspector-close" class="icon-btn mobile-only" type="button" aria-label="Close case file">&times;</button>
+        </div>
+        <div class="inspector-tabs" role="tablist" aria-label="Inspector panels">
+          <button type="button" role="tab" class="tab-btn" id="tab-trace" data-panel="trace" aria-controls="panel-trace" aria-selected="true">Trace</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-sources" data-panel="sources" aria-controls="panel-sources" aria-selected="false" tabindex="-1">Sources</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-session" data-panel="session" aria-controls="panel-session" aria-selected="false" tabindex="-1">Session</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-thinking" data-panel="thinking" aria-controls="panel-thinking" aria-selected="false" tabindex="-1">Thinking</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-raw" data-panel="raw_events" aria-controls="panel-raw" aria-selected="false" tabindex="-1">Raw</button>
+        </div>
+        <div id="inspector-body" class="inspector-body">
+          <section id="panel-trace" class="panel" role="tabpanel" aria-labelledby="tab-trace" data-panel="trace"></section>
+          <section id="panel-sources" class="panel" role="tabpanel" aria-labelledby="tab-sources" data-panel="sources" hidden></section>
+          <section id="panel-session" class="panel" role="tabpanel" aria-labelledby="tab-session" data-panel="session" hidden></section>
+          <section id="panel-thinking" class="panel" role="tabpanel" aria-labelledby="tab-thinking" data-panel="thinking" hidden></section>
+          <section id="panel-raw" class="panel" role="tabpanel" aria-labelledby="tab-raw" data-panel="raw_events" hidden></section>
+        </div>
+      </aside>
+    </main>
+  </div>
+  <div id="sr-announcer" class="sr-only" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

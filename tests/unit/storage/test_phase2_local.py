@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from virtual_ca.models import (
     Applicability,
     Chunk,
     ChunkMetadata,
+    GraphEdge,
     GraphNode,
 )
 from virtual_ca.storage.local.fts import merge_chunk_metadata
@@ -172,8 +175,229 @@ def test_networkx_upsert_node_stub_never_downgrades_full_text_node() -> None:
     assert node.properties["title"] == "Conditions for TDS"
     assert node.properties["rule_no"] == "163"
     assert node.properties["source_page"] == 40
-    assert node.properties["learn_run_id"] == "learn-act"
+    assert node.properties["learn_run_id"] == "learn-rules"
+    assert node.properties["source_doc_id"] == "doc-rules"
+
+
+def test_networkx_stub_merge_does_not_transfer_ownership_and_survives_delete() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_node(
+        GraphNode(
+            uid="ITA_2025:SEC:45",
+            label="Section",
+            properties={
+                "title": "Expenditure on scientific research.",
+                "section_number": "45",
+                "has_full_text": True,
+                "stub": False,
+                "learn_run_id": "learn-act",
+                "source_doc_id": "doc-act",
+            },
+        )
+    )
+    graph.upsert_node(
+        GraphNode(
+            uid="ITA_2025:SEC:45",
+            label="Section",
+            properties={
+                "has_full_text": False,
+                "stub": True,
+                "learn_run_id": "learn-rules",
+                "source_doc_id": "doc-rules",
+            },
+        )
+    )
+    assert graph.delete_by_doc("doc-rules") == 0
+    node = graph.get_node("ITA_2025:SEC:45")
+    assert node is not None
+    assert node.label == "Section"
+    assert node.properties["has_full_text"] is True
+    assert node.properties["stub"] is False
+    assert node.properties["title"] == "Expenditure on scientific research."
     assert node.properties["source_doc_id"] == "doc-act"
+    assert node.properties["learn_run_id"] == "learn-act"
+
+
+def test_networkx_upsert_edges_batch_is_atomic_on_missing_endpoint() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(uid="a", label="Section", properties={}),
+            GraphNode(uid="b", label="Section", properties={}),
+        ]
+    )
+    with pytest.raises(KeyError, match="ghost"):
+        graph.upsert_edges(
+            [
+                GraphEdge(source_uid="a", target_uid="b", edge_type="CONTAINS"),
+                GraphEdge(source_uid="a", target_uid="ghost", edge_type="CONTAINS"),
+            ]
+        )
+    assert graph.stats() == {"nodes": 2, "edges": 0}
+
+
+def test_networkx_concept_merge_preserves_existing_properties_and_unions_aliases() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_node(
+        GraphNode(
+            uid="CONCEPT:exempt-income",
+            label="Concept",
+            properties={
+                "name": "Exempt income",
+                "slug": "exempt-income",
+                "aliases": ["excluded income"],
+                "facet": False,
+                "method": "llm",
+                "confidence": 0.91,
+                "model": "rules-model",
+                "prompt_version": "section_enricher_v1",
+                "learn_run_id": "learn-rules",
+                "source_doc_id": "doc-rules",
+            },
+        )
+    )
+    graph.upsert_node(
+        GraphNode(
+            uid="CONCEPT:exempt-income",
+            label="Concept",
+            properties={
+                "name": "Exempt incomes",
+                "slug": "exempt-income",
+                "aliases": ["excluded income", "agricultural income exemption"],
+                "facet": True,
+                "method": "llm",
+                "confidence": 0.77,
+                "model": "act-model",
+                "prompt_version": "table_facts_v1",
+                "learn_run_id": "learn-act",
+                "source_doc_id": "doc-act",
+            },
+        )
+    )
+    node = graph.get_node("CONCEPT:exempt-income")
+    assert node is not None
+    assert node.label == "Concept"
+    assert node.properties["name"] == "Exempt income"
+    assert node.properties["slug"] == "exempt-income"
+    assert node.properties["aliases"] == ["excluded income", "agricultural income exemption"]
+    assert node.properties["facet"] is False
+    assert node.properties["method"] == "llm"
+    assert node.properties["confidence"] == 0.91
+    assert node.properties["model"] == "rules-model"
+    assert node.properties["prompt_version"] == "section_enricher_v1"
+    assert node.properties["learn_run_id"] == "learn-rules"
+    assert node.properties["source_doc_id"] == "doc-rules"
+
+
+def test_networkx_concept_merge_fills_missing_fields_from_later_documents() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_node(
+        GraphNode(
+            uid="CONCEPT:tds-refund",
+            label="Concept",
+            properties={"name": "TDS refund", "aliases": []},
+        )
+    )
+    graph.upsert_node(
+        GraphNode(
+            uid="CONCEPT:tds-refund",
+            label="Concept",
+            properties={
+                "name": "TDS refunds",
+                "slug": "tds-refund",
+                "aliases": ["refund of tds"],
+                "facet": False,
+                "learn_run_id": "learn-act",
+                "source_doc_id": "doc-act",
+            },
+        )
+    )
+    node = graph.get_node("CONCEPT:tds-refund")
+    assert node is not None
+    assert node.properties["name"] == "TDS refund"
+    assert node.properties["slug"] == "tds-refund"
+    assert node.properties["aliases"] == ["refund of tds"]
+    assert node.properties["source_doc_id"] == "doc-act"
+    assert node.properties["learn_run_id"] == "learn-act"
+
+
+def test_networkx_delete_by_doc_keeps_shared_concept_until_last_reference_removed() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_2026:RULE:31",
+                label="Rule",
+                properties={"source_doc_id": "doc-rules", "has_full_text": True, "stub": False},
+            ),
+            GraphNode(
+                uid="ITA_2025:SEC:194",
+                label="Section",
+                properties={"source_doc_id": "doc-act", "has_full_text": True, "stub": False},
+            ),
+            GraphNode(
+                uid="CONCEPT:tds",
+                label="Concept",
+                properties={
+                    "name": "TDS",
+                    "aliases": [],
+                    "source_doc_id": "doc-rules",
+                    "learn_run_id": "learn-rules",
+                    "model": "rules-model",
+                    "prompt_version": "section_enricher_v1",
+                    "confidence": 0.9,
+                    "method": "llm",
+                },
+            ),
+        ]
+    )
+    graph.upsert_edges(
+        [
+            GraphEdge(
+                source_uid="ITR_2026:RULE:31",
+                target_uid="CONCEPT:tds",
+                edge_type="TAGGED_WITH",
+                properties={
+                    "source_doc_id": "doc-rules",
+                    "learn_run_id": "learn-rules",
+                    "model": "rules-model",
+                    "prompt_version": "section_enricher_v1",
+                    "confidence": 0.9,
+                    "method": "llm",
+                },
+            ),
+            GraphEdge(
+                source_uid="ITA_2025:SEC:194",
+                target_uid="CONCEPT:tds",
+                edge_type="TAGGED_WITH",
+                properties={
+                    "source_doc_id": "doc-act",
+                    "learn_run_id": "learn-act",
+                    "model": "act-model",
+                    "prompt_version": "section_enricher_v1",
+                    "confidence": 0.8,
+                    "method": "llm",
+                },
+            ),
+        ]
+    )
+    assert graph.delete_by_doc("doc-rules") == 1
+    assert graph.get_node("ITR_2026:RULE:31") is None
+    concept = graph.get_node("CONCEPT:tds")
+    assert concept is not None
+    assert concept.properties["name"] == "TDS"
+    assert concept.properties["source_doc_id"] == "doc-act"
+    assert concept.properties["learn_run_id"] == "learn-act"
+    assert concept.properties["model"] == "act-model"
+    assert concept.properties["confidence"] == 0.8
+    remaining = graph.edges_of("CONCEPT:tds")
+    assert len(remaining) == 1
+    assert remaining[0].source_uid == "ITA_2025:SEC:194"
+
+    assert graph.delete_by_doc("doc-act") == 2
+    assert graph.get_node("ITA_2025:SEC:194") is None
+    assert graph.get_node("CONCEPT:tds") is None
+    assert graph.stats() == {"nodes": 0, "edges": 0}
 
 
 def test_networkx_upsert_node_keeps_title_on_titled_full_update_and_stub_on_missing() -> None:

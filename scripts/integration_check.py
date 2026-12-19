@@ -1,11 +1,12 @@
 """Live integration check against the configured gateway (embeddings + LLM).
 
 Steps:
-1. ``/models`` endpoint + chat / JSON-mode / tool-call smoke for ``qwen3.8-flash-next``.
+1. ``/models`` endpoint + chat / JSON-mode / tool-call / streaming smoke for
+   ``qwen3.8-flash-next``.
 2. Embeddings dimensionality validation (2,560 dims by default).
 3. Mini offline learn on the trimmed hierarchy fixture (live embeddings + LLM)
-   → ``query`` and ``ask`` with the live LLM → every ``[uid]`` citation resolves
-   to a retrieved context block and deterministic verification passes.
+   → ``query`` and streamed ``ask`` with the live LLM → every ``[uid]`` citation
+   resolves to a retrieved context block and deterministic verification passes.
 4. Optional full reference-bundle learn report + ``stats``
    (``--real-bundle [PATH]``; expensive — loads/embeds the real 910-page bundle).
 
@@ -35,10 +36,12 @@ import httpx
 
 from virtual_ca.app import collect_stats, stats_summary
 from virtual_ca.clients.embeddings import EmbeddingsClient
-from virtual_ca.clients.llm import LLMClient
+from virtual_ca.clients.llm import LLMClient, LLMDelta
 from virtual_ca.config import Settings
 from virtual_ca.learning.agent import LearningAgent
+from virtual_ca.models import Answer
 from virtual_ca.serving.agent import ServingAgent
+from virtual_ca.serving.events import AgentEvent
 from virtual_ca.storage.factory import Storage, create_local_storage
 
 DEFAULT_FIXTURE = Path("tests/fixtures/docling_hierarchy.json")
@@ -262,6 +265,77 @@ async def check_llm_smoke(settings: Settings, llm: LLMClient) -> StepResult:
         return StepResult("llm_smoke", "failed", _safe_exception(exc, settings), metrics)
 
 
+async def check_llm_stream(settings: Settings, llm: LLMClient) -> StepResult:
+    """Verify streamed chat: SSE deltas when supported, JSON fallback otherwise."""
+    deltas: list[LLMDelta] = []
+
+    async def on_delta(delta: LLMDelta) -> None:
+        deltas.append(delta)
+
+    try:
+        response = await llm.chat(
+            [
+                {
+                    "role": "system",
+                    "content": "Answer in one short sentence.",
+                },
+                {
+                    "role": "user",
+                    "content": "What does section 15 of the Income-tax Act, 2025 provide?",
+                },
+            ],
+            prompt_version="integration_stream_smoke_v1",
+            temperature=0.0,
+            max_output_tokens=128,
+            cache=False,
+            stream=True,
+            on_delta=on_delta,
+        )
+        content = (response.content or "").strip()
+        if not content:
+            return StepResult("llm_stream", "failed", "streamed chat returned empty content")
+        content_deltas = [delta for delta in deltas if delta.kind == "content"]
+        reasoning_deltas = [delta for delta in deltas if delta.kind == "reasoning"]
+        resets = [delta for delta in deltas if delta.kind == "reset"]
+        metrics: dict[str, Any] = {
+            "streaming_used": bool(content_deltas),
+            "delta_count": len(deltas),
+            "content_delta_count": len(content_deltas),
+            "reasoning_delta_count": len(reasoning_deltas),
+            "reset_count": len(resets),
+            "response_chars": len(content),
+            "usage": response.usage.model_dump(mode="json"),
+        }
+        if content_deltas:
+            streamed = "".join(delta.text for delta in content_deltas).strip()
+            if streamed != content:
+                return StepResult(
+                    "llm_stream",
+                    "failed",
+                    "streamed content deltas did not reconstruct the response content",
+                    metrics,
+                )
+            if reasoning_deltas:
+                metrics["reasoning_delta_count"] = len(reasoning_deltas)
+            return StepResult(
+                "llm_stream",
+                "passed",
+                (
+                    f"streamed {len(content_deltas)} content delta(s) and "
+                    f"{len(reasoning_deltas)} reasoning delta(s)"
+                ),
+                metrics,
+            )
+        return StepResult(
+            "llm_stream",
+            "passed",
+            "gateway returned a non-streamed response (client fallback path works)",
+            metrics,
+        )
+    except Exception as exc:
+        return StepResult("llm_stream", "failed", _safe_exception(exc, settings))
+
+
 async def check_embeddings(settings: Settings, embeddings: EmbeddingsClient) -> StepResult:
     """Validate embedding dimensionality and query embedding."""
     try:
@@ -382,12 +456,43 @@ async def check_mini_pipeline(
                 )
 
             ask_started = time.perf_counter()
-            answer = await serving.ask(
+            stream_events: list[AgentEvent] = []
+            streamed_answer = ""
+            async for event in serving.ask_stream(
                 "I am an individual under the new regime for AY 2026-27. "
                 "What does section 15 say about the second proviso? Cite the UID.",
                 session_id="integration-session",
-            )
+            ):
+                stream_events.append(event)
+                if event.type == "answer_reset":
+                    streamed_answer = ""
+                elif event.type == "answer_delta":
+                    streamed_answer += str(event.data.get("text", ""))
             ask_ms = round((time.perf_counter() - ask_started) * 1000.0, 1)
+            event_types = [event.type for event in stream_events]
+            terminal = [event for event in stream_events if event.type in ("done", "error")]
+            metrics["stream_event_types"] = sorted(set(event_types))
+            metrics["stream_answer_deltas"] = event_types.count("answer_delta")
+            metrics["stream_terminal_events"] = len(terminal)
+            if len(terminal) != 1 or terminal[0].type != "done":
+                if terminal:
+                    detail = f"terminal={terminal[0].type}: {terminal[0].data.get('message')}"
+                else:
+                    detail = "no terminal event"
+                return StepResult(
+                    "mini_learn_ask",
+                    "failed",
+                    f"ask_stream did not finish with done ({detail})",
+                    metrics,
+                )
+            answer = Answer.model_validate(terminal[0].data["answer"])
+            if streamed_answer.strip() != answer.answer:
+                return StepResult(
+                    "mini_learn_ask",
+                    "failed",
+                    "streamed draft did not match the final verified answer",
+                    metrics,
+                )
             context_uids = {block.uid for block in answer.blocks}
             unresolved = [
                 citation.uid for citation in answer.citations if citation.uid not in context_uids
@@ -465,7 +570,8 @@ async def check_mini_pipeline(
                 f"learn {report.status} ({report.counts.get('chunks', 0)} chunks, "
                 f"{report.llm_calls} LLM calls); query {len(query.blocks)} blocks; "
                 f"answer verified with {len(answer.citations)} citation(s) "
-                f"in {answer.llm_calls} hot-path call(s), {metrics.get('repairs', 0)} repair(s)"
+                f"in {answer.llm_calls} hot-path call(s), {metrics.get('repairs', 0)} repair(s), "
+                f"{metrics.get('stream_answer_deltas', 0)} streamed delta(s)"
             ),
             metrics,
         )
@@ -583,6 +689,7 @@ async def run_integration_check(
     try:
         steps.append(await check_models_endpoint(settings, http))
         steps.append(await check_llm_smoke(settings, llm_client))
+        steps.append(await check_llm_stream(settings, llm_client))
         steps.append(await check_embeddings(settings, embeddings_client))
         steps.append(
             await check_mini_pipeline(

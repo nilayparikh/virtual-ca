@@ -9,6 +9,7 @@ from virtual_ca.clients.embeddings import (
 )
 from virtual_ca.clients.llm import (
     LLMClient,
+    LLMDelta,
     LLMDisabledError,
     LLMEmptyContentError,
     LLMError,
@@ -26,6 +27,7 @@ __all__ = [
     "EmbeddingsResponseError",
     "EmbeddingsTransportError",
     "LLMClient",
+    "LLMDelta",
     "LLMDisabledError",
     "LLMEmptyContentError",
     "LLMError",

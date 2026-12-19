@@ -12,6 +12,7 @@ Subcommands:
 - ``review`` — pending rejected/low-confidence proposals.
 - ``export-kb`` — export the local KB as a portable directory or ``.zip``.
 - ``import-kb`` — validate and atomically import an exported KB package.
+- ``ui`` — serve the optional local web UI on a chosen host/port.
 - ``version``.
 """
 
@@ -41,6 +42,7 @@ from virtual_ca.storage.local.transfer import (
     export_kb,
     import_kb,
 )
+from virtual_ca.web import UiOptions, is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +102,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_export_kb_command(args, get_settings())
     if args.command == "import-kb":
         return run_import_kb_command(args, get_settings())
+    if args.command == "ui":
+        return run_ui_command(args, get_settings())
     parser.print_help(sys.stderr)
     return 2
 
@@ -211,7 +215,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="validate the package and report target state without importing",
     )
     import_kb_parser.add_argument("--json", action="store_true", help="emit JSON")
+
+    ui = subparsers.add_parser("ui", help="serve the local web UI (requires the [web] extra)")
+    ui.add_argument(
+        "--host",
+        default=None,
+        help="bind address (default: WEB_HOST, i.e. 127.0.0.1; non-loopback needs --allow-remote)",
+    )
+    ui.add_argument(
+        "--port",
+        type=_ui_port,
+        default=None,
+        help="port to listen on (default: WEB_PORT, i.e. 8000)",
+    )
+    ui.add_argument(
+        "--open",
+        action="store_true",
+        help="open the UI in the default browser once the server is ready",
+    )
+    ui.add_argument(
+        "--allow-thinking",
+        action="store_true",
+        help="allow ephemeral model reasoning diagnostics in the UI (or set WEB_ALLOW_THINKING=true)",
+    )
+    ui.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow binding to a non-loopback host (no authentication is provided)",
+    )
     return parser
+
+
+def _ui_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("port must be an integer") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
 
 
 # --------------------------------------------------------------------- learn
@@ -575,6 +617,56 @@ def run_import_kb_command(
     for warning in report.warnings:
         stream.write(f"warning: {warning}\n")
     return 0
+
+
+# ------------------------------------------------------------------------- ui
+
+
+def run_ui_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    server_runner: Callable[[Settings, UiOptions], int] | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Validate ``ui`` options and start the local web server (lazy extra import)."""
+    err_stream = err if err is not None else sys.stderr
+    host = (getattr(args, "host", None) or settings.web_host or "").strip()
+    port = getattr(args, "port", None)
+    if port is None:
+        port = settings.web_port
+    if not host:
+        err_stream.write("virtual-ca ui: error: host must not be empty\n")
+        return 2
+    options = UiOptions(
+        host=host,
+        port=int(port),
+        open_browser=bool(getattr(args, "open", False)),
+        allow_remote=bool(getattr(args, "allow_remote", False)),
+        allow_thinking=bool(getattr(args, "allow_thinking", False)) or settings.web_allow_thinking,
+    )
+    if not is_loopback_host(options.host) and not options.allow_remote:
+        err_stream.write(
+            f"virtual-ca ui: error: refusing to bind non-loopback host {options.host!r} "
+            "without --allow-remote (the UI has no authentication)\n"
+        )
+        return 2
+    runner: Callable[[Settings, UiOptions], int] | None = server_runner
+    if runner is None:
+        try:
+            from virtual_ca.web.runner import run_ui_server as imported_runner
+        except ImportError as exc:
+            err_stream.write(
+                "virtual-ca ui: error: web UI dependencies are not installed "
+                f'({exc}). Install them with: pip install -e ".[web]"\n'
+            )
+            return 2
+        runner = imported_runner
+    try:
+        return int(runner(settings, options))
+    except KeyboardInterrupt:  # pragma: no cover - interactive Ctrl+C
+        return 0
 
 
 if __name__ == "__main__":

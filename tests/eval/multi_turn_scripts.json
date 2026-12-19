@@ -144,9 +144,7 @@
         {
           "user": "What does section 15 allow?",
           "serving_response": "Section 15 allows a deduction [ITA_2025:SEC:999].",
-          "repair_response": {
-            "answer": "Section 15 allows a deduction [ITA_2025:SEC:15]."
-          },
+          "repair_response": "Section 15 allows a deduction [ITA_2025:SEC:15].",
           "updater_response": {},
           "expected_citations": ["ITA_2025:SEC:15"],
           "expected_repairs": 1,

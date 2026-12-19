@@ -11,8 +11,7 @@
 
 > **Status:** Authoritative design contract. v3.1 folded the accepted v3 proposal fixes (unified
 > prompt budget, soft applicability filtering, low-latency serving hot path, Small-to-Big
-> hydration, recall-safe verification, stub awareness). Implementation blueprint:
-> `PROPOSAL.md`.
+> hydration, recall-safe verification, stub awareness).
 >
 > **v2 → v3.1:** Docling Serve is gone from the runtime; inputs are offline post-Docling bundles.
 > The agent has two loops: **Learning Agent** (documents → Long-Term Memory) and **Serving Agent**
@@ -24,6 +23,11 @@
 > SQLite FTS5/metadata/ledger/cache (`fts.db`), SQLite sessions (`sessions.db`) — running
 > in-process. No database server, Docker container, or separate serving process; the only network
 > dependency is the OpenAI-compatible embeddings/LLM gateway.
+>
+> **Web UI addendum:** an optional local browser UI (`virtual-ca ui`, `[web]` extra: FastAPI +
+> uvicorn) and streaming helpers (`ServingAgent.ask_stream` / `LLMClient.chat(stream=True)`) are
+> additive transport layers around the same Serving Agent. They add no prompts and no pipeline
+> stages; `ask()` behavior is unchanged (§5.4).
 
 ---
 
@@ -66,6 +70,12 @@ database server, Docker, or separate serving process.
     NetworkX atomic `graph.json` + SQLite FTS5/relational/session stores, all in-process under
     `LOCAL_KB_DIR`. No Postgres/AGE/pgvector, no Docker, no database server, no serving daemon;
     the only external service is the embeddings/LLM gateway.
+11. **Streaming is transport; verification stays authoritative** — streamed answer tokens are a
+    live draft replaced on repair; the `done` payload (verified `Answer`/`QueryResult`) is
+    authoritative. Model `reasoning_content` ("thinking") is an opt-in **ephemeral diagnostic**
+    channel only: it never enters `Answer`, traces, citations, STM/session state, logs, errors, or
+    KB exports. The optional local web UI is a presentation layer with no new prompts or pipeline
+    stages.
 
 ---
 
@@ -246,9 +256,15 @@ discover → fingerprint (SHA-256) → load SourceDocument → table_classifier_
   `learning_items` (accepted/rejected/review + reason + evidence), `llm_cache`, `review_queue`.
 - **Merge/upsert policies (idempotent re-learning):**
   - **Graph nodes:** upsert merges by UID; **stub no-downgrade** — a full-text node is never
-    downgraded to a stub (`stub=false`/`has_full_text=true` are preserved, richer
-    title/rule/form/section fields kept, provenance updated), so re-learning a deterministic
-    bundle cannot erase LLM enrichment or full text committed by another document.
+    downgraded to a stub (`stub=false`/`has_full_text=true`, richer title/rule/form/section
+    fields, provenance `source_doc_id`/`learn_run_id`, label and title are preserved), so
+    re-learning a deterministic bundle cannot erase LLM enrichment or full text committed by
+    another document.
+  - **Shared Concept nodes:** global `CONCEPT:<slug>` vertices are merged across documents
+    without overwriting existing properties/provenance (aliases are union-merged, missing fields
+    filled). `delete_by_doc` keeps a concept still referenced by another document's edges,
+    reassigning provenance from a remaining referencing edge, and removes it with the last
+    reference.
   - **Graph edges:** identity is `(source, target, edge_type, key)`; the default key is the edge
     type itself, so re-upserts replace rather than duplicate, while explicit keys keep parallel
     evidence edges distinct.
@@ -445,6 +461,108 @@ Stub node = exists from mapping/cross-ref/footnote but has no chunk/full text (`
 `has_full_text=false`). All tools/metadata expose `has_full_text`; prompt forbids filling
 un-ingested prior-law/rule/form content from pretraining and requires explicit disclosure.
 
+### 5.4 Local web UI and streaming (additive transport layer)
+
+An optional browser UI is served by `virtual-ca ui` from the `[web]` extra (FastAPI + uvicorn,
+same single process and shared `VirtualCA`; no multiple workers). The frontend is zero-build
+static HTML/CSS/ES modules shipped inside the package (`virtual_ca/web/static/`) — no Node
+toolchain, CDN, telemetry, or extra external service. The base install (without `[web]`) keeps
+working; `ui` imports the web runner lazily and prints an install hint.
+
+**Streaming contract**
+
+- `LLMClient.chat(..., stream=False, on_delta=None)`: OpenAI-compatible SSE parsing with
+  `LLMDelta(kind="reasoning"|"content"|"reset")`; reasoning and content stay separate;
+  fragmented tool-call arguments are assembled; usage is tolerated when omitted; pre-stream
+  retries/backoff, mid-stream failure handling, empty-content reset/retry, pre-stream 4xx or
+  non-SSE fallback to non-streaming, and cache parity with non-streamed calls (truncated
+  `finish_reason=length` responses are never cached).
+- `LLMClient.chat(..., reasoning_budget_tokens=None)` forwards the optional gateway
+  `reasoning_budget_tokens` cap. When set, `max_tokens` is raised to budget + output reserve
+  and clamped to `LLM_CONTEXT_WINDOW_TOKENS` minus a conservative prompt-token estimate
+  (serialized request chars / 3 + per-message overhead) and a 4,096-token safety margin,
+  never below the output reserve. The computed payload fields participate in the cache key.
+- `ServingAgent._run_ask(..., emit, stream, thinking, thinking_budget_tokens)` is the shared
+  core; `ask()` keeps its existing non-streaming behavior and `ask_stream()` yields typed
+  `AgentEvent`s: `turn_started`, `stage`, `thinking`, `llm_call`, `answer_reset`,
+  `answer_delta`, `tool_call`, `tool_result`, `verification`, `stm_update`, `warning`, `error`,
+  `done`. `turn_started` reports `thinking_budget_tokens` (if set). A live draft streams via
+  `answer_delta`; a tool call or repair emits `answer_reset` before replacement text; `done`
+  carries the authoritative `Answer` (ask) or `QueryResult` (query). `stream=False` still emits
+  stage/tool/verifier events but no token deltas. Closing the iterator cancels the turn without
+  persisting a partial session update. The thinking budget applies to the answer hot path and
+  repair call, never the post-turn session updater.
+- Additive trace metadata: `Answer.trace` gains `timings_ms`, `llm_calls` (metadata only),
+  and `features: {streaming, thinking}` - never reasoning text. When budgeted,
+  `trace.thinking_budget_tokens` records the cap; `trace.model` records the serving model; and
+  `trace.usage` aggregates `prompt_tokens`, `completion_tokens`, `cached_tokens`,
+  `total_tokens`, plus `llm_calls` / `hot_path_llm_calls` / `updater_llm_calls` across the
+  answer, repair and session-updater calls.
+
+**Server and API (`web/server.py`, `web/streaming.py`, `web/schemas.py`, `web/runner.py`)**
+
+- Endpoints: `GET /` (static index), `GET /static/*`, `GET /api/capabilities`,
+  `GET /api/stats`, `POST /api/sessions`, `GET /api/sessions/{id}`,
+  `DELETE /api/sessions/{id}`, `POST /api/chat/stream`.
+- SSE envelope on `POST /api/chat/stream`: `id: <seq>`, `event: <type>`,
+  `data: {seq, type, ts, turn_id, data}`; strictly one terminal `done` or `error`; `: keep-alive`
+  heartbeats (~15 s) while the model is busy. A per-session lock rejects concurrent turns with
+  `409`; releasing the lock is tied to stream finalization (normal end, error, or early client
+  close). `done.answer` is the existing `Answer` model; `done.result` is `QueryResult` for
+  `mode="query"` (no LLM call).
+- Request validation (`ChatRequest`, extra fields forbidden): `message` 1-8,000 non-blank
+  characters; `mode` `ask|query`; `top_k` 1-50; `statute_code` normalized `[A-Z0-9_-]`;
+  `session_id` `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; booleans `stream=true`, `thinking=false`;
+  optional `thinking_budget_tokens` restricted to the presets
+  `{65536, 98304, 131072, 196608, 262144}` (omitted defaults to `65536` and applies to Ask mode
+  only). Request body capped at 64 KiB (`413`); invalid payloads `422`; invalid session IDs
+  `400`.
+- `/api/capabilities` exposes no secrets and advertises `llm_model`,
+  `thinking_budget_presets` (`[65536, 98304, 131072, 196608, 262144]`),
+  `defaults.thinking_budget_tokens` (`65536`), `limits.context_window_tokens`
+  (`LLM_CONTEXT_WINDOW_TOKENS`), the thinking gate, defaults, limits and toggles.
+- **Thinking gate:** reasoning events are emitted only when the server flag
+  (`--allow-thinking` / `WEB_ALLOW_THINKING=true`, default false) **and** the per-request
+  `thinking` toggle are both true (and the channel is actually streamed). Thinking is
+  ephemeral diagnostic output: never in `Answer`, `done`, trace, citations, STM/session state,
+  logs, errors, capabilities, or KB exports. `LLMDisabledError` is reported as a single SSE
+  `error` event without `turn_started`.
+- **Security:** loopback bind by default (`127.0.0.1:8000`); non-loopback requires
+  `--allow-remote` and prints a warning because there is **no authentication**. No CORS;
+  mutating `/api/` requests carrying a mismatched `Origin` are rejected (`403`). All responses
+  carry a strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'` — no inline
+  script/style), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`, and `/api/` responses `Cache-Control:
+  no-store`; `/api/chat/stream` adds `Cache-Control: no-cache, no-transform` and
+  `X-Accel-Buffering: no`. Unhandled exceptions return a generic JSON `500` with security
+  headers; secrets never appear in capabilities or events.
+- **Scope:** Serving only — chat/query, stats, sessions and toggles. Learning, KB export/import
+  and review mutations stay CLI-only (they close or replace embedded storage).
+
+**Frontend (`web/static/`)**
+
+- Editorial "Chamber Ledger" design: light/dark theme, responsive layout, keyboard-friendly
+  composer (Enter sends, Shift+Enter newline), ARIA live status, reduced-motion support;
+  local font stacks only. A five-level text-size selector (XS / S / M / L / XL, default M)
+  scales the root font size via `html[data-text-size]` and persists in `localStorage`.
+- `fetch` + `ReadableStream` SSE parser over `POST /api/chat/stream` with `AbortController`
+  (Stop) and automatic session resume; live draft + cursor, activity line, verification badge,
+  warnings, clickable citations, and one-click opening of a cited block in Sources.
+- Inspector panels: **Trace** (retrieval breakdown, stages, LLM calls, tool calls, verifier
+  checks, plus a model/usage grid with total tokens, prompt → completion, cached tokens, LLM
+  call count and thinking budget), **Sources** (provenance, stub/mapping badges, block content),
+  **Session** (profile, working memory, rolling summary, per-turn delta), **Thinking** (per-call
+  diagnostic panels), **Raw events**. Toggles persisted in `localStorage`: Streaming, Show
+  thinking (capability-gated), Trace timeline, Sources & citations, Session memory, Raw events;
+  turning a feature off hides its tab/controls. Advanced controls: ask/query mode, thinking
+  budget presets (disabled in Query mode), `top_k`, statute filter. Header shows the configured
+  model chip; each memo shows model and total tokens used; composer note shows model + context
+  window; header actions: KB docket stats, theme, Features, New session, Reset.
+- **Rendering safety:** all model/document text is inserted as DOM text nodes (no
+  `innerHTML`/`eval`); minimal markdown renderer with `http(s)`-only links; thinking is rendered
+  as plain text only. Diagnostics are live-only — reload restores STM turns/profile/summary
+  through `/api/sessions/{id}`, not past thinking/trace.
+
 ---
 
 ## 6. External Services & Prompt Inventory
@@ -459,7 +577,10 @@ un-ingested prior-law/rule/form content from pretraining and requires explicit d
 - **LLM:** `POST /v1/chat/completions`, `qwen3.8-flash-next`; live-verified: 262,144 context,
   32,768 output, `function_calling`, `reasoning`, `structured_output`, JSON mode; returns
   `content` + `reasoning_content` (reasoning excluded from memory/answers; usage tracked; empty
-  `content` handled with budget retry).
+  `content` handled with budget retry). Optional streaming uses the same endpoint with SSE:
+  content/reasoning deltas and fragmented tool calls are assembled into the same `LLMResponse`;
+  cache keys and parity match the non-streaming path; gateways that ignore `stream` fall back
+  transparently.
 - Structured calls: temperature 0, JSON mode/schema + Pydantic; tools with validated args;
   timeouts/retries/concurrency semaphore (`LLM_CONCURRENCY=2`); token/cost accounting; content-hash
   cache key = SHA-256(`model` + `prompt_version` + canonical request) in `llm_cache`; prompt
@@ -476,7 +597,8 @@ un-ingested prior-law/rule/form content from pretraining and requires explicit d
 | `session_updater_v1` | Serving | Post-turn (after answer) | profile slot deltas + rolling summary if triggered |
 | `answer_repair_v1` | Serving | Only on hard verifier failure (once) | corrected answer |
 
-Deferred: `structure_repair_v1`, FAQ/concept-note generation.
+Deferred: `structure_repair_v1`, FAQ/concept-note generation. The streaming API and local web UI
+add **no prompts and no pipeline stages** — they reuse the same six prompts and Serving loop.
 
 ---
 
@@ -489,10 +611,11 @@ All via pydantic-settings; `.env` git-ignored; no hardcoded URLs/keys; no `DOCLI
 | Storage (all-local embedded) | `LOCAL_KB_DIR=./.local_kb`, `VECTOR_COLLECTION_NAME=statutory_chunks` |
 | Documents | `DOCUMENTS_DIR=./data/examples` |
 | Embeddings | `EMBEDDING_API_URL=https://your-gateway.example/v1/embeddings`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL=qwen3-embedding-4b`, `EMBEDDING_DIM=2560`, `EMBEDDING_BATCH_SIZE=16`, `EMBEDDING_TIMEOUT_SECONDS=120`, `EMBEDDING_MAX_RETRIES=3`, `EMBEDDING_QUERY_INSTRUCTION` |
-| LLM | `LLM_BASE_URL=https://your-gateway.example/v1`, `LLM_MODEL=qwen3.8-flash-next`, `LLM_API_KEY` (blank → `EMBEDDING_API_KEY`), `LLM_ENABLED=true`, `LLM_TIMEOUT_SECONDS=180`, `LLM_MAX_RETRIES=3`, `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_TEMPERATURE=0`, `LLM_CONCURRENCY=2`, `LLM_CACHE_ENABLED=true`, `LLM_MIN_CONFIDENCE=0.6`, `LLM_MAX_CALLS_PER_DOC=1500` |
+| LLM | `LLM_BASE_URL=https://your-gateway.example/v1`, `LLM_MODEL=qwen3.8-flash-next`, `LLM_API_KEY` (blank → `EMBEDDING_API_KEY`), `LLM_ENABLED=true`, `LLM_TIMEOUT_SECONDS=180`, `LLM_MAX_RETRIES=3`, `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_CONTEXT_WINDOW_TOKENS=262144`, `LLM_TEMPERATURE=0`, `LLM_CONCURRENCY=2`, `LLM_CACHE_ENABLED=true`, `LLM_MIN_CONFIDENCE=0.6`, `LLM_MAX_CALLS_PER_DOC=1500` |
 | Learning | `LEARN_LLM_MODE=auto` |
 | STM | `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`, `STM_TTL_HOURS=72` |
 | Retrieval/Serving | `VECTOR_TOP_N=30`, `FTS_TOP_N=30`, `RRF_K=60`, `GRAPH_MAX_HOPS=2`, `EXPANSION_TOP_K=5`, `DEFAULT_QUERY_TOP_K=8`, `CONTEXT_MAX_CHARS=24000`, `SERVING_MAX_TOOL_CALLS=4` |
+| Web UI (optional `[web]` extra) | `WEB_HOST=127.0.0.1`, `WEB_PORT=8000`, `WEB_ALLOW_THINKING=false` |
 | Logging | `LOG_LEVEL=INFO` |
 
 ---
@@ -509,11 +632,15 @@ virtual-ca stats [--json]
 virtual-ca review [--json]
 virtual-ca export-kb <dest-dir-or.zip> [--sessions|--no-sessions] [--json]
 virtual-ca import-kb <source-dir-or.zip> [--force] [--dry-run] [--json]
+virtual-ca ui [--host HOST] [--port PORT] [--open] [--allow-thinking] [--allow-remote]
 ```
 
-Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.session()`, `.stats()`,
-`.export_kb()`, `.import_kb()`; direct `LearningAgent`, `ServingAgent` for tests. `--json` =
-Pydantic-serialized responses.
+Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.ask_stream()`, `.session()`,
+`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()`; `.ask()`/`.ask_stream()` accept
+optional `thinking_budget_tokens` (forwarded to the gateway as `reasoning_budget_tokens`);
+direct `LearningAgent`, `ServingAgent` for tests. `--json` = Pydantic-serialized responses.
+`ui` requires the optional `[web]` extra and serves the static browser app; non-loopback hosts
+need `--allow-remote`.
 
 ---
 
@@ -529,6 +656,19 @@ Pydantic-serialized responses.
   slots/override/reference resolution/rolling summary/session isolation; deterministic verifier
   (strict `[uid]`, union plain-text check, mapping flags, stub disclosure); repair only on hard
   failure; hot-path call count ≤ 2 LLM calls.
+- **Streaming + local web UI tests:** `MockTransport` SSE streaming (content/reasoning deltas,
+  fragmented tool calls, usage tolerance, `[DONE]`/malformed frames, pre-stream retry, mid-stream
+  failure, empty-content reset/retry, cache parity, non-SSE fallback); `ServingAgent.ask_stream`
+  event order/parity, thinking gate + absence from `Answer`/trace/session, cancellation without
+  partial STM save; SSE envelope sequencing/single terminal/heartbeat/early close; FastAPI app
+  (capabilities incl. `llm_model`/budget presets/context window, stats, session CRUD, query SSE,
+  ask SSE with/without thinking, `stream=False`, thinking-budget default/override + updater
+  exclusion, token totals/model trace, validation/limits, Origin guard `403`, busy lock `409`,
+  generic `500`, static assets/CSP/no inline script or event handlers, 5-level text-size and
+  budget-preset markup); LLM client reasoning-budget payload/clamp/cache-key tests;
+  `ServingAgent` budget forwarding, token-usage totals and validation; CLI `ui`
+  parser/gates/lazy-extra hint/runner wiring; runner loopback gate, browser-open thread and
+  bind-failure paths.
 - **Reference bundle regression (local, skipped if absent):** 910 pages, 303 tables, 29 mapping
   tables, 43 degraded, 536/536 sections or reported misses, glitch repairs, section 2/3 boundaries.
 - **Golden eval (`tests/eval/`):** 34 synthetic queries + 27 reference-bundle
@@ -539,10 +679,10 @@ Pydantic-serialized responses.
   table classification accuracy **100%**, learning calls/tokens/cost/latency recorded;
   query p50 ~17 ms synthetic / ~63 ms reference (< 1 s gate).
 - **Live integration (`scripts/integration_check.py`):** `/models` + `qwen3.8-flash-next`
-  chat + JSON + forced tool-call smoke; embeddings 2,560 dims; mini auto-learn on the
-  hierarchy fixture → query/ask with live LLM (verification + citation resolution + session)
-  → stats; optional real bundle learn via `--real-bundle`; non-zero exit on failure; keys
-  never printed (redacted errors).
+  chat + JSON + forced tool-call + streaming smoke; embeddings 2,560 dims; mini auto-learn on the
+  hierarchy fixture → query + streamed `ask_stream` with live LLM (draft matches verified answer,
+  verification + citation resolution + session) → stats; optional real bundle learn via
+  `--real-bundle`; non-zero exit on failure; keys never printed (redacted errors).
 
 ---
 
@@ -565,9 +705,16 @@ All components described in this document are implemented and verified:
 - KB export/import (`export-kb` / `import-kb`, `VirtualCA.export_kb` / `.import_kb`,
   `storage/local/transfer.py`) with `kb_meta.json` validation, atomic swap/rollback, session
   handling, and round-trip guarantee tests (stats/query parity, learn skip, cache reuse).
+- Local web UI + streaming (`virtual-ca ui`, `[web]` extra FastAPI + uvicorn, zero-build static
+  frontend, SSE bridge, thinking/trace/sources/session/raw toggles, five-level persisted text
+  size, model/token usage readouts (`llm_model`, `trace.usage`, `trace.model`), thinking-budget
+  presets 64K/96K/128K/192K/MAX 262,144 with context-window-safe `max_tokens`,
+  `ServingAgent.ask_stream`, `VirtualCA.ask_stream`, streaming `LLMClient.chat`, CLI/live
+  integration checks).
 
 Storage remains all-local embedded (ChromaDB + NetworkX + SQLite); there is no
-Postgres/AGE/pgvector or external serving process.
+Postgres/AGE/pgvector or external database/serving daemon. The optional `virtual-ca ui` process
+is the only additional in-package process and runs in-process against the same embedded KB.
 
 ---
 

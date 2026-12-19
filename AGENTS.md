@@ -32,23 +32,25 @@ only network dependency.
 
 ## Authoritative documents
 
-1. `ARCHITECTURE.md` — **v3.2 authoritative design contract**: offline bundles, Learning/Serving
+1. `ARCHITECTURE.md` - **v3.2 authoritative design contract**: offline bundles, Learning/Serving
    agents, STM, contextual retrieval, small-to-big hydration, verification & stub rules,
    all-local embedded storage.
-2. `PROPOSAL.md` — **v3.2 implementation blueprint**: testing/eval, prompt contracts,
-   cost/risks, walkthroughs (renamed from `PRAPOSAL.md`).
-3. `README.md` — **strictly the user guide**: installation, configuration, and how to run the
-   Learning Agent and Serving Agent. Do not put project layout, contributor workflow, or
-   internal progress notes there.
-4. `.env.example` — canonical list of environment variables and defaults (never put real secrets here).
-5. `AGENTS.md` (this file) — contributor/agent conventions, project layout, invariants,
+2. `README.md` - **strictly the user guide**: installation, configuration, data availability, and
+   how to run the Learning Agent and Serving Agent. Do not put project layout, contributor
+   workflow, or internal progress notes there.
+3. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
+4. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
    commands, and progress log.
+5. `PLAN.md` - local web UI implementation plan/progress tracker (retained for the web UI
+   feature history).
 
 ## Current status
 
 - **Complete, verified, and archive-only.** All components are implemented and tested; storage is
   exclusively all-local embedded (ChromaDB + NetworkX + SQLite). No Postgres/AGE/pgvector, Docker,
-  database server, or external serving process is part of the design.
+  database server, or external serving daemon is part of the design. The optional local UI
+  (`virtual-ca ui`) is an in-process FastAPI/uvicorn server over the same embedded KB, loopback
+  by default.
 - **Architecture v3.2 contract (docs/config):** offline post-Docling bundles; dual-loop Learning +
   Serving design; six design decisions (3 unified learning prompts: `table_classifier_v1`
   batched ≤ 10, `table_facts_v1`, `section_enricher_v1`; hard filters only deterministic metadata
@@ -209,9 +211,52 @@ only network dependency.
   `--no-sessions`, `--force`, `--dry-run`, `--json`). Sessions excluded by default; zip extraction
   rejects traversal/symlink/unexpected entries; registry/signatures, LLM cache and stored vectors
   travel unchanged (unchanged `learn` skips; forced re-learn costs 0 LLM calls).
-- **Verification:** **435 passed, 2 live-skipped** (437 collected; live-gateway tests gated on
-  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean, coverage **90%** (8,070 statements, 593
-  missed). Golden eval: **all 17 gates pass** (`overall_passed=True`).
+- **Local web UI + streaming (additive transport layer):** optional `[web]` extra (FastAPI +
+  uvicorn); `virtual-ca ui [--host] [--port] [--open] [--allow-thinking] [--allow-remote]`
+  (`WEB_HOST=127.0.0.1`, `WEB_PORT=8000`, `WEB_ALLOW_THINKING=false`; non-loopback bind requires
+  `--allow-remote`; lazy import hint when `[web]` is missing). `clients/llm.py`
+  `chat(..., stream, on_delta, reasoning_budget_tokens)` with `LLMDelta` SSE parsing
+  (content/reasoning/tool-call fragments/usage/`[DONE]`, pre-stream retry + non-SSE/4xx fallback,
+  mid-stream failure, cache parity, no caching of truncated responses) and thinking-budget
+  sizing (`max_tokens = budget + output reserve` clamped under `LLM_CONTEXT_WINDOW_TOKENS` with
+  a conservative prompt estimate + 4,096 margin; payload fields in cache key);
+  `serving/events.py` typed `AgentEvent`s; `serving/agent.py` shared `_run_ask(..., emit,
+  stream, thinking, thinking_budget_tokens)` with unchanged `ask()`,
+  new `ask_stream()` (`turn_started`, `stage`, `thinking`, `llm_call`, `answer_delta`,
+  `answer_reset`, `tool_call`, `tool_result`, `verification`, `stm_update`, `warning`, `error`,
+  `done`; live draft replaced on repair; `done` authoritative; cancellation never saves partial
+  STM; additive `Answer.trace.timings_ms`/`llm_calls`/`features` metadata plus `model`,
+  `thinking_budget_tokens`, and `usage` totals across answer/repair/updater calls); the thinking
+  budget applies to the answer hot path + repair, never the session updater;
+  `VirtualCA.ask_stream()` / `ask()` accept `thinking_budget_tokens`, plus `new_session_id()`.
+  `web/` (`__init__.py` options/loopback check, `schemas.py` strict requests incl. budget presets,
+  `streaming.py` SSE envelope/heartbeat, `server.py` FastAPI app/routes/locks/Origin
+  guard/security headers/generic 500, `runner.py` uvicorn/banner/browser open, `static/`
+  zero-build HTML/CSS/ES modules with "Chamber Ledger" light/dark design): endpoints `GET /`,
+  `/static/*`, `/api/capabilities`, `/api/stats`, `POST/GET/DELETE /api/sessions`,
+  `POST /api/chat/stream` (SSE envelope `id`/`event`/`data`, one terminal event, ~15 s
+  heartbeat, per-session `409` lock, body 64 KiB, message ≤ 8,000 chars). Thinking is ephemeral
+  and gated by server flag + request toggle; never in `Answer`/trace/citations/STM/logs/exports.
+  `/api/capabilities` advertises `llm_model`, `thinking_budget_presets`, default budget and
+  `limits.context_window_tokens`. UI toggles (localStorage): Streaming, Show thinking, Trace
+  timeline, Sources & citations, Session memory, Raw events; five-level text size (XS/S/M/L/XL,
+  default M, localStorage); header model chip + composer model/context note; per-memo model +
+  total token badge; Trace model/usage grid (prompt -> completion, cached, LLM calls, thinking
+  budget); ask/query mode, thinking-budget presets (64K/96K/128K/192K/MAX 262,144; disabled in
+  Query mode), `top_k`, statute filter; strict CSP (no inline script/style/handlers), all
+  model/document text rendered via DOM text nodes. Serving-only v1 (no
+  learn/export/import/review mutations). `scripts/integration_check.py` adds live streaming
+  smoke checks.
+- **Verification:** **544 passed, 2 live-skipped** (546 collected; live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean (156 files formatted; 57 source files
+  type-checked), coverage **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial);
+  golden eval **all 17 gates pass** (`overall_passed=True`). Web UI suite adds
+  `tests/unit/clients/test_llm_stream.py`, `tests/unit/serving/test_agent_stream.py`,
+  `tests/unit/web/test_{server,runner,streaming}.py`, `tests/unit/test_cli_ui.py` and web config
+  tests; UI-refinement tests cover reasoning-budget payload/clamping/cache keys, agent budget +
+  token totals, capabilities/default/override/validation and static text-size/budget markup.
+  `web/__init__.py` 100%, `runner.py` 100%, `events.py` 100%, `streaming.py` 97%,
+  `schemas.py` 93%, `server.py` 94%, `config.py` 100%.
 - **Live KB (`.local_kb`):** 3 documents committed (proprietary bundle → bare Act → Rules 2026) —
   13,909 chunks = vectors, 15,768 nodes, 16,318 edges; Rules `--llm auto`: 2,169 accepted /
   357 rejected / 26 review (383-item queue); see Progress log for detail.
@@ -232,15 +277,20 @@ only network dependency.
 - Git repo on branch `main` with remote `origin` (branch renamed from `master` by user; pushes are
   user-controlled — commits are local unless asked). `.env` and `.venv/` are git-ignored.
 - Package uses `src/` layout, Hatchling build backend, package `virtual_ca`, dist name `virtual-ca`.
-- Optional extras: `dev` only (pytest, pytest-asyncio, pytest-cov, mypy, ruff, pre-commit).
-  The former `postgres` extra (`psycopg`, `pgvector`) was removed in v3.2; those packages may
-  still linger in an existing `.venv` but are not dependencies or used anywhere.
+- Optional extras: `dev` (pytest, pytest-asyncio, pytest-cov, mypy, ruff, pre-commit) and `web`
+  (FastAPI + uvicorn, needed only for `virtual-ca ui`; tests import FastAPI via TestClient, so
+  install `".[dev,web]"` for the full suite). The former `postgres` extra (`psycopg`,
+  `pgvector`) was removed in v3.2; those packages may still linger in an existing `.venv` but are
+  not dependencies or used anywhere.
+- Node.js is NOT required: the frontend is plain static files; optional syntax check can copy
+  `web/static/app.js` to a temp `.mjs` and run `node --check`.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| Install (editable + extras) | `.\.venv\Scripts\python.exe -m pip install -e ".[dev]"` |
+| Install (editable + extras) | `.\.venv\Scripts\python.exe -m pip install -e ".[dev,web]"` (or `".[dev]"` without the UI) |
+| Run local web UI | `.\.venv\Scripts\virtual-ca.exe ui --port 8000 [--open] [--allow-thinking] [--allow-remote]` |
 | Run all tests | `.\.venv\Scripts\python.exe -m pytest` |
 | Unit tests (offline) | `.\.venv\Scripts\python.exe -m pytest tests/unit` |
 | Tests with coverage | `.\.venv\Scripts\python.exe -m pytest --cov --cov-report=term-missing` |
@@ -263,14 +313,13 @@ only network dependency.
 virtual-ca/
 ├── LICENSE.md               # MIT License (https://opensource.org/license/mit)
 ├── ARCHITECTURE.md          # authoritative v3.2 design contract (do not silently diverge)
-├── PROPOSAL.md              # v3.2 implementation blueprint (eval, prompt contracts, walkthroughs)
-├── PLAN.md                  # working plan + progress tracker (bundle-cleanup/gov-docs/export-import)
 ├── AGENTS.md                # this file — contributor guide + progress log
-├── README.md                # user guide only (install/config/run Learning & Serving agents)
+├── README.md                # user guide only (install/config/run Learning & Serving agents + UI)
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
+├── PLAN.md                  # local web UI plan/phase tracker/progress log
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
 ├── .env.example             # documented env vars; copy to .env
-├── .gitignore               # ignores .env, .venv, .local_kb, .archive, data/examples/* (except README)
+├── .gitignore               # ignores .env, .venv, .local_kb, .archive, raw data under data/examples/ (tracks layout READMEs + .gitkeep)
 ├── .editorconfig
 ├── .pre-commit-config.yaml
 ├── .python-version
@@ -286,13 +335,16 @@ virtual-ca/
 │   ├── cli.py               # learn <bundle> [--statute] [--llm off|auto|full] [--force]
 │   │                        # [--dry-run] [--limit-sections N] [--report PATH];
 │   │                        # query/ask/chat/stats; review [--json]; export-kb/import-kb;
+│   │                        # ui [--host/--port/--open/--allow-thinking/--allow-remote];
 │   │                        # version
-│   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.session/.stats/
-│   │                        # .export_kb/.import_kb)
-│   ├── config.py            # pydantic-settings, all v3.2 envs (local-only)
+│   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.ask_stream/.session/
+│   │                        # .reset_session/.stats/.export_kb/.import_kb/.close)
+│   ├── config.py            # pydantic-settings, all envs incl. WEB_HOST/WEB_PORT/
+│   │                        # WEB_ALLOW_THINKING (local-only storage)
 │   ├── models.py            # SourceDocument/Table, Chunk, Graph, Applicability, MemoryNote,
 │   │                        # Query/Answer/Verification, STM, registry/ledger
-│   ├── clients/             # embeddings.py, llm.py + _http.py retry helper
+│   ├── clients/             # embeddings.py, llm.py (incl. SSE streaming + LLMDelta),
+│   │                        # __init__.py, _http.py retry helper
 │   ├── prompts/             # registry.py (versioned templates + SHA-256 hashes),
 │   │                        # learning.py (3 learning prompts),
 │   │                        # serving.py (3 serving prompts; 6 total)
@@ -302,7 +354,11 @@ virtual-ca/
 │   ├── learning/            # agent.py, extractors.py, chunks.py, committer.py;
 │   │                        # proposals.py, enrichment.py, validator.py
 │   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py,
-│   │                        # verifier.py, context.py, agent.py
+│   │                        # verifier.py, context.py, agent.py, events.py (AgentEvent)
+│   ├── web/                 # __init__.py (UiOptions/loopback), schemas.py, streaming.py (SSE),
+│   │                        # server.py (FastAPI app/routes/SSE bridge/middleware),
+│   │                        # runner.py (uvicorn/browser open), static/{index.html,styles.css,
+│   │                        # app.js,favicon.svg} (zero-build frontend, no CDN)
 │   └── storage/             # protocols.py, factory.py (local-only in v3.2)
 │       └── local/           # chroma.py, networkx.py (atomic graph.json), sqlite_db.py, fts.py,
 │                            # registry.py, ledger.py, llm_cache.py, sessions.py, transfer.py
@@ -310,14 +366,14 @@ virtual-ca/
 └── tests/
     ├── contracts/           # backend-agnostic contract suites
     ├── unit/                # offline tests: config, models, prompts, storage contracts/
-    │                        # persistence/factory, clients (MockTransport), documents (loader/
-    │                        # formats/furniture/tables/normalize/mapping-tables/segmentation),
-    │                        # learning (extractors/validator/proposal gates/agent/chunks/
-    │                        # enrichment/helpers) + storage phase-2 merge/stub tests + transfer/
-    │                        # export-import round-trip/error tests (storage/test_transfer.py,
-    │                        # transfer_helpers.py), serving (analyzer/rrf/context/retrieval/tools/
-    │                        # stm/verifier/agent/cli/app), cli (learn/review/export-kb/import-kb),
-    │                        # integration script
+    │                        # persistence/factory, clients (MockTransport incl. streaming),
+    │                        # documents (loader/formats/furniture/tables/normalize/
+    │                        # mapping-tables/segmentation), learning (extractors/validator/
+    │                        # proposal gates/agent/chunks/enrichment/helpers/committer), storage
+    │                        # phase-2 merge/stub + transfer/export-import tests, serving
+    │                        # (analyzer/rrf/context/retrieval/tools/stm/verifier/agent/streaming
+    │                        # agent/cli/app), web (server/streaming/runner), cli (learn/review/
+    │                        # export-kb/import-kb, test_cli_ui), integration script
     ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1) + skipped-if-absent
     │                        # reference-bundle regression (proprietary bundle + gov act + gov rules;
     │                        # loader + deterministic learn + auto dry-run limited + eval)
@@ -345,14 +401,23 @@ virtual-ca/
   embed `context_header + title + statute_code + markdown_content` without instruction
   (contextual retrieval header; deterministic template fallback when LLM off).
 - LLM: `LLM_BASE_URL=https://your-gateway.example/v1`, model `qwen3.8-flash-next`, OpenAI-compatible
-  `/chat/completions`. Responses include `content` and `reasoning_content` — never store or return
+  `/chat/completions`. Responses include `content` and `reasoning_content` - never store or return
   reasoning traces as memory/answer; handle empty `content` (token budget). Use structured/JSON
   output + Pydantic validation; cache LLM calls by SHA-256 of `(model, prompt_version, request)`.
-  `LLM_MAX_CALLS_PER_DOC=1500` learning budget; `LEARN_LLM_MODE=auto`; STM config `STM_MAX_TURNS=8`,
-  `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`, `STM_TTL_HOURS=72`.
+  `LLM_MAX_CALLS_PER_DOC=1500` learning budget; `LLM_CONTEXT_WINDOW_TOKENS=262144` (default model
+  context; sizes `max_tokens` for thinking-budget presets); `LEARN_LLM_MODE=auto`; STM config
+  `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`,
+  `STM_TTL_HOURS=72`.
 - Storage is always all-local embedded under `LOCAL_KB_DIR` (Chroma `chroma/`, `graph.json`,
   `fts.db`, `sessions.db`). There are **no** `STORAGE_BACKEND`, `DATABASE_URL`, or `POSTGRES_*`
   settings; stale values for those removed variables are ignored (`extra="ignore"`).
+- Web UI: `WEB_HOST=127.0.0.1`, `WEB_PORT=8000`, `WEB_ALLOW_THINKING=false`; `--host`, `--port`,
+  `--open`, `--allow-thinking`, `--allow-remote` CLI flags override defaults. Non-loopback binds
+  require `--allow-remote` (no authentication). No external CDN/font/script URLs; the frontend is
+  served only from bundled static files. Thinking-budget presets are constants
+  `THINKING_BUDGET_PRESETS=(65536, 98304, 131072, 196608, 262144)` with default `65536`
+  (`DEFAULT_THINKING_BUDGET_TOKENS`); all presets are validated by `ChatRequest` and mapped to
+  the gateway `reasoning_budget_tokens` field.
 
 ## Design invariants (from ARCHITECTURE.md v3.2 — do not violate)
 
@@ -387,7 +452,9 @@ virtual-ca/
   `ITA_2025:FORM:3CD`, `ITA_2025:CH:III`, `ITA_2025:SCH:XV`, `ITA_2025:MEM:SEC-2-summary`;
   global concepts `CONCEPT:<slug>`). Statute codes: `ITA_2025`, `ITR_2026`, `ITA_1961`, `ITR_1962`
   (CLI `--statute` override). All vertex/edge upserts idempotent; re-learning unchanged bundle is
-  a no-op (cache document hash + model/prompt versions + LLM cache).
+  a no-op (cache document hash + model/prompt versions + LLM cache). Shared global `CONCEPT:<slug>`
+  nodes preserve existing properties/provenance across documents (aliases union-merged) and are
+  retained by `delete_by_doc` while another document still references them.
 - **All-local embedded LTM (sole backend):** Chroma `PersistentClient(path=LOCAL_KB_DIR/"chroma")`
   / `EphemeralClient()` in tests; always pass precomputed 2,560-dim embeddings (never Chroma
   default EF). NetworkX `MultiDiGraph` persisted atomically to `LOCAL_KB_DIR/"graph.json"` via
@@ -466,9 +533,25 @@ virtual-ca/
   (`stub=true`, `has_full_text=false`); all tools/metadata expose `has_full_text`; agent must
   state *"Mapped from 1961 Act Section X (full 1961 statutory text not yet loaded in KB)"* rather
   than filling prior-law content from pretraining.
+- **Streaming + local web UI (additive, no new prompts or stages):** `ask()` behavior is
+  unchanged; `ask_stream()` yields typed `AgentEvent`s and shares the same `_run_ask` core.
+  Streamed answer deltas are a live draft only: deterministic verification runs after drafting,
+  `answer_reset` precedes any replaced answer, and `done` is authoritative. Model
+  `reasoning_content` ("thinking") is an opt-in ephemeral diagnostic channel gated by the server
+  flag **and** request toggle; it never enters `Answer`, `done`, trace, citations, STM/session
+  state, logs, errors, capabilities, or KB exports, and the UI renders it as plain text only.
+  `virtual-ca ui` binds loopback by default (non-loopback requires `--allow-remote`); no CORS;
+  mutating `/api/` requests with a mismatched `Origin` are rejected (`403`); strict CSP with no
+  inline scripts/styles/event handlers; all model/document text is rendered as escaped DOM text
+  nodes; thinking budgets cap only model reasoning (`reasoning_budget_tokens`) with
+  context-window-safe `max_tokens`; `Answer.trace.usage` aggregates tokens across answer,
+  repair and session-updater calls without reasoning text; v1 is Serving-only (chat/query,
+  stats, sessions, toggles, text size, model/token readouts, thinking budgets) -
+  learning/export/import/review mutations remain CLI-only.
 - **Delivery scope:** deterministic core + validated Learning Agent + Serving Agent/STM deliver
-  `learn --llm auto` + `chat` end-to-end on `ITA_2025`. `structure_repair_v1` is deferred until
-  local golden eval reaches **Hit@8 ≥ 0.90**. Storage stays all-local embedded (no
+  `learn --llm auto` + `chat` end-to-end on `ITA_2025`, plus optional all-local browser UI
+  (`virtual-ca ui`) with streaming/thinking/trace toggles. `structure_repair_v1` is deferred
+  until local golden eval reaches **Hit@8 ≥ 0.90**. Storage stays all-local embedded (no
   Postgres/AGE/pgvector).
 
 ## Code conventions
@@ -506,6 +589,17 @@ virtual-ca/
   siblings), soft applicability boost with hard filters only on deterministic keys, STM slot
   extraction/override/evidence, working-memory "second proviso" resolution, rolling summary via
   `session_updater_v1`, session isolation/TTL, and hot-path LLM call count ≤ 2 on scripted turns.
+- Web UI/streaming tests must cover: SSE deltas/reasoning separation/fragmented tool args/
+  malformed frames/pre-stream retry/mid-stream failure/empty-content reset/cache parity/non-SSE
+  fallback; `ask_stream` event order/parity/thinking-gate/ephemeral isolation/cancellation;
+  LLM `reasoning_budget_tokens` payload/max_tokens clamping/cache keys; agent budget forwarding
+  (answer + repair, updater excluded), budget validation, `trace.usage`/`trace.model` totals;
+  FastAPI capabilities (model/budget presets/context window), stats, session CRUD, query SSE,
+  ask SSE with/without thinking, `stream=False` thinking-once, budget default/override/validation,
+  validation limits, Origin guard, session busy `409`, generic `500`, static assets + CSP/no-inline,
+  5-level text-size + budget-preset markup; CLI `ui` parser/gates/lazy-extra hint and runner
+  loopback/browser-open/bind-error paths. Frontend has no Node test toolchain; verify with
+  static audit + `node --check` on a temp `.mjs` copy + manual browser smoke.
 - Mark external-service tests `@pytest.mark.integration`; live gateway calls also
   `@pytest.mark.live`.
 - Required coverage areas: bundle loader variants, table classification/multi-page stitching,
@@ -1104,6 +1198,174 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     optional `metadata.json` example; `act/README.md` and `rules/README.md` list expected files
     and link to Data availability; `tests/fixtures/README.md` links to `tests/README.md`.
 
+- **2026-12-19 - Phase 4 docs finalized; `PLAN.md` retired**
+  - Updated the Phase 4 tracker with final doc scope and verification, synced `BENCHMARK.md`
+    with the current checks, then removed `PLAN.md` from the repository.
+  - Removed stale `PROPOSAL.md` references from `AGENTS.md`/`ARCHITECTURE.md`; `PLAN.md` and
+    `PROPOSAL.md` are no longer tracked. `AGENTS.md` layout/checklist updated.
+  - Verification: relative Markdown links resolve; docs-only changes after the last full run
+    (**435 passed / 2 skipped**, golden eval **17/17 gates**, `ruff`/format/mypy clean).
+
+- **2026-12-19 - Graph ownership/commit integrity, verifier stub false positives, repair truncation**
+  - `storage/local/networkx.py`: `_merge_node` no longer lets a stub overwrite a full-text node's
+    properties, provenance (`source_doc_id`/`learn_run_id`), label, or title, so a later document
+    (e.g. Rules) cannot take ownership of an Act node and `delete_by_doc` cannot remove it;
+    `upsert_edges` validates every endpoint before applying any edge (atomic batch).
+  - `learning/committer.py`: `MemoryCommitter.commit` validates edge endpoints after the optional
+    forced reconcile *before* deleting/indexing/mutating anything, preventing partial commits from
+    being flushed on close.
+  - `serving/verifier.py`: plain-text mentions of a stub identifier already present verbatim in
+    loaded non-stub context text (e.g. a loaded rule referencing a section/form) no longer trigger
+    `missing_stub_disclosure`; genuine stub citations and unloaded-stub plain-text mentions still
+    require disclosure.
+  - `clients/llm.py` + `serving/agent.py`: never cache or replay cached `finish_reason=length`
+    responses; `answer_repair_v1` uses configured output budget (4096 default instead of hardcoded
+    2048) and treats invalid JSON or truncated responses as repair failures instead of returning
+    raw JSON as the answer (best-effort draft is kept with a warning).
+  - Tests/regression: graph stub ownership/delete, atomic edge batch, committer prevalidation and
+    force Rules ownership preservation, verifier loaded-text vs genuine stub disclosure, invalid/
+    truncated repair handling, LLM truncated-response non-caching; fixed nested `repair_response`
+    fixture in `tests/eval/multi_turn_scripts.json`.
+  - Verification: **533 passed, 2 skipped** (live gateway tests gated on `VIRTUAL_CA_LIVE=1`);
+    `ruff check .`, `ruff format --check .` (156 files), `mypy` strict (57 source files) clean;
+    golden eval `python -m tests.eval.runner --reference --json` → **overall_passed=True, all 17
+    gates pass**.
+  - Local `.local_kb/graph.json` corruption from earlier failed Rules runs was not modified; repair
+    by re-learning the bare Act (`virtual-ca learn data/examples/income-tax-bare-2025-india/act
+    --statute ITA_2025 --llm off --force`).
+
+- **2026-12-19 - Shared Concept node provenance and delete safety**
+  - `storage/local/networkx.py`: global `Concept` node merges preserve existing properties and
+    provenance (`name`, `facet`, `confidence`, `model`, `prompt_version`, `learn_run_id`,
+    `source_doc_id`), union aliases, and only fill missing fields, so re-learning one document
+    (e.g. bare Act `--llm auto --force`) cannot rewrite Rules-enriched concepts.
+  - `delete_by_doc` keeps shared `CONCEPT:*` nodes still referenced by another document's edges,
+    reassigning ownership/provenance from a deterministic remaining edge, and removes them with
+    the last reference; returns the count of actually removed nodes.
+  - `storage/protocols.py` documents the shared-concept delete semantics.
+  - Tests: concept merge provenance/aliases/missing-field fill, shared-concept delete retention
+    and provenance handoff until last reference, and committer force/relearn round trip preserving
+    shared concepts across Rules/Act documents.
+  - Verification: **537 passed, 2 skipped** (live gateway tests gated on `VIRTUAL_CA_LIVE=1`);
+    `ruff check .`, `ruff format --check .` (156 files), `mypy` strict (57 source files) clean;
+    golden eval `python -m tests.eval.runner --reference --json` → **overall_passed=True, all 17
+    gates pass**.
+
+- **2026-12-19 - Local web UI + streaming (PLAN.md Phases 1-5; optional `[web]` extra)**
+  - **Phase 1 (LLM streaming):** `clients/llm.py` gained `LLMDelta(reasoning|content|reset)` and
+    `chat(..., stream=False, on_delta=None)` using OpenAI-compatible SSE parsing (fragmented
+    tool-call arguments assembled, usage optional, `[DONE]`/malformed frames tolerated,
+    reasoning kept separate from content). Pre-stream retry/backoff applies; pre-stream 4xx or
+    non-SSE body falls back to non-streaming; mid-stream failure surfaces cleanly; empty-content
+    reset/retry preserved; cache keys and results match non-streaming calls; `finish_reason=length`
+    responses are never cached. `tests/unit/clients/test_llm_stream.py` added.
+  - **Phase 2 (agent events):** new `serving/events.py` typed `AgentEvent` models/sinks.
+    `ServingAgent._run_ask(..., emit, stream, thinking)` is the shared core; `ask()` keeps its
+    existing non-streaming behavior, `ask_stream()` yields `turn_started`, `stage`, `thinking`,
+    `llm_call`, `answer_delta`, `answer_reset`, `tool_call`, `tool_result`, `verification`,
+    `stm_update`, `warning`, `error`, `done`. A live draft streams via `answer_delta`; tool
+    calls/repair emit `answer_reset` before replacement; `done` carries the authoritative
+    `Answer`/`QueryResult`; `stream=False` still emits stage/tool/verifier events (and one
+    `thinking` event when thinking is enabled on the non-streamed path); `Answer.trace` gains
+    additive `timings_ms`, `llm_calls` metadata and `features: {streaming, thinking}` — never
+    reasoning text. Thinking is gated, ephemeral, and absent from `Answer`/trace/session;
+    closing the iterator cancels without saving a partial STM update. `VirtualCA.ask_stream()`
+    and `new_session_id()` added. `tests/unit/serving/test_agent_stream.py` added;
+    `scripts/integration_check.py` gained live streaming checks + unit tests.
+  - **Phase 3 (server/auth-free local server + CLI):** `[web]` extra in `pyproject.toml`
+    (FastAPI + uvicorn; mypy overrides); `config.py` `WEB_HOST=127.0.0.1`, `WEB_PORT=8000`,
+    `WEB_ALLOW_THINKING=false`; `web/__init__.py` (`UiOptions`, `is_loopback_host`, stdlib-only),
+    `web/schemas.py` (strict request/response DTOs: message 1-8,000 chars, `mode` ask|query,
+    `top_k` 1-50, statute `[A-Z0-9_-]`, session ID `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`),
+    `web/streaming.py` (SSE envelope `id`/`event`/`data` `{seq,type,ts,turn_id,data}`, one
+    terminal `done`/`error`, `: keep-alive`), `web/server.py` (FastAPI app factory + lifespan,
+    static assets, `/api/capabilities`, `/api/stats`, session CRUD, `POST /api/chat/stream` SSE
+    bridge with per-session `409` lock/heartbeat/disconnect cancel, Origin guard `403` on
+    mutating `/api/`, body limit 64 KiB `413`, generic 500 caught inside `WebGuardMiddleware`,
+    strict CSP/security headers, no CORS, no-store on `/api/`), `web/runner.py` (uvicorn runner,
+    loopback/remote gate, ready banner, delayed browser open, bind-failure exit 1). CLI
+    `virtual-ca ui` parser + `run_ui_command` (`--host`, `--port`, `--open`, `--allow-thinking`,
+    `--allow-remote`; lazy import hint when `[web]` missing; `main` dispatch).
+    Tests: `tests/unit/web/test_server.py` (20), `test_runner.py` (16), `test_streaming.py` (8),
+    `tests/unit/test_cli_ui.py`, web config tests in `tests/unit/test_config.py` — all green.
+  - **Phase 4 (frontend):** zero-build `web/static/index.html` (11.4 KB), `styles.css` (46.7 KB),
+    `favicon.svg`, `app.js` (104 KB) — "Chamber Ledger" editorial light/dark design with local
+    font stacks, no CDN/Node; SSE client via `fetch` + `ReadableStream` + `AbortController` Stop;
+    streaming draft + repair replacement, verification badge, warnings, clickable citations
+    opening cited blocks in Sources; inspector tabs Trace / Sources / Session / Thinking / Raw
+    events; persisted toggles (Streaming, Show thinking [capability-gated], Trace timeline,
+    Sources & citations, Session memory, Raw events); session New/Reset + reload STM restore;
+    query mode, advanced `top_k`/statute controls; safe text-node rendering + minimal
+    `http(s)`-only markdown links; ARIA live status, keyboard send, reduced motion, mobile
+    layout. Static audit: all DOM IDs referenced exist, no innerHTML/unsafe HTML APIs, no inline
+    script/style/event handlers, no external URLs; `node --check` passed on temp `.mjs` copy.
+  - **Phase 5 (CI/docs/verification):** `.github/workflows/ci.yml` installs `".[dev,web]"`;
+    `README.md` gained optional install, `virtual-ca ui` usage/flags, `WEB_*` config rows, a
+    "Local web UI (optional)" section (features, toggles, thinking ephemerality, security/scope,
+    `ask_stream`); `ARCHITECTURE.md` gained the additive §5.4 streaming/web-UI contract,
+    invariant #11, env/CLI/test-plan/live-integration updates (prompt count unchanged at 6);
+    `BENCHMARK.md` and this file updated. `PLAN.md` phase tracker completed.
+  - Full-tree verification: **533 passed, 2 skipped** (535 collected); coverage **90%** (8,883
+    statements, 633 missed; 3,272 branches, 426 partial); `ruff check .` clean; `ruff format
+    --check .` 156 files formatted; `mypy` strict 57 source files clean; golden eval
+    `tests.eval.runner --reference --report tests/eval/eval_report.json` → `overall_passed=True`,
+    **17/17 gates pass**; wheel build check includes all `web/static/*` assets and `events.py`.
+  - Live verification: `scripts/integration_check.py` PASS (models 16 listed, chat JSON/tool,
+    streaming 58 content + 65 reasoning deltas, embeddings 2,560 dims, mini-learn 12 chunks /
+    2 LLM calls, query 13 blocks, verified answer with 8 citations in 3 hot-path calls / 0
+    repairs / 612 streamed deltas; optional real-bundle skipped). Local UI server smoke on
+    `.local_kb` (port 8765, no thinking): `/` 200 + strict CSP, `app.js` 200 (104,065 B),
+    capabilities `llm_enabled=true`, stats, session create, query SSE
+    (`turn_started,stage,stage,done`). On port 8766 with `--allow-thinking`: assets served
+    (`app.js` 200), capabilities `thinking_allowed=true`, live ask SSE emitted
+    `turn_started=1, stage=8, llm_call=4, thinking=637, tool_call=3, tool_result=3,
+    answer_delta=468, verification=1, stm_update=1, done=1` with terminal `done`. Headless
+    Chrome rendered the UI from the running server (layout, capabilities badges, created
+    session, composer) in a screenshot; manual interactive browser click-through
+    (toggles/citations/Stop) remains a human checklist item in `PLAN.md`.
+
+- **2026-12-19 - Web UI refinements: text size, model/tokens, thinking budgets**
+  - **Thinking budgets (backend):** `config.py` adds `LLM_CONTEXT_WINDOW_TOKENS=262144`,
+    `THINKING_BUDGET_PRESETS=(65536, 98304, 131072, 196608, 262144)` and
+    `DEFAULT_THINKING_BUDGET_TOKENS=65536`; `clients/llm.py` `chat(..., reasoning_budget_tokens=None)`
+    sends the gateway `reasoning_budget_tokens` field and sizes `max_tokens = budget + output
+    reserve`, clamped to the context window minus a conservative serialized-prompt estimate
+    (chars/3 + per-message overhead) and 4,096-token safety margin (payload fields participate
+    in the cache key). `ServingAgent.ask`/`ask_stream`/`_run_ask` and `VirtualCA.ask`/`ask_stream`
+    accept `thinking_budget_tokens`; it applies to the answer hot path and `answer_repair_v1`
+    call (never `session_updater_v1`), and `turn_started` reports it. `trace` gains `model`,
+    `thinking_budget_tokens` and `usage` totals (`prompt_tokens`, `completion_tokens`,
+    `total_tokens`, `cached_tokens`, `llm_calls`, `hot_path_llm_calls`, `updater_llm_calls`).
+  - **Web API:** `ChatRequest.thinking_budget_tokens` is optional and restricted to the presets
+    (default 65536 in `/api/chat/stream`, Ask mode only); `/api/capabilities` now advertises
+    `llm_model`, `thinking_budget_presets`, `defaults.thinking_budget_tokens` and
+    `limits.context_window_tokens` (no secrets).
+  - **Frontend:** Features adds a five-level text-size selector (XS/S/M/L/XL, default M;
+    `html[data-text-size]` root scaling, `body` at `1rem`, persisted in
+    `localStorage['virtual-ca.textSize.v1']`) with radiogroup/arrow-key semantics. Header gains
+    a configured-model chip; composer hint shows model + context window; Ask-mode composer adds
+    the thinking-budget select (64K/96K/128K/192K/MAX 262,144, disabled in Query mode). Each
+    completed Ask memo shows model and total-token badges; Trace adds a model/usage grid
+    (total, prompt -> completion, cached tokens, LLM calls, thinking budget); live `llm_call`
+    events update the trace grid and terminal `done` pins authoritative totals; `turn_started`
+    detail includes the budget. Static/browser smoke confirmed model chip/note, budget selector,
+    5-level text-size state and CSP-safe markup (no inline script/style/handlers).
+  - **Tests/docs:** new/updated coverage in `tests/unit/clients/test_llm.py`
+    (budget payload, window clamp, cache-key separation, validation), `test_llm_stream.py`
+    (stream payload budget), `tests/unit/serving/test_agent.py` (budget on answer not updater,
+    usage totals, validation), `test_agent_stream.py` (turn_started/trace budget + usage), and
+    `tests/unit/web/test_server.py` (capabilities shape, schema presets, budget default/override
+    forwarding, validation, static text-size/budget markup). Docs updated in `README.md`,
+    `ARCHITECTURE.md` (§5.4 + env/CLI/tests/status), `BENCHMARK.md`, `PLAN.md` (Phase 6) and
+    `.env.example` (`LLM_CONTEXT_WINDOW_TOKENS`).
+  - **Verification:** **544 passed, 2 skipped** (546 collected; live-gateway tests gated on
+    `VIRTUAL_CA_LIVE=1`); coverage **90%** (8,991 statements, 640 missed; 3,326 branches,
+    435 partial); `ruff check .` clean; `ruff format --check .` 156 files formatted; `mypy`
+    strict 57 source files clean; `node --check` passed on temp `.mjs` copy; local HTTP
+    `/api/capabilities` smoke + headless Chrome DOM/screenshot confirmed rendered model chip,
+    model/context note, budget selector and 5-level text-size controls. Manual browser
+    click-through remains a human checklist item in `PLAN.md`.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1117,6 +1379,8 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] **Phase 0-1** — sanitized normalized reference bundle (`bundle.json` + `metadata.json`), gov bare Act + Rules 2026 onboarding, reference consumers updated, normalized bundle re-learned
 - [x] **Phase 2** — bare-act/rules/forms/ordinal-schedule segmentation, Rule/Form extraction, merge/stub invariants, embedding batching, gov eval + fixtures + regression
 - [x] **Phase 3** — KB export/import (`kb_meta.json`, `export-kb`/`import-kb`, `VirtualCA.export_kb`/`import_kb`, `storage/local/transfer.py`) with validation, atomic swap/rollback, session handling, round-trip/cache-reuse/error tests
-- [x] **Phase 4** — docs (`PLAN.md`, `README.md`, `ARCHITECTURE.md`, `BENCHMARK.md`, `AGENTS.md`)
+- [x] **Phase 4** — docs (`README.md`, `ARCHITECTURE.md`, `BENCHMARK.md`, `AGENTS.md`, bundle READMEs); earlier bundle/gov/KB plan retired after completion (the file now tracks the local web UI plan)
 - [x] Data trim — move all local `.zip` + source PDFs to git-ignored `.archive/`, keep `data/examples/` runtime-only (JSON + metadata, still git-ignored)
 - [x] Bundle layout — rename reference bundle to `income-tax-bare-2025-india/proprietary/`, track act/rules READMEs + proprietary `.gitkeep`, keep raw processed data git-ignored, update README disclosure (non-commercial case-by-case offer)
+- [x] Local web UI + streaming - optional `[web]` extra, `virtual-ca ui` CLI, FastAPI/SSE server, zero-build frontend with toggleable thinking/trace/sources/session/raw panels, `LLMClient.chat(stream)`, `ServingAgent.ask_stream`, CI `".[dev,web]"`, docs, tests, live integration + local HTTP/SSE smoke (manual browser click-through remains a human checklist item)
+- [x] Web UI refinements - five-level persisted text size (XS/S/M/L/XL, default M), model name + token usage readouts (`llm_model`, per-memo totals, Trace usage grid, `trace.usage`/`trace.model`), thinking-budget presets 64K/96K/128K/192K/MAX 262,144 wired UI -> API -> agent -> gateway `reasoning_budget_tokens` with context-window-safe `max_tokens`; tests/docs/local HTTP + headless Chrome smoke; manual browser click-through remains a human checklist item

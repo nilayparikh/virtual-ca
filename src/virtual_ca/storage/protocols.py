@@ -167,7 +167,12 @@ class GraphStore(Protocol):
         ...
 
     def delete_by_doc(self, doc_id: str) -> int:
-        """Delete nodes/edges whose ``source_doc_id`` property equals ``doc_id``."""
+        """Delete nodes/edges whose ``source_doc_id`` property equals ``doc_id``.
+
+        Shared global ``Concept`` nodes (``CONCEPT:*``) are kept while another
+        document's edge still references them; their provenance is reassigned
+        from a remaining referencing edge until the last reference is removed.
+        """
         ...
 
     def flush(self) -> None:

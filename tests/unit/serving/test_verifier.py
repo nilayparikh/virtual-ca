@@ -428,6 +428,124 @@ def test_iter_rule_sub_unit_uid_maps_to_rule_mention() -> None:
     assert report.checks["stub_disclosure"] is True
 
 
+def test_plaintext_mention_covered_by_loaded_context_text_needs_no_stub_disclosure() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITR_2026:RULE:31",
+                label="Rule",
+                properties={"rule_no": "31", "has_full_text": True, "stub": False},
+            ),
+            # Stale/corrupted graph state: the section full text is loaded
+            # elsewhere but the graph node still looks like a stub.
+            GraphNode(
+                uid="ITA_2025:SEC:45",
+                label="Section",
+                properties={
+                    "section_number": "45",
+                    "title": "Expenditure on scientific research.",
+                    "has_full_text": False,
+                    "stub": True,
+                },
+            ),
+        ]
+    )
+    graph.upsert_edges(
+        [
+            GraphEdge(
+                source_uid="ITR_2026:RULE:31",
+                target_uid="ITA_2025:SEC:45",
+                edge_type="CROSS_REFERENCES",
+                key="xref:45",
+                properties={"reference_text": "section 45"},
+            )
+        ]
+    )
+    blocks = [
+        ContextBlock(
+            uid="ITR_2026:RULE:31",
+            statute_code="ITR_2026",
+            entity_type="rule",
+            title="Rule 31",
+            section_number="31",
+            markdown_content="Rule 31 applies read with section 45(4)(a) of the Act.",
+            has_full_text=True,
+            stub=False,
+            authority_tier="rules",
+        )
+    ]
+    report = verify_answer(
+        "Rule 31 applies read with section 45(4)(a) [ITR_2026:RULE:31].",
+        blocks,
+        graph,
+    )
+    assert report.passed is True
+    assert report.checks["stub_disclosure"] is True
+    assert report.checks["plaintext_mentions"] is True
+
+
+def test_plaintext_mention_of_unloaded_stub_still_requires_disclosure() -> None:
+    graph = NetworkXGraphStore()
+    graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITA_2025:SEC:45",
+                label="Section",
+                properties={"section_number": "45", "has_full_text": True, "stub": False},
+            ),
+            GraphNode(
+                uid="ITA_1961:SEC:35",
+                label="Section",
+                properties={
+                    "section_number": "35",
+                    "has_full_text": False,
+                    "stub": True,
+                },
+            ),
+        ]
+    )
+    graph.upsert_edges(
+        [
+            GraphEdge(
+                source_uid="ITA_2025:SEC:45",
+                target_uid="ITA_1961:SEC:35",
+                edge_type="MAPS_FROM",
+                key="mapping:35",
+                properties={"mapping_type": "split"},
+            )
+        ]
+    )
+    blocks = [
+        ContextBlock(
+            uid="ITA_2025:SEC:45",
+            statute_code="ITA_2025",
+            entity_type="section",
+            title="Capital expenditure",
+            section_number="45",
+            markdown_content="Capital expenditure allowance.",
+            has_full_text=True,
+            mapping_type="split",
+            authority_tier="current_act",
+        )
+    ]
+    missing = verify_answer(
+        "The split mapping from 1961 Act section 35 applies [ITA_2025:SEC:45].",
+        blocks,
+        graph,
+    )
+    assert missing.passed is False
+    assert "missing_stub_disclosure" in failure_codes(missing)
+    disclosed = verify_answer(
+        "The split mapping from 1961 Act section 35 applies (full 1961 statutory text "
+        "not loaded in the KB) [ITA_2025:SEC:45].",
+        blocks,
+        graph,
+    )
+    assert disclosed.passed is True
+    assert disclosed.checks["stub_disclosure"] is True
+
+
 def test_loaded_rule_overrides_stale_stub_graph_node_for_disclosure() -> None:
     graph = NetworkXGraphStore()
     graph.upsert_nodes(
