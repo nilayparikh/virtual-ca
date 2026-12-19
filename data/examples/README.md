@@ -46,5 +46,9 @@ and cover/TOC text (CLI `--statute` overrides). Suggested naming for future bund
 - Markdown-only bundle (reduced structure confidence)
 - Multiple documents in one bundle
 
+Local source archives (`.zip`), original PDFs, and one-off scripts are kept outside this folder
+under the repo-root `.archive/` (git-ignored), so this folder only holds the JSON/Markdown and
+`metadata.json` files the loader reads.
+
 Everything in this folder is git-ignored except this README and `.gitkeep`.
 Do not place credentials, API keys, or personal data here.

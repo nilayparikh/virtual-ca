@@ -37,6 +37,9 @@ htmlcov/
 .local_kb/
 chroma/
 
+# Local archived source bundles/PDFs kept out of data/ to keep it lite
+.archive/
+
 # User-provided source documents and generated artifacts
 data/examples/*
 !data/examples/README.md

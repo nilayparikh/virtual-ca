@@ -339,16 +339,19 @@ SQLite `:memory:`).
 `storage/local/transfer.py` (`export_kb`, `import_kb`) snapshots/restores the entire embedded
 stack so a learned KB can be moved without source documents, re-embedding, or re-learning:
 
-- **Package layout:** `kb_meta.json` + `fts.db` (chunks, registry, learning ledger, review queue,
-  LLM cache) + `graph.json` + `chroma/` + optional `sessions.db` → directory or `.zip`.
-- **`kb_meta.json`:** `format_version`, `schema_version` (`SCHEMA_VERSION`), `package_version`,
-  `chromadb_version`, `created_at`, `collection_name`, `embedding_dim`, `embedding_model`,
-  `llm_model`, `includes_sessions`, and `counts` (`documents`, `chunks`, `learning_runs`,
-  `learning_items`, `review_items`, `llm_cache`, `vectors`, `nodes`, `edges`, `sessions`).
+- **Package layout:** `kb_meta.json` (export manifest) + `fts.db` (chunks, registry, learning
+  ledger, review queue, LLM cache) + `graph.json` + `chroma/` + optional `sessions.db` →
+  directory or `.zip`.
+- **`kb_meta.json` manifest:** `format_version`, `schema_version` (`SCHEMA_VERSION`),
+  `package_version`, `chromadb_version`, `created_at`, `collection_name`, `embedding_dim`,
+  `embedding_model`, `llm_model`, `includes_sessions`, and `counts` (`documents`, `chunks`,
+  `learning_runs`, `learning_items`, `review_items`, `llm_cache`, `vectors`, `nodes`, `edges`,
+  `sessions`). Export stamps it from the running package's actual versions and the staged
+  data; import validates it before any target change.
 - **Export:** copies Chroma/graph and SQLite-`backup()` snapshots the SQLite DBs; rejects a
   destination inside `LOCAL_KB_DIR` or an existing non-empty target; `.zip` export is atomic
   (temp file + `os.replace`); optional `--sessions` (excluded by default for privacy).
-- **Import:** validates metadata (format/schema/exact `chromadb_version`, embedding dim,
+- **Import:** validates metadata (format/schema/exact `chromadb_version`, embedding dim/model,
   collection, required counts), SQLite integrity + schema + counts, `graph.json` structure and
   node/edge counts, Chroma collection/dim/vector count, and session count when advertised; zip
   extraction rejects absolute/traversal/backslash/symlink/unexpected entries; directory import

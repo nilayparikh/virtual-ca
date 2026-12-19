@@ -6,14 +6,20 @@
 
 ### Phase 0 — Sanitize the proprietary reference bundle (one-off, hardcoded, loader untouched)
 
-- [x] Write `data\examples\income-tax-act-2025-india\sanitize_bundle.py` (hardcoded, stdlib-only)
+- [x] Write one-off `sanitize_bundle.py` (hardcoded, stdlib-only; now kept in `.archive\income-tax-act-2025-india\`)
 - [x] Dry-run report produced and reviewed
 - [x] Apply: `bundle.json` + `metadata.json` written; originals moved to `.sanitize-backup\`
 - [x] Self-verification: structure, ref resolution, blocklist scan, loader smoke-test
 - [x] **User validates `bundle.json` (approved 2026-12-18)**
 - [x] Purge `.sanitize-backup\` (`--purge-backup`) — done, originals deleted
-- [ ] Remove `data\examples\Income-Tax-Act-2025.zip` (original archive) — **user decision, still present**
+- [x] Move original `data\examples\income-tax-act-2025-india\Income-Tax-Act-2025.zip` to `.archive\income-tax-act-2025-india\` — done
 - [x] Re-learn from normalized bundle on fresh `.local_kb`; re-run reference regression
+- [x] **Data trim (2026-12-19):** moved all local `.zip` archives + source PDFs (not in zips) to
+      git-ignored repo-root `.archive/`; removed `.dclx`/`.html`/`.md` files verified byte-identical
+      inside the archived zips; moved `sanitize_bundle.py` to `.archive/`; `data/examples/` now holds
+      only runtime JSONs + `metadata.json` + README (~72 MB vs ~1.9 GB) and stays git-ignored.
+      Verification: reference/gov integration 7 passed, full suite 435 passed / 2 skipped, golden
+      eval all 17 gates pass
 
 **Phase 0 verification results (2026-12-18):**
 
@@ -118,17 +124,27 @@
   `graph.json` + `chroma/` + optional `sessions.db`. Directory and `.zip` outputs; zip export is
   atomic (temp file + `os.replace`); destination must be outside the KB and empty/absent.
 - **Validation & import:** validates `kb_meta.json` (format/schema/ChromaDB version, embedding
-  dim/collection, required counts), `fts.db` integrity/schema/counts, `graph.json` structure and
-  node/edge counts, Chroma store/collection/dimension/vector count, and session counts; rejects
-  non-empty target without `--force` (dry-run reports `requires_force`); zip extraction rejects
-  traversal/absolute/backslash/symlink/unexpected entries; directory import copies only known
-  entries with SQLite `backup()` snapshots. Stages beside target, swaps atomically with backup
-  restore on failure and cleanup of staging/temp files.
+  dim/model/collection, required counts), `fts.db` integrity/schema/counts, `graph.json`
+  structure and node/edge counts, Chroma store/collection/dimension/vector count, and session
+  counts; rejects non-empty target without `--force` (dry-run reports `requires_force`); zip
+  extraction rejects traversal/absolute/backslash/symlink/unexpected entries; directory import
+  copies only known entries with SQLite `backup()` snapshots. Stages beside target, swaps
+  atomically with backup restore on failure and cleanup of staging/temp files. Manifest
+  mismatches on embedding model reject before target changes; package-version/LLM-model
+  differences are reported as warnings.
 - **Sessions:** excluded by default; `--sessions` includes `sessions.db`. Importing a package
   without sessions leaves an external session DB untouched; a package with sessions replaces it
   atomically (or relocates `sessions.db` when `STM_DB_PATH` is inside `LOCAL_KB_DIR`).
 - **Guarantees (tested):** stats/query parity after round trip (directory and zip); unchanged
   `learn` skips (0 LLM calls); forced re-learn reuses exported LLM cache (0 new LLM calls).
+- **Live gate check (2026-12-19, real `.local_kb`, 358.2 MB export):** export stamped
+  `kb_meta.json` with actual runtime versions (`chromadb 1.5.9`, `package 0.1.0`, schema/format
+  `1`, collection `statutory_chunks`, dim `2560`, models `qwen3-embedding-4b` /
+  `qwen3.8-flash-next`) and counts (3 documents, 13,909 chunks/vectors, 15,768 nodes, 16,318
+  edges, 1,201 LLM cache, 383 review items, 0 sessions); mutating manifest
+  `chromadb_version` → `0.0.0` was rejected before target creation; real import opened cleanly
+  with matching stats (3 documents, 536 sections, 333 rules, 138 forms, 16 schedules, 13,909
+  vectors) and cleaned up temp artifacts.
 - **Tests:** +21 transfer tests (`tests/unit/storage/test_transfer.py`, including edge/error
   coverage) + shared helpers (`tests/unit/transfer_helpers.py`) + facade and CLI tests. Full
   suite **435 passed, 2 skipped**, coverage **90%**; ruff check/format + mypy strict clean;
@@ -142,10 +158,11 @@
 
 ## Phase 0 — Sanitize the proprietary reference bundle (one-off, hardcoded, local, loader untouched)
 
-**Script:** `data\examples\income-tax-act-2025-india\sanitize_bundle.py` — lives inside the bundle
-dir (git-ignored with the rest of `data/examples`). The loader scans only top-level `*.json`
-(excluding `metadata.json`), so the script is never picked up by learning. **No sanitization or
-conditional logic is added to the loader or any runtime code.**
+**Script:** `.archive\income-tax-act-2025-india\sanitize_bundle.py` — moved from the bundle dir
+to the git-ignored repo-root `.archive/` during the 2026-12-19 data trim (its path constants still
+reflect the original location). The loader scans only top-level `*.json` (excluding
+`metadata.json`), so the script is never picked up by learning. **No sanitization or conditional
+logic is added to the loader or any runtime code.**
 
 **Commands:**
 
@@ -181,9 +198,9 @@ python sanitize_bundle.py --purge-original-zip  # delete ../Income-Tax-Act-2025.
    names, author names, contact emails/domains, imprint codes, city/imprint lines, `CA. `,
    edition/foreword/preface lines); whitelisted statutory exceptions reported (`chartered
    accountant` p700, `Income-tax Act, 2025` as the law's own name).
-8. **Separate traceability item:** `data\examples\Income-Tax-Act-2025.zip` is the original 266 MB
-   export (incl. page images with publisher cover/footers) — delete or move out of repo for full
-   traceability removal (user decision; script flag exists).
+8. **Separate traceability item:** the original `Income-Tax-Act-2025.zip` is now moved to
+   `.archive\income-tax-act-2025-india\` (git-ignored, outside `data/examples/`) during the
+   2026-12-19 data trim.
 
 Post-approval: reload with fresh `.local_kb` (doc_id/sha changes) and re-run the reference
 regression to confirm 536/536 mappings, 566 `MAPS_FROM`, 43 degraded tables, chunk/node/edge

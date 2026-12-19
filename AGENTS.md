@@ -270,12 +270,13 @@ virtual-ca/
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
 ├── .env.example             # documented env vars; copy to .env
-├── .gitignore               # ignores .env, .venv, .local_kb, data/examples/* (except README)
+├── .gitignore               # ignores .env, .venv, .local_kb, .archive, data/examples/* (except README)
 ├── .editorconfig
 ├── .pre-commit-config.yaml
 ├── .python-version
 ├── .github/workflows/ci.yml
-├── data/examples/           # offline post-Docling bundles (content git-ignored)
+├── .archive/                # git-ignored local source zips/PDFs + one-off sanitize script
+├── data/examples/           # runtime-only offline post-Docling bundles (content git-ignored)
 ├── scripts/                 # integration_check.py (live gateway + optional real bundle),
 │                            # learn_reference_bundle.py, probe_reference_bundle.py
 ├── src/virtual_ca/
@@ -516,8 +517,10 @@ virtual-ca/
 
 ## Data handling
 
-- Offline post-Docling bundles for local runs: `data/examples/` (content git-ignored). Never commit
-  large bundles/artifacts.
+- Offline post-Docling bundles for local runs: `data/examples/` (content git-ignored) holds only
+  runtime JSON/Markdown + `metadata.json`. Bulky local `.zip` archives, original PDFs, and the
+  one-off sanitizer live under the git-ignored `.archive/` (mirrors `data/examples/` subtrees).
+  Never commit large bundles/artifacts.
 - Synthetic Docling JSON fixtures: `tests/fixtures/` (tracked).
 - Local runtime artifacts: `.local_kb/` (git-ignored; embedded Chroma dir, `graph.json`,
   `fts.db` incl. chunks/registry/ledger/LLM cache, `sessions.db`). No external DB or Docker
@@ -525,9 +528,12 @@ virtual-ca/
 
 ## Reference dataset notes — `data/examples/income-tax-act-2025-india/`
 
-Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 253.9 MB total.
+Docling pre-processed output bundle for the Income-tax Act, 2025 (original 253.9 MB total,
+git-ignored). Current runtime files are only `bundle.json` (13.3 MB) + `metadata.json`; the
+original `.zip` and one-off `sanitize_bundle.py` live under
+`.archive/income-tax-act-2025-india/`. The notes below describe the original full bundle.
 
-- Files: `Income-Tax-Act-2025.json` (17.3 MB, raw **DoclingDocument v1.12.0**, 910 pages, 4,328
+- Files originally: `Income-Tax-Act-2025.json` (17.3 MB, raw **DoclingDocument v1.12.0**, 910 pages, 4,328
   texts, 303 tables, 10 pictures, 42 groups), `.md` (2.78 MB, 10,304 lines), `.html`, `.doctags`,
   `.dclx` (zip: `document.xml` + assets), `artifacts/` (910 page PNGs + 10 images).
   No original PDF present. `origin.filename = "Income-Tax-Act-2025.pdf"`.
@@ -1019,7 +1025,11 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     `_close_for_transfer`/`_reopen_owned_storage` in `finally`); `cli.py` adds `export-kb`
     (`--sessions`/`--no-sessions` default exclude, `--json`) and `import-kb` (`--force`,
     `--dry-run`, `--json`) parsers + `run_export_kb_command`/`run_import_kb_command` with
-    structured text/JSON output and error exit codes.
+    structured text/JSON output and error exit codes. Manifest (`kb_meta.json`) is a simple JSON
+    retaining expected import configuration (format/schema/package/chromadb versions, collection,
+    embedding dim/model, LLM model, session flag, counts); `embedding_model` mismatch rejects
+    before target change, while package-version/LLM-model differences warn (README includes a
+    sample manifest).
   - Tests: new `tests/unit/storage/test_transfer.py` (21 tests covering directory/zip round
     trips, stats/query parity, unchanged learn skip, forced re-learn with 5 cache hits / 0 LLM
     calls, sessions include/exclude/external/nested, dry-run/force/empty target, export/import
@@ -1032,12 +1042,36 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     import section + caveats + facade methods + bundle-hygiene note + counts, `ARCHITECTURE.md`
     merge/upsert policies, KB export/import/portability (§4.5), CLI/library, status, `BENCHMARK.md`
     counts/coverage note, this file (status/layout/commands/invariants/checklist).
+  - **Live gate check (2026-12-19):** exported the real 3-doc `.local_kb` (358.2 MB,
+    `contains_sessions=false`); `kb_meta.json` matched runtime (`chromadb_version=1.5.9`,
+    `package_version=0.1.0`, `schema_version`/`format_version=1`, `collection_name=statutory_chunks`,
+    `embedding_dim=2560`, models, counts 13,909 chunks/vectors, 15,768 nodes, 16,318 edges,
+    1,201 LLM cache, 383 review items, 0 sessions); tampered `chromadb_version=0.0.0` rejected
+    with `KBTransferError` before target creation; import into fresh target matched all stats
+    (3 documents, 536 sections, 333 rules, 138 forms, 16 schedules) with zero warnings; temp
+    artifacts cleaned.
   - **Verification:** **435 passed, 2 skipped** (437 collected; live-gateway tests gated on
     `VIRTUAL_CA_LIVE=1`); coverage **90%** (8,070 statements, 593 missed); `ruff check .`,
     `ruff format --check .` (140 files), `mypy` strict (51 source files) clean; golden eval
     `python -m tests.eval.runner --reference --json` → **overall_passed=True, all 17 gates pass**.
-  - **Deferred/user decision:** original `data/examples/Income-Tax-Act-2025.zip` remains untouched
-    pending user decision (tracked unchecked in `PLAN.md`).
+  - **Archive follow-up (2026-12-19):** original `data/examples/Income-Tax-Act-2025.zip` moved to
+    git-ignored `.archive/income-tax-act-2025-india/` (see data-trim entry below).
+
+- **2026-12-19 — Data trim: archive local zips/PDFs, keep `data/examples/` runtime-only**
+  - Moved all local `.zip` archives to git-ignored repo-root `.archive/` mirroring the
+    `data/examples/` subtree: `income-tax-act-2025-india/Income-Tax-Act-2025.zip` (228.25 MB),
+    `income-tax-bare-2025-india/act/Income_Tax_Act_2025_as_amended_by_FA_Act_2026.zip` (485.13 MB),
+    `income-tax-bare-2025-india/rules/En-Notified-IT-Rules-2026-20-03-2026.zip` (459.04 MB).
+    Source PDFs not present inside those zips (`act` 3.15 MB, `rules` 9.64 MB) and the one-off
+    `sanitize_bundle.py` (23 KB) were also moved to `.archive/` for preservation.
+  - Removed duplicate extracted `.dclx`/`.html`/`.md` files from act/rules bundles after
+    SHA-256 verification against the corresponding zip entries; kept the Docling JSON +
+    `metadata.json`. `data/examples/` reduced ~1.9 GB → ~72 MB (only runtime JSONs + README) and
+    remains git-ignored (`data/examples/*`); added `.archive/` to `.gitignore`.
+  - Docs updated: `.gitignore`, `README.md`, `data/examples/README.md`, `PLAN.md`, `AGENTS.md`.
+  - **Verification:** integration reference/gov regression 7 passed; full suite **435 passed,
+    2 skipped**; golden eval `python -m tests.eval.runner --reference --json` →
+    **overall_passed=True, all 17 gates pass**.
 
 ## Delivery checklist
 
@@ -1053,4 +1087,4 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
 - [x] **Phase 2** — bare-act/rules/forms/ordinal-schedule segmentation, Rule/Form extraction, merge/stub invariants, embedding batching, gov eval + fixtures + regression
 - [x] **Phase 3** — KB export/import (`kb_meta.json`, `export-kb`/`import-kb`, `VirtualCA.export_kb`/`import_kb`, `storage/local/transfer.py`) with validation, atomic swap/rollback, session handling, round-trip/cache-reuse/error tests
 - [x] **Phase 4** — docs (`PLAN.md`, `README.md`, `ARCHITECTURE.md`, `BENCHMARK.md`, `AGENTS.md`)
-- [ ] Remove/move original `data/examples/Income-Tax-Act-2025.zip` (user decision; untouched pending confirmation)
+- [x] Data trim — move all local `.zip` + source PDFs to git-ignored `.archive/`, keep `data/examples/` runtime-only (JSON + metadata, still git-ignored)
