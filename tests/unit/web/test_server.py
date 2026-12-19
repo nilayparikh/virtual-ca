@@ -230,6 +230,15 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         assert "font-size: 1rem" in styles.text
         assert ".cap-chip-model" in styles.text
         assert ".text-size-btn" in styles.text
+        # Safe GFM markdown rendering (pipe tables, blockquotes, nested lists).
+        assert "renderMarkdownTable" in script.text
+        assert "markdownTableAt" in script.text
+        assert "md-table-wrap" in script.text
+        assert "parseMarkdownTableDelimiter" in script.text
+        assert "consumeMarkdownList" in script.text
+        assert ".md-table-wrap" in styles.text
+        assert "table.md-table" in styles.text
+        assert ".answer-content blockquote" in styles.text
 
         favicon = client.get("/favicon.ico")
         assert favicon.status_code == 204

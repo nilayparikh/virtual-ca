@@ -52,8 +52,9 @@ bridge, validation/limits, Origin guard, busy lock, generic 500, static assets +
 SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. The UI refinements add
 reasoning-budget `max_tokens` sizing/clamping/cache-key tests, agent budget forwarding +
 `trace.usage` token-total tests, capabilities/default/override/validation coverage and static
-model/token/text-size/budget-markup checks. The frontend is zero-build static files (no Node
-toolchain in CI).
+model/token/text-size/budget-markup checks; the safe markdown renderer now includes GFM pipe
+tables (alignment, escaped pipes, inline citations), blockquotes and nested lists with static
+hook/CSS assertions. The frontend is zero-build static files (no Node toolchain in CI).
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 

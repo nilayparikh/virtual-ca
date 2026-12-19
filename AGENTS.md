@@ -244,9 +244,11 @@ only network dependency.
   total token badge; Trace model/usage grid (prompt -> completion, cached, LLM calls, thinking
   budget); ask/query mode, thinking-budget presets (64K/96K/128K/192K/MAX 262,144; disabled in
   Query mode), `top_k`, statute filter; strict CSP (no inline script/style/handlers), all
-  model/document text rendered via DOM text nodes. Serving-only v1 (no
-  learn/export/import/review mutations). `scripts/integration_check.py` adds live streaming
-  smoke checks.
+  model/document text rendered via DOM text nodes with safe markdown (GFM pipe tables with
+  column alignment, blockquotes, nested lists, headings, bold/italic/strikethrough, inline code,
+  citations, links).
+  Serving-only v1 (no learn/export/import/review mutations). `scripts/integration_check.py`
+  adds live streaming smoke checks.
 - **Verification:** **544 passed, 2 live-skipped** (546 collected; live-gateway tests gated on
   `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean (156 files formatted; 57 source files
   type-checked), coverage **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial);
@@ -1365,6 +1367,38 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     `/api/capabilities` smoke + headless Chrome DOM/screenshot confirmed rendered model chip,
     model/context note, budget selector and 5-level text-size controls. Manual browser
     click-through remains a human checklist item in `PLAN.md`.
+
+- **2026-12-19 - Chat markdown rendering fix (GFM tables, blockquotes, nested lists)**
+  - **Cause:** `web/static/app.js` `renderMarkdown` only handled headings (`#`-`####`), code
+    fences, hr, flat bullet/ordered lists and paragraphs; pipe-table lines were swallowed into
+    paragraphs and printed as raw `| ... |` text (and `#####`/`> quotes`/nested lists likewise
+    stayed raw).
+  - **Fix:** added a safe GFM pipe-table parser/renderer (`splitMarkdownTableRow`,
+    `parseMarkdownTableDelimiter`, `markdownTableAt`, `renderMarkdownTable`) producing
+    `div.md-table-wrap > table.md-table` with `thead`/`tbody`/`tr`/`th`/`td` and
+    left/center/right alignment classes (`md-align-*`), inline cell rendering (bold, code,
+    clickable citations, links), escaped `\|` handling and padding/truncation to header column
+    count; paragraph accumulation now stops at table starts so preceding text no longer
+    swallows tables. Added blockquote rendering (`>` with recursive markdown inside), nested
+    list parsing with continuations (`consumeMarkdownList`), heading support through `######`,
+    and inline italic/underscore emphasis, strikethrough and triple-bold (`<em>`, `<del>`,
+    `<strong><em>`) with guards against math/snake_case false positives. All output still built
+    with `document.createElement`/text nodes (no `innerHTML`/`eval`, CSP-safe).
+  - **Styles:** `.answer-content .md-table-wrap` (bordered, horizontally scrollable wrapper),
+    `table.md-table` (compact sans table, header background, row zebra striping, vertical
+    column borders, `overflow-wrap:anywhere`, alignment classes), and
+    `.answer-content blockquote` (brass left rule/background).
+  - **Verification:** static web/CLI tests **46 passed** (`tests/unit/web/test_server.py`
+    assertions extended for table/blockquote renderer hooks and CSS); a Node DOM harness
+    exercised the extracted renderer for aligned tables, no-outer-pipe tables, escaped pipes,
+    non-table pipe paragraphs, column mismatch fallback, blockquotes, nested/continuation lists,
+    headings 1-6, code fences, links/citations, inline emphasis/strike/triple-bold without
+    false positives, paragraph→table transitions, table→list boundaries and tables nested
+    inside list items (12/12 checks); `node --check` passed; a real headless-Chrome preview
+    (actual `styles.css` + extracted renderer) confirmed one rendered table, blockquote and
+    nested lists with aligned columns/bold/code/citation styling in a screenshot; full
+    `pytest -q` **544 passed, 2 skipped**; `ruff check .`/`ruff format --check .` clean and
+    strict `mypy` clean. Manual browser click-through remains a human checklist item.
 
 ## Delivery checklist
 

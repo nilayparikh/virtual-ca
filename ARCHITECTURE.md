@@ -559,9 +559,11 @@ working; `ui` imports the web runner lazily and prints an install hint.
   model chip; each memo shows model and total tokens used; composer note shows model + context
   window; header actions: KB docket stats, theme, Features, New session, Reset.
 - **Rendering safety:** all model/document text is inserted as DOM text nodes (no
-  `innerHTML`/`eval`); minimal markdown renderer with `http(s)`-only links; thinking is rendered
-  as plain text only. Diagnostics are live-only — reload restores STM turns/profile/summary
-  through `/api/sessions/{id}`, not past thinking/trace.
+  `innerHTML`/`eval`); minimal markdown renderer with `http(s)`-only links (headings, nested
+  lists, blockquotes, code fences, bold/italic/strikethrough, inline code, citations and
+  GitHub-style pipe tables with column alignment); thinking is rendered as plain text only.
+  Diagnostics are live-only - reload restores STM turns/profile/summary through
+  `/api/sessions/{id}`, not past thinking/trace.
 
 ---
 

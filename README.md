@@ -364,7 +364,10 @@ extra network service.
 - **Chat (ask mode)** — grounded answers streamed token-by-token over Server-Sent Events
   (`POST /api/chat/stream`), with clickable `[uid]` citations, verification status and warnings,
   an in-place replacement when deterministic verification triggers `answer_repair_v1`, and a
-  **Stop** control that aborts the request. The final `done` event is authoritative.
+  **Stop** control that aborts the request. The final `done` event is authoritative. Answers are
+  rendered as safe markdown (headings, nested lists, links, emphasis, inline code, citations,
+  blockquotes and GitHub-style pipe tables with column alignment) using DOM text nodes only —
+  no raw HTML.
 - **Query mode** - context-only retrieval with no LLM call, listing retrieved blocks that open
   in the Sources panel. Advanced controls add `top_k` (1-50) and an optional statute filter.
 - **Thinking budget** - Ask-mode selector with `64K`, `96K`, `128K`, `192K` and

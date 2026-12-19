@@ -255,3 +255,12 @@ README.md / ARCHITECTURE.md / AGENTS.md / BENCHMARK.md
   markup; ruff/format/mypy clean; full suite green. Local HTTP capability smoke + headless
   Chrome DOM/screenshot confirmed the model chip, model note, budget selector and 5-level text
   size control render. Manual browser click-through remains a human checklist item.
+- **2026-12-19 - Chat markdown rendering fix.** `renderMarkdown` lacked pipe-table support, so
+  model answers with GFM tables printed raw `| ... |` text; blockquotes, nested lists and
+  `#####` headings were also unrendered. Added safe DOM-based GFM table rendering (alignment
+  classes, escaped pipes, cell inline formatting/citations, scrollable wrapper), blockquotes,
+  recursive nested/continuation lists, headings through `######`, inline emphasis/strikethrough
+  and paragraph lookahead so tables after prose render correctly. Added
+  `.md-table-wrap`/`table.md-table`/blockquote CSS and static renderer hooks assertions; verified
+  with a 12-case Node DOM harness, `node --check`, a headless Chrome preview screenshot, and
+  web/CLI tests (manual browser click-through remains open).

@@ -848,7 +848,7 @@ function handleToggleChange(key, checked) {
 // ------------------------------------------------------- safe markdown view
 
 const INLINE_TOKEN_RE =
-  /(`[^`\n]+`)|(\[([A-Za-z0-9_]+:[A-Za-z0-9_]+:[A-Za-z0-9._-]+)\])|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))|(\*\*([^*\n]+)\*\*)/g;
+  /(?<code>`[^`\n]+`)|(?<cite>\[(?<uid>[A-Za-z0-9_]+:[A-Za-z0-9_]+:[A-Za-z0-9._-]+)\])|(?<link>\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^\s)]+)\))|(?<triple>\*\*\*(?<tripleText>[^*\n]+)\*\*\*)|(?<bold>\*\*(?<boldText>[^*\n]+)\*\*)|(?<strike>~~(?<strikeText>[^~\n]+)~~)|(?<italic>(?<![\w*])\*(?!\s)(?<italicText>[^*\n]*?[^\s*])\*(?![\w*]))|(?<underItalic>(?<![\w_])_(?!\s)(?<underText>[^_\n]*?[^\s_])_(?![\w_]))/g;
 
 function renderInline(parent, text, options) {
   const source = String(text ?? '');
@@ -859,10 +859,11 @@ function renderInline(parent, text, options) {
     if (match.index > cursor) {
       parent.appendChild(document.createTextNode(source.slice(cursor, match.index)));
     }
-    if (match[1]) {
-      parent.appendChild(h('code', { text: match[1].slice(1, -1) }));
-    } else if (match[2]) {
-      const uid = match[3];
+    const groups = match.groups || {};
+    if (groups.code) {
+      parent.appendChild(h('code', { text: groups.code.slice(1, -1) }));
+    } else if (groups.cite) {
+      const uid = groups.uid;
       parent.appendChild(
         h('button', {
           type: 'button',
@@ -877,18 +878,26 @@ function renderInline(parent, text, options) {
           },
         })
       );
-    } else if (match[4]) {
-      const label = match[5];
-      const href = match[6];
+    } else if (groups.link) {
       const link = h('a', {
-        href,
+        href: groups.href,
         target: '_blank',
         rel: 'noopener noreferrer',
-        text: label,
+        text: groups.label,
       });
       parent.appendChild(link);
-    } else if (match[7]) {
-      parent.appendChild(h('strong', { text: match[8] }));
+    } else if (groups.triple) {
+      parent.appendChild(h('strong', null, h('em', { text: groups.tripleText })));
+    } else if (groups.bold) {
+      parent.appendChild(h('strong', { text: groups.boldText }));
+    } else if (groups.strike) {
+      parent.appendChild(h('del', { text: groups.strikeText }));
+    } else if (groups.italic) {
+      parent.appendChild(h('em', { text: groups.italicText }));
+    } else if (groups.underItalic) {
+      parent.appendChild(h('em', { text: groups.underText }));
+    } else {
+      parent.appendChild(document.createTextNode(match[0]));
     }
     cursor = INLINE_TOKEN_RE.lastIndex;
   }
@@ -900,11 +909,173 @@ function renderInline(parent, text, options) {
 function isMarkdownBlockStart(line) {
   if (!line || !line.trim()) return true;
   if (/^\s*```/.test(line)) return true;
-  if (/^\s{0,3}#{1,4}\s+/.test(line)) return true;
+  if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
+  if (/^\s{0,3}>\s?/.test(line)) return true;
   if (/^\s{0,3}[-*+]\s+/.test(line)) return true;
   if (/^\s{0,3}\d+[.)]\s+/.test(line)) return true;
   if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
   return false;
+}
+
+function splitMarkdownTableRow(line) {
+  let raw = String(line ?? '').trim();
+  if (!raw) return [];
+  if (raw.startsWith('|')) raw = raw.slice(1);
+  if (raw.endsWith('|') && !raw.endsWith('\\|')) raw = raw.slice(0, -1);
+  const cells = [];
+  let current = '';
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (char === '\\' && raw[index + 1] === '|') {
+      current += '|';
+      index += 1;
+      continue;
+    }
+    if (char === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseMarkdownTableDelimiter(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed || !trimmed.includes('|')) return null;
+  const cells = splitMarkdownTableRow(trimmed);
+  if (!cells.length) return null;
+  const alignments = [];
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) return null;
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) alignments.push('center');
+    else if (right) alignments.push('right');
+    else if (left) alignments.push('left');
+    else alignments.push('');
+  }
+  return alignments;
+}
+
+function markdownTableAt(lines, index) {
+  if (index + 1 >= lines.length) return null;
+  const headerLine = lines[index];
+  if (!headerLine || !headerLine.trim() || !headerLine.includes('|')) return null;
+  if (isMarkdownBlockStart(headerLine)) return null;
+  const alignments = parseMarkdownTableDelimiter(lines[index + 1]);
+  if (!alignments) return null;
+  const header = splitMarkdownTableRow(headerLine);
+  if (!header.length || header.length !== alignments.length) return null;
+  return { header, alignments };
+}
+
+function isMarkdownTableBodyRow(line) {
+  if (!line || !line.trim() || !line.includes('|')) return false;
+  if (/^\s*```/.test(line)) return false;
+  if (/^\s{0,3}#{1,6}\s+/.test(line)) return false;
+  if (/^\s{0,3}>\s?/.test(line)) return false;
+  if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return false;
+  if (/^\s{0,3}([-*+]|\d+[.)])\s+/.test(line) && !/^\s*\|/.test(line)) return false;
+  return true;
+}
+
+function markdownAlignmentClass(alignment) {
+  return alignment ? `md-align-${alignment}` : '';
+}
+
+function renderMarkdownTable(lines, start, table, options) {
+  const wrapper = h('div', { class: 'md-table-wrap' });
+  const tableEl = h('table', { class: 'md-table' });
+  const thead = h('thead');
+  const headRow = h('tr');
+  table.header.forEach((cell, column) => {
+    const th = h('th', { class: markdownAlignmentClass(table.alignments[column]) });
+    renderInline(th, cell, options);
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  tableEl.appendChild(thead);
+  const tbody = h('tbody');
+  let i = start + 2;
+  while (i < lines.length && isMarkdownTableBodyRow(lines[i])) {
+    const cells = splitMarkdownTableRow(lines[i]);
+    const row = h('tr');
+    for (let column = 0; column < table.header.length; column += 1) {
+      const td = h('td', { class: markdownAlignmentClass(table.alignments[column]) });
+      renderInline(td, cells[column] ?? '', options);
+      row.appendChild(td);
+    }
+    tbody.appendChild(row);
+    i += 1;
+  }
+  tableEl.appendChild(tbody);
+  wrapper.appendChild(tableEl);
+  return [wrapper, i];
+}
+
+function parseMarkdownListMarker(line) {
+  if (!line) return null;
+  if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return null;
+  const match = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+  if (!match) return null;
+  const indent = match[1].replace(/\t/g, '    ').length;
+  return { indent, ordered: /\d/.test(match[2]), text: match[3] };
+}
+
+function leadingIndentWidth(line) {
+  const match = String(line ?? '').match(/^\s*/);
+  return match ? match[0].replace(/\t/g, '    ').length : 0;
+}
+
+function consumeMarkdownList(lines, start, options) {
+  const first = parseMarkdownListMarker(lines[start]);
+  if (!first) return [null, start];
+  const baseIndent = first.indent;
+  const ordered = first.ordered;
+  const list = h(ordered ? 'ol' : 'ul');
+  let i = start;
+  let lastItem = null;
+  while (i < lines.length) {
+    const line = lines[i];
+    const marker = parseMarkdownListMarker(line);
+    if (!marker) {
+      if (lastItem && line.trim() && leadingIndentWidth(line) > baseIndent) {
+        const nestedTable = markdownTableAt(lines, i);
+        if (nestedTable) {
+          const [tableEl, nextIndex] = renderMarkdownTable(lines, i, nestedTable, options);
+          lastItem.appendChild(tableEl);
+          i = nextIndex;
+          continue;
+        }
+        if (!isMarkdownBlockStart(line)) {
+          lastItem.appendChild(document.createTextNode(' '));
+          renderInline(lastItem, line.trim(), options);
+          i += 1;
+          continue;
+        }
+      }
+      break;
+    }
+    if (marker.indent < baseIndent) break;
+    if (marker.indent > baseIndent) {
+      if (!lastItem) break;
+      const [nested, nextIndex] = consumeMarkdownList(lines, i, options);
+      if (!nested || nextIndex <= i) break;
+      lastItem.appendChild(nested);
+      i = nextIndex;
+      continue;
+    }
+    if (marker.ordered !== ordered) break;
+    const item = h('li');
+    renderInline(item, marker.text, options);
+    list.appendChild(item);
+    lastItem = item;
+    i += 1;
+  }
+  return [list, i];
 }
 
 function renderMarkdownParagraph(parent, textLines, options) {
@@ -938,7 +1109,7 @@ function renderMarkdown(container, source, options = {}) {
       container.appendChild(h('pre', null, h('code', { text: codeLines.join('\n') })));
       continue;
     }
-    const heading = line.match(/^\s{0,3}(#{1,4})\s+(.*?)\s*#*\s*$/);
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
     if (heading) {
       const tag = heading[1].length >= 4 ? 'h4' : 'h3';
       const headingEl = h(tag);
@@ -952,35 +1123,40 @@ function renderMarkdown(container, source, options = {}) {
       i += 1;
       continue;
     }
-    if (/^\s{0,3}[-*+]\s+/.test(line)) {
-      const ul = h('ul');
-      while (i < lines.length) {
-        const itemMatch = lines[i].match(/^\s{0,3}[-*+]\s+(.*)$/);
-        if (!itemMatch) break;
-        const li = h('li');
-        renderInline(li, itemMatch[1], options);
-        ul.appendChild(li);
+    if (/^\s{0,3}>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
         i += 1;
       }
-      container.appendChild(ul);
+      const blockquote = h('blockquote');
+      renderMarkdown(blockquote, quoteLines.join('\n'), options);
+      if (blockquote.childNodes.length) container.appendChild(blockquote);
       continue;
     }
-    if (/^\s{0,3}\d+[.)]\s+/.test(line)) {
-      const ol = h('ol');
-      while (i < lines.length) {
-        const itemMatch = lines[i].match(/^\s{0,3}\d+[.)]\s+(.*)$/);
-        if (!itemMatch) break;
-        const li = h('li');
-        renderInline(li, itemMatch[1], options);
-        ol.appendChild(li);
-        i += 1;
-      }
-      container.appendChild(ol);
+    const table = markdownTableAt(lines, i);
+    if (table) {
+      const [tableEl, nextIndex] = renderMarkdownTable(lines, i, table, options);
+      container.appendChild(tableEl);
+      i = nextIndex;
       continue;
+    }
+    const listMarker = parseMarkdownListMarker(line);
+    if (listMarker && listMarker.indent <= 3) {
+      const [list, nextIndex] = consumeMarkdownList(lines, i, options);
+      if (list && nextIndex > i) {
+        container.appendChild(list);
+        i = nextIndex;
+        continue;
+      }
     }
     const paragraph = [line];
     i += 1;
-    while (i < lines.length && !isMarkdownBlockStart(lines[i])) {
+    while (
+      i < lines.length &&
+      !isMarkdownBlockStart(lines[i]) &&
+      !markdownTableAt(lines, i)
+    ) {
       paragraph.push(lines[i]);
       i += 1;
     }
