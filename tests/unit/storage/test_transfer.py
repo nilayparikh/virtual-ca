@@ -639,20 +639,27 @@ def test_import_rejects_corrupt_counts_and_components(tmp_path: Path, valid_pack
 
 
 def test_import_warns_on_version_and_model_differences(tmp_path: Path, valid_package: Path) -> None:
+    settings = make_kb_settings(tmp_path / "kb")
+
+    # Embedding model defines the vector space: a mismatch is rejected, not warned.
+    wrong_embed = copy_pkg(valid_package, tmp_path, "wrong_embed")
+    update_meta(wrong_embed, embedding_model="other-embed")
+    with pytest.raises(KBTransferError, match="embedding model mismatch"):
+        import_kb(settings, wrong_embed)
+    assert not settings.local_kb_dir.exists()
+
     package = copy_pkg(valid_package, tmp_path)
     update_meta(
         package,
         package_version="0.0.1",
-        embedding_model="other-embed",
         llm_model="other-llm",
     )
-    settings = make_kb_settings(tmp_path / "kb")
     report = import_kb(settings, package)
     assert report.imported is True
     joined = " ".join(report.warnings)
     assert "0.0.1" in joined
-    assert "other-embed" in joined
     assert "other-llm" in joined
+    assert len(report.warnings) == 2
 
 
 # ------------------------------------------------------------------ zip safety

@@ -118,17 +118,27 @@
   `graph.json` + `chroma/` + optional `sessions.db`. Directory and `.zip` outputs; zip export is
   atomic (temp file + `os.replace`); destination must be outside the KB and empty/absent.
 - **Validation & import:** validates `kb_meta.json` (format/schema/ChromaDB version, embedding
-  dim/collection, required counts), `fts.db` integrity/schema/counts, `graph.json` structure and
-  node/edge counts, Chroma store/collection/dimension/vector count, and session counts; rejects
-  non-empty target without `--force` (dry-run reports `requires_force`); zip extraction rejects
-  traversal/absolute/backslash/symlink/unexpected entries; directory import copies only known
-  entries with SQLite `backup()` snapshots. Stages beside target, swaps atomically with backup
-  restore on failure and cleanup of staging/temp files.
+  dim/model/collection, required counts), `fts.db` integrity/schema/counts, `graph.json`
+  structure and node/edge counts, Chroma store/collection/dimension/vector count, and session
+  counts; rejects non-empty target without `--force` (dry-run reports `requires_force`); zip
+  extraction rejects traversal/absolute/backslash/symlink/unexpected entries; directory import
+  copies only known entries with SQLite `backup()` snapshots. Stages beside target, swaps
+  atomically with backup restore on failure and cleanup of staging/temp files. Manifest
+  mismatches on embedding model reject before target changes; package-version/LLM-model
+  differences are reported as warnings.
 - **Sessions:** excluded by default; `--sessions` includes `sessions.db`. Importing a package
   without sessions leaves an external session DB untouched; a package with sessions replaces it
   atomically (or relocates `sessions.db` when `STM_DB_PATH` is inside `LOCAL_KB_DIR`).
 - **Guarantees (tested):** stats/query parity after round trip (directory and zip); unchanged
   `learn` skips (0 LLM calls); forced re-learn reuses exported LLM cache (0 new LLM calls).
+- **Live gate check (2026-12-19, real `.local_kb`, 358.2 MB export):** export stamped
+  `kb_meta.json` with actual runtime versions (`chromadb 1.5.9`, `package 0.1.0`, schema/format
+  `1`, collection `statutory_chunks`, dim `2560`, models `qwen3-embedding-4b` /
+  `qwen3.8-flash-next`) and counts (3 documents, 13,909 chunks/vectors, 15,768 nodes, 16,318
+  edges, 1,201 LLM cache, 383 review items, 0 sessions); mutating manifest
+  `chromadb_version` → `0.0.0` was rejected before target creation; real import opened cleanly
+  with matching stats (3 documents, 536 sections, 333 rules, 138 forms, 16 schedules, 13,909
+  vectors) and cleaned up temp artifacts.
 - **Tests:** +21 transfer tests (`tests/unit/storage/test_transfer.py`, including edge/error
   coverage) + shared helpers (`tests/unit/transfer_helpers.py`) + facade and CLI tests. Full
   suite **435 passed, 2 skipped**, coverage **90%**; ruff check/format + mypy strict clean;

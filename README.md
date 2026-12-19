@@ -322,18 +322,51 @@ directory or `.zip` package — no source documents needed on the target and **n
 .\.venv\Scripts\virtual-ca.exe import-kb kb-backup.zip --force
 ```
 
-**What the package contains:** `kb_meta.json` (format/schema/package/ChromaDB versions,
-collection name, embedding dimension/model, LLM model, counts), `chroma/` (stored vectors),
-`graph.json`, `fts.db` (chunks + FTS5, document registry, learning ledger, review queue, LLM
-response cache), optional `sessions.db` when `--sessions` is passed, and nothing else.
+**What the package contains:** the export manifest `kb_meta.json` (format/schema/package/
+ChromaDB versions, collection name, embedding dimension/model, LLM model, counts), `chroma/`
+(stored vectors), `graph.json`, `fts.db` (chunks + FTS5, document registry, learning ledger,
+review queue, LLM response cache), optional `sessions.db` when `--sessions` is passed, and
+nothing else.
 
-**Import behavior:** the package is validated first (`kb_meta.json` versions/dimensions/counts,
-SQLite integrity + schema + counts, graph structure/counts, Chroma collection/dimension/vector
-count, session counts). Importing into a target that already has content requires `--force`
-(`--dry-run` reports `requires_force` without modifying anything). The package is staged next to
-the target and swapped in atomically, with rollback if the swap fails. A package exported without
-sessions does not overwrite an external `STM_DB_PATH`; one exported with sessions replaces it
-atomically (or relocates `sessions.db` when `STM_DB_PATH` lives inside `LOCAL_KB_DIR`).
+The manifest is a simple JSON file recording the configuration expected at import time:
+
+```json
+{
+  "format_version": 1,
+  "schema_version": 1,
+  "package_version": "0.1.0",
+  "chromadb_version": "1.5.9",
+  "created_at": "2026-12-19T00:00:00Z",
+  "collection_name": "statutory_chunks",
+  "embedding_dim": 2560,
+  "embedding_model": "qwen3-embedding-4b",
+  "llm_model": "qwen3.8-flash-next",
+  "includes_sessions": false,
+  "counts": {
+    "documents": 3,
+    "chunks": 13909,
+    "learning_runs": 5,
+    "learning_items": 2654,
+    "review_items": 383,
+    "llm_cache": 1201,
+    "vectors": 13909,
+    "nodes": 15768,
+    "edges": 16318,
+    "sessions": 0
+  }
+}
+```
+
+**Import behavior:** the package is validated first (`kb_meta.json` versions/dimensions/
+collection/embedding model/counts, SQLite integrity + schema + counts, graph structure/counts,
+Chroma collection/dimension/vector count, session counts); a mismatch in format/schema,
+`chromadb` version, embedding dimension/model, or collection name rejects the package before the
+target is touched, while package-version or LLM-model differences are reported as warnings.
+Importing into a target that already has content requires `--force` (`--dry-run` reports
+`requires_force` without modifying anything). The package is staged next to the target and
+swapped in atomically, with rollback if the swap fails. A package exported without sessions does
+not overwrite an external `STM_DB_PATH`; one exported with sessions replaces it atomically (or
+relocates `sessions.db` when `STM_DB_PATH` lives inside `LOCAL_KB_DIR`).
 
 **Guarantees:** the document registry (SHA-256 + run signatures), LLM response cache and stored
 vectors travel unchanged, so an unchanged `learn` skips with 0 LLM calls, a forced re-learn replays

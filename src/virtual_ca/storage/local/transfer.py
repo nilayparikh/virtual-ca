@@ -357,6 +357,11 @@ def _validate_package(settings: Settings, staging: Path) -> tuple[KBMeta, list[s
             f"vector collection mismatch: package={meta.collection_name!r}, "
             f"settings={settings.vector_collection_name!r}"
         )
+    if meta.embedding_model != settings.embedding_model:
+        raise KBTransferError(
+            f"embedding model mismatch: package={meta.embedding_model!r}, "
+            f"settings={settings.embedding_model!r}"
+        )
     missing_keys = [key for key in CORE_COUNT_KEYS if key not in meta.counts]
     if missing_keys:
         raise KBTransferError(
@@ -390,11 +395,6 @@ def _validate_package(settings: Settings, staging: Path) -> tuple[KBMeta, list[s
     if meta.package_version != __version__:
         warnings.append(
             f"KB was exported with virtual-ca {meta.package_version} (current {__version__})"
-        )
-    if meta.embedding_model != settings.embedding_model:
-        warnings.append(
-            f"KB was exported with embedding model {meta.embedding_model!r} "
-            f"(current settings use {settings.embedding_model!r})"
         )
     if meta.llm_model != settings.llm_model:
         warnings.append(
