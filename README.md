@@ -140,16 +140,14 @@ Interested in the processed files for a **strictly non-commercial** purpose? Rea
 maintainer (open an issue or contact [@nilayparikh](https://github.com/nilayparikh)) — happy to
 hear case-by-case on merit about releasing processed files to individuals.
 
-To run the project, make the agent learn from your own **eligible** dataset — documents you are
-licensed and authorized to use, such as official statutes, rules, circulars, or other
-public-domain/appropriately licensed material. Place the offline post-Docling bundles under
-`data/examples/` (or another `DOCUMENTS_DIR`) and run the Learning Agent to build your local
-knowledge base.
+To run the project, supply your own **eligible** dataset — documents you are licensed and
+authorized to use. See [Prepare documents](#prepare-documents).
 
 ## Prepare documents
 
-Place your own eligible offline post-Docling bundles under `data/examples/` (git-ignored), or
-point `DOCUMENTS_DIR` at another location. Bundle layout:
+Place your eligible offline post-Docling bundles under `data/examples/` (git-ignored), or point
+`DOCUMENTS_DIR` elsewhere. Bundle layout (see
+[data/examples/README.md](data/examples/README.md) for the optional `metadata.json` example):
 
 ```text
 data/examples/<bundle-name>/
@@ -413,32 +411,9 @@ re-embedding.
 .\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json
 ```
 
-- **Tests:** **435 passed, 2 skipped** (437 collected; the 2 skips are live-gateway tests gated on
-  `VIRTUAL_CA_LIVE=1`); `ruff` check/format and strict `mypy` are clean.
-- **Golden eval:** all **17 gates pass** — synthetic retrieval **Hit@8 1.000 (34/34)**, reference
-  ITA_2025 bundle **Hit@8 0.963 (26/27)** with **mapping-pair recall 1.000 (17/17)**, and gov
-  Income-tax Rules 2026 / Forms / Schedules **Hit@8 1.000 (13/13)**; sub-200 ms p95 retrieval in
-  the offline 64-dim lexical-embedding proxy.
-- **Real-bundle learning:** proprietary ITA_2025 reference bundle **536/536 mapping rows**
-  (43 rotated tables safely excluded, **0 rejected**), bare Act **536/536 sections** and 16
-  schedules (**0 rejected**), and Rules 2026 **333 rules / 138 forms** (deterministic core
-  0 rejected; `--llm auto` enrichment: **2,169 accepted** proposals → 1,039 table facts and 320
-  rule summaries, with **357 rejected / 26 review** proposals gated before commit in a 383-item
-  review queue — 292 output-token truncations plus evidence-quote, schema and identifier
-  validation failures; nothing unvalidated is committed).
-
-**Why these benchmarks perform well on legal and complex structured documents:** deterministic
-parsing owns statutory structure (mappings, sections, rules, provisos/explanations, nested clauses,
-forms) and excludes degraded tables rather than guessing; Small-to-Big child retrieval hydrates
-parent sections and siblings; hybrid vector + BM25 FTS5 + RRF retrieval adds title boosts,
-deterministic citation seeds (section/rule/form/schedule), mapping-aware dual seeds and typed graph
-expansion; contextual LLM enrichment stays behind schema/UID/evidence/numeric validation gates; and
-deterministic verification enforces citations, mapping flags and honest stub disclosure. That
-structure-aware hybrid GraphRAG design — not dense similarity alone — is why exact legal identifiers,
-crosswalks, provisos and rule/form lookups stay accurate even with a tiny offline embedder.
-
-See [BENCHMARK.md](BENCHMARK.md) for the full test, evaluation, real-bundle learning breakdown,
-commands and methodology.
+Current snapshot: **435 passed, 2 live-skipped**; golden eval **all 17 gates pass**; `ruff`
+check/format and strict `mypy` clean. See [BENCHMARK.md](BENCHMARK.md) for full test, coverage,
+golden-eval, real-bundle learning results, and methodology.
 
 ## Official references
 

@@ -27,6 +27,4 @@ Tracked, synthetic fixtures used by offline tests live here:
   cross-reference to an Act section, and a `FORM NO. 3CD` heading with an attached table.
   Loaded with `ITR_2026`/`rules` metadata in tests (the shared `metadata.json` is Act metadata).
 
-Do not commit real statutory PDFs or extracted full-text dumps here.
-Place real source bundles in `data/examples/` instead (git-ignored); the
-`tests/integration/test_reference_bundle.py` regression skips when they are absent.
+For conventions and real source data, see [tests/README.md](../README.md).

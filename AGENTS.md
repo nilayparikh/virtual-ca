@@ -523,7 +523,8 @@ virtual-ca/
   `metadata.json`; `proprietary` is the normalized reference bundle). Only tracked layout notes
   `act/README.md` + `rules/README.md` and `proprietary/.gitkeep` are committed; raw processed
   data is skipped due to size (tens of MB) and redistribution constraints, with a strictly
-  non-commercial case-by-case offer documented in the READMEs. Bulky local `.zip` archives,
+  non-commercial case-by-case offer documented in the root `README.md` and linked from the
+  bundle READMEs. Bulky local `.zip` archives,
   original PDFs, and the one-off sanitizer live under the git-ignored `.archive/`. Never commit
   large bundles/artifacts.
 - Synthetic Docling JSON fixtures: `tests/fixtures/` (tracked).
@@ -1095,6 +1096,13 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     2 skipped**; golden eval `python -m tests.eval.runner --reference --json` →
     **overall_passed=True, all 17 gates pass**; `ruff check .`, `ruff format --check .`
     (142 files) and `mypy` strict (51 source files) clean.
+
+- **2026-12-19 — README simplification (single-source docs)**
+  - Root `README.md` remains canonical for the data-availability disclosure/non-commercial offer,
+    bundle layout/accepted inputs/hygiene, and links to `BENCHMARK.md` for detailed results.
+  - `data/examples/README.md` links to root Data availability/Prepare documents and keeps only the
+    optional `metadata.json` example; `act/README.md` and `rules/README.md` list expected files
+    and link to Data availability; `tests/fixtures/README.md` links to `tests/README.md`.
 
 ## Delivery checklist
 

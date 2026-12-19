@@ -23,10 +23,13 @@
 - [x] **Bundle layout & disclosure (2026-12-19):** renamed the reference bundle to
       `data\examples\income-tax-bare-2025-india\proprietary\` and updated all consumer paths; added
       tracked `act\README.md`, `rules\README.md`, `proprietary\.gitkeep` while keeping raw processed
-      data git-ignored (`.gitignore` allows only those placeholders); READMEs state raw data is
-      skipped due to size and offer strictly non-commercial case-by-case release; root README and
-      `data/examples/README.md` disclose that no proprietary material we lack rights to distribute
-      is disclosed/distributed
+      data git-ignored (`.gitignore` allows only those placeholders); root README states raw data is
+      skipped due to size and offers strictly non-commercial case-by-case release; sub-READMEs link
+      to it instead of duplicating the notice
+- [x] **README cleanup (2026-12-19):** root `README.md` single-sources data availability, bundle
+      layout, and benchmark summary (links to `BENCHMARK.md`); `data/examples/README.md`,
+      `act/README.md`, `rules/README.md`, and `tests/fixtures/README.md` link to canonical sections
+      instead of repeating them
 
 **Phase 0 verification results (2026-12-18):**
 
