@@ -163,7 +163,7 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
 
 ### 2.6 Reference bundle facts (regression expectations)
 
-`data/examples/income-tax-act-2025-india/` (ITA 2025, in force 1-Apr-2026): 910 pages, 303
+`data/examples/income-tax-bare-2025-india/proprietary/` (ITA 2025, in force 1-Apr-2026): 910 pages, 303
 tables — 29 clean section-mapping tables (pp. 12–40,
 sections 1–536), 43 rotated schedule tables (pp. 41–83, degraded/garbled, excluded), 230
 body/schedule tables; run-in headings (section 2 spans pp. 84–111, section 3 starts mid-block

@@ -20,6 +20,13 @@
       only runtime JSONs + `metadata.json` + README (~72 MB vs ~1.9 GB) and stays git-ignored.
       Verification: reference/gov integration 7 passed, full suite 435 passed / 2 skipped, golden
       eval all 17 gates pass
+- [x] **Bundle layout & disclosure (2026-12-19):** renamed the reference bundle to
+      `data\examples\income-tax-bare-2025-india\proprietary\` and updated all consumer paths; added
+      tracked `act\README.md`, `rules\README.md`, `proprietary\.gitkeep` while keeping raw processed
+      data git-ignored (`.gitignore` allows only those placeholders); READMEs state raw data is
+      skipped due to size and offer strictly non-commercial case-by-case release; root README and
+      `data/examples/README.md` disclose that no proprietary material we lack rights to distribute
+      is disclosed/distributed
 
 **Phase 0 verification results (2026-12-18):**
 
@@ -220,7 +227,8 @@ tables, 17 pictures, rule titles as `section_header` `N. Title` blocks, gazette 
    `formats._STATUTE_PATTERNS` for underscore/`IT-Rules` filenames as part of Phase 2.
 2. Furniture patterns for gazette/`(Contd. on page N)`/ministry lines (cleanup, not sanitization).
 3. Learn order (fresh `.local_kb`):
-   `learn income-tax-act-2025-india --llm auto` → `learn ...\act --llm off` → `learn ...\rules --llm auto`.
+   `learn data\examples\income-tax-bare-2025-india\proprietary --llm auto` →
+   `learn ...\act --llm off` → `learn ...\rules --llm auto`.
    Proprietary reference bundle first (mappings + enrichment), bare act second (authoritative
    text, deterministic, metadata-preserving merge keeps enrichment/mapping metadata), rules third
    (fills Rule/Form stubs with full text).

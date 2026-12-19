@@ -3,10 +3,16 @@
 > **Archive only — not maintained.** This repository is a scoped-down proof of concept disclosed
 > as-is for learning and reuse; there is no support or update commitment.
 
-No document data is distributed with this repository: source documents are not redistributed due
-to infringement concerns, and the maintainers are not authorized to distribute training data
-sources. Place your own **eligible** offline post-Docling processed document bundles here for
-Learning. No PDF conversion or docling-serve is run by this project.
+**No proprietary document data is distributed with this repository** — we have not disclosed any
+proprietary material that we do not have the right to distribute. Raw processed data is skipped
+here due to its size (tens of MB per document); the JSON bundles under
+`income-tax-bare-2025-india/` stay git-ignored. Place your own **eligible** offline post-Docling
+processed document bundles here for Learning. No PDF conversion or docling-serve is run by this
+project.
+
+Interested in the processed files for a **strictly non-commercial** purpose? Reach out to the
+maintainer (open an issue or contact [@nilayparikh](https://github.com/nilayparikh)) — happy to
+hear case-by-case on merit about releasing processed files to individuals.
 
 ## Recommended bundle layout
 
@@ -18,8 +24,17 @@ data/examples/<bundle-name>/
 └── artifacts/             # optional page images / pictures (not parsed; provenance only)
 ```
 
-Example bundle name: `income-tax-act-2025-india/` (post-Docling bundle for the Indian Income-tax
-Act, 2025) — supply your own eligible copy.
+Reserved example tree (only layout docs/placeholders are tracked):
+
+```text
+data/examples/income-tax-bare-2025-india/
+├── act/                   # Income-tax Act, 2025 bare Act (README tracked; processed data skipped)
+├── rules/                 # Income-tax Rules, 2026 (README tracked; processed data skipped)
+└── proprietary/           # normalized reference bundle (.gitkeep tracked; data git-ignored)
+```
+
+Example custom bundle name: `my-bundle/` (supply your own eligible post-Docling bundle, e.g. for
+the Indian Income-tax Act, 2025).
 
 ## Optional `metadata.json`
 
@@ -50,5 +65,7 @@ Local source archives (`.zip`), original PDFs, and one-off scripts are kept outs
 under the repo-root `.archive/` (git-ignored), so this folder only holds the JSON/Markdown and
 `metadata.json` files the loader reads.
 
-Everything in this folder is git-ignored except this README and `.gitkeep`.
+Everything under `data/examples/` is git-ignored except this README, the layout notes
+`act/README.md` and `rules/README.md`, and `.gitkeep` placeholders. Raw processed data remains
+skipped due to its size.
 Do not place credentials, API keys, or personal data here.

@@ -40,10 +40,22 @@ chroma/
 # Local archived source bundles/PDFs kept out of data/ to keep it lite
 .archive/
 
-# User-provided source documents and generated artifacts
+# User-provided source documents and generated artifacts (raw processed data is never committed)
 data/examples/*
 !data/examples/README.md
 !data/examples/.gitkeep
+# Track only layout docs/placeholders for the known bundle tree; all data stays ignored.
+!data/examples/income-tax-bare-2025-india/
+data/examples/income-tax-bare-2025-india/*
+!data/examples/income-tax-bare-2025-india/act/
+data/examples/income-tax-bare-2025-india/act/*
+!data/examples/income-tax-bare-2025-india/act/README.md
+!data/examples/income-tax-bare-2025-india/rules/
+data/examples/income-tax-bare-2025-india/rules/*
+!data/examples/income-tax-bare-2025-india/rules/README.md
+!data/examples/income-tax-bare-2025-india/proprietary/
+data/examples/income-tax-bare-2025-india/proprietary/*
+!data/examples/income-tax-bare-2025-india/proprietary/.gitkeep
 data/processed/
 data/output/
 

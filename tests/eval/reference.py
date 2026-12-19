@@ -23,7 +23,9 @@ from virtual_ca.learning.agent import LearningAgent
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.storage.factory import Storage, create_local_storage
 
-REFERENCE_BUNDLE = Path("data/examples/income-tax-act-2025-india/Income-Tax-Act-2025.json")
+REFERENCE_BUNDLE = Path(
+    "data/examples/income-tax-bare-2025-india/proprietary/Income-Tax-Act-2025.json"
+)
 _reference_bundle_dir = REFERENCE_BUNDLE.parent
 REFERENCE_BUNDLE = next(
     (

@@ -129,12 +129,19 @@ commented list. Set the endpoints to your own OpenAI-compatible gateway:
 
 ## Data availability
 
-Document data is **not** distributed with this repository, and `/data` is not provided: the
-source documents cannot be redistributed due to infringement concerns, and the maintainers are
-not authorized to distribute training data sources.
+**No proprietary document data is distributed with this repository** — we have not disclosed any
+proprietary material that we do not have the right to distribute, and the raw processed bundles
+are not committed here. Due to the size of the raw processed data (tens of MB per document) and
+redistribution constraints, the Docling JSON bundles are skipped and remain git-ignored; only
+tracked layout READMEs and a `.gitkeep` placeholder describe the expected folders under
+`data/examples/income-tax-bare-2025-india/` (`act/`, `rules/`, `proprietary/`).
 
-To run the project, you must make the agent learn from your own **eligible** dataset — documents
-you are licensed and authorized to use, such as official statutes, rules, circulars, or other
+Interested in the processed files for a **strictly non-commercial** purpose? Reach out to the
+maintainer (open an issue or contact [@nilayparikh](https://github.com/nilayparikh)) — happy to
+hear case-by-case on merit about releasing processed files to individuals.
+
+To run the project, make the agent learn from your own **eligible** dataset — documents you are
+licensed and authorized to use, such as official statutes, rules, circulars, or other
 public-domain/appropriately licensed material. Place the offline post-Docling bundles under
 `data/examples/` (or another `DOCUMENTS_DIR`) and run the Learning Agent to build your local
 knowledge base.
@@ -142,14 +149,24 @@ knowledge base.
 ## Prepare documents
 
 Place your own eligible offline post-Docling bundles under `data/examples/` (git-ignored), or
-point `DOCUMENTS_DIR` at another location. Example layout:
+point `DOCUMENTS_DIR` at another location. Bundle layout:
 
 ```text
-data/examples/income-tax-act-2025-india/
-├── Income-Tax-Act-2025.json   # DoclingDocument JSON (raw or wrapped result)
-├── Income-Tax-Act-2025.md     # optional Markdown export
+data/examples/<bundle-name>/
+├── <Document>.json            # DoclingDocument JSON (raw or wrapped result)
+├── <Document>.md              # optional Markdown export
 ├── metadata.json              # optional statute metadata manifest
 └── artifacts/                 # optional page images (not parsed)
+```
+
+The repository reserves this example tree (only layout docs/placeholders are tracked; raw data
+stays ignored):
+
+```text
+data/examples/income-tax-bare-2025-india/
+├── act/                       # Income-tax Act, 2025 bare Act (README tracked; data skipped)
+├── rules/                     # Income-tax Rules, 2026 (README tracked; data skipped)
+└── proprietary/               # local normalized reference bundle (.gitkeep tracked; data ignored)
 ```
 
 Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped results
@@ -159,10 +176,9 @@ Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped resu
 `bundle.json` + `metadata.json` (front/back matter, publication furniture, and page images were
 removed by a one-off script now kept under the git-ignored `.archive/`; the loader itself has no
 sanitization logic). Local source archives (`.zip`), original PDFs, and other unused extraction
-outputs also live under the git-ignored `.archive/`, so `data/examples/` stays limited to the
-runtime JSON/Markdown and `metadata.json` files. When you prepare your own bundles, keep only what
-learning needs — the Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page images
-— and do not commit bulky archives or third-party source files.
+outputs also live under the git-ignored `.archive/`. When you prepare your own bundles, keep only
+what learning needs — the Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page
+images — and do not commit bulky archives or third-party source files.
 
 ## Run the Learning Agent
 
@@ -170,7 +186,7 @@ The Learning Agent ingests one bundle (or a directory of bundles) into the local
 
 ```powershell
 # Learn using the default mode from LEARN_LLM_MODE (auto)
-.\.venv\Scripts\virtual-ca.exe learn data/examples/income-tax-act-2025-india/
+.\.venv\Scripts\virtual-ca.exe learn data/examples/income-tax-bare-2025-india/act/
 
 # Explicit statute override and LLM mode
 .\.venv\Scripts\virtual-ca.exe learn <bundle> --statute ITA_2025 --llm auto
@@ -212,7 +228,7 @@ from virtual_ca.app import VirtualCA
 async def main() -> None:
     async with VirtualCA() as app:
         reports = await app.learn(
-            "data/examples/income-tax-act-2025-india/",
+            "data/examples/income-tax-bare-2025-india/act/",
             statute_override="ITA_2025",
             mode="auto",
         )

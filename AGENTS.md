@@ -221,7 +221,7 @@ only network dependency.
   (200; returns `content` + `reasoning_content`; JSON mode works); `<LLM_BASE_URL>/models` lists
   it with 262,144 context window, 32,768 max output, `function_calling`, `reasoning`,
   `structured_output`.
-- Reference bundle inspected: `data/examples/income-tax-act-2025-india/` (910 pages, 303 tables;
+- Reference bundle inspected: `data/examples/income-tax-bare-2025-india/proprietary/` (910 pages, 303 tables;
   section mapping clean pp. 12–40, schedule mapping rotated/garbled pp. 41–83, run-in section
   headings). Details in **Reference dataset notes** below.
 
@@ -276,7 +276,8 @@ virtual-ca/
 ├── .python-version
 ├── .github/workflows/ci.yml
 ├── .archive/                # git-ignored local source zips/PDFs + one-off sanitize script
-├── data/examples/           # runtime-only offline post-Docling bundles (content git-ignored)
+├── data/examples/           # tracked layout docs/placeholders; raw bundles git-ignored
+│                            # income-tax-bare-2025-india/{act,rules}/README.md + proprietary/.gitkeep
 ├── scripts/                 # integration_check.py (live gateway + optional real bundle),
 │                            # learn_reference_bundle.py, probe_reference_bundle.py
 ├── src/virtual_ca/
@@ -517,16 +518,20 @@ virtual-ca/
 
 ## Data handling
 
-- Offline post-Docling bundles for local runs: `data/examples/` (content git-ignored) holds only
-  runtime JSON/Markdown + `metadata.json`. Bulky local `.zip` archives, original PDFs, and the
-  one-off sanitizer live under the git-ignored `.archive/` (mirrors `data/examples/` subtrees).
-  Never commit large bundles/artifacts.
+- Offline post-Docling bundles for local runs: `data/examples/` is git-ignored
+  (`income-tax-bare-2025-india/{act,rules,proprietary}` holds local runtime JSONs +
+  `metadata.json`; `proprietary` is the normalized reference bundle). Only tracked layout notes
+  `act/README.md` + `rules/README.md` and `proprietary/.gitkeep` are committed; raw processed
+  data is skipped due to size (tens of MB) and redistribution constraints, with a strictly
+  non-commercial case-by-case offer documented in the READMEs. Bulky local `.zip` archives,
+  original PDFs, and the one-off sanitizer live under the git-ignored `.archive/`. Never commit
+  large bundles/artifacts.
 - Synthetic Docling JSON fixtures: `tests/fixtures/` (tracked).
 - Local runtime artifacts: `.local_kb/` (git-ignored; embedded Chroma dir, `graph.json`,
   `fts.db` incl. chunks/registry/ledger/LLM cache, `sessions.db`). No external DB or Docker
   volumes are used.
 
-## Reference dataset notes — `data/examples/income-tax-act-2025-india/`
+## Reference dataset notes — `data/examples/income-tax-bare-2025-india/proprietary/`
 
 Docling pre-processed output bundle for the Income-tax Act, 2025 (original 253.9 MB total,
 git-ignored). Current runtime files are only `bundle.json` (13.3 MB) + `metadata.json`; the
@@ -1073,6 +1078,24 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     2 skipped**; golden eval `python -m tests.eval.runner --reference --json` →
     **overall_passed=True, all 17 gates pass**.
 
+- **2026-12-19 — Rename reference bundle to `proprietary/`, tracked layout READMEs/placeholders**
+  - User renamed the normalized reference bundle directory to
+    `data/examples/income-tax-bare-2025-india/proprietary/`. Updated all reference consumers:
+    `tests/eval/reference.py`, `tests/integration/test_reference_bundle.py`,
+    `scripts/{integration_check,learn_reference_bundle,probe_reference_bundle}.py`,
+    `tests/unit/test_models.py`, `README.md`, `ARCHITECTURE.md`, `AGENTS.md`.
+  - Added tracked `data/examples/income-tax-bare-2025-india/act/README.md`,
+    `.../rules/README.md`, `.../proprietary/.gitkeep`. `.gitignore` now allows exactly those
+    placeholders; all raw processed JSON/metadata remains ignored (verified with
+    `git check-ignore`). READMEs state raw processed data is skipped due to size (tens of MB) and
+    offer strictly non-commercial case-by-case release via the maintainer.
+  - Updated `README.md` and `data/examples/README.md` disclosure: no proprietary material we do
+    not have the right to distribute is disclosed/distributed; raw data stays git-ignored.
+  - **Verification:** reference-bundle integration **7 passed**; complete suite **435 passed,
+    2 skipped**; golden eval `python -m tests.eval.runner --reference --json` →
+    **overall_passed=True, all 17 gates pass**; `ruff check .`, `ruff format --check .`
+    (142 files) and `mypy` strict (51 source files) clean.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1088,3 +1111,4 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] **Phase 3** — KB export/import (`kb_meta.json`, `export-kb`/`import-kb`, `VirtualCA.export_kb`/`import_kb`, `storage/local/transfer.py`) with validation, atomic swap/rollback, session handling, round-trip/cache-reuse/error tests
 - [x] **Phase 4** — docs (`PLAN.md`, `README.md`, `ARCHITECTURE.md`, `BENCHMARK.md`, `AGENTS.md`)
 - [x] Data trim — move all local `.zip` + source PDFs to git-ignored `.archive/`, keep `data/examples/` runtime-only (JSON + metadata, still git-ignored)
+- [x] Bundle layout — rename reference bundle to `income-tax-bare-2025-india/proprietary/`, track act/rules READMEs + proprietary `.gitkeep`, keep raw processed data git-ignored, update README disclosure (non-commercial case-by-case offer)

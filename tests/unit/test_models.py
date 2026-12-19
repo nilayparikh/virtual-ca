@@ -164,7 +164,7 @@ class TestSourceDocument:
             doc_id="doc-1",
             sha256=SHA,
             filename="Income-Tax-Act-2025.json",
-            source_path="data/examples/income-tax-act-2025-india",
+            source_path="data/examples/income-tax-bare-2025-india/proprietary",
             source_format="docling_json_raw",
             metadata=BundleMetadata(
                 statute_code="ITA_2025",

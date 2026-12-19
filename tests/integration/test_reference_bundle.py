@@ -1,6 +1,6 @@
 """Local regression against the real reference bundle (skipped when absent).
 
-``data/examples/income-tax-act-2025-india/`` is git-ignored; these assertions
+``data/examples/income-tax-bare-2025-india/proprietary/`` raw data is git-ignored; these assertions
 cover canonical blocks (302 tables in the normalized bundle / 303 in the raw
 bundle, furniture stripping), baseline segmentation, and deterministic learn
 (536 mapping rows, 43 degraded rotated tables excluded, validated zero-reject
@@ -25,7 +25,7 @@ from virtual_ca.learning.agent import LearningAgent
 from virtual_ca.models import SourceDocument
 from virtual_ca.storage.factory import create_local_storage
 
-_BUNDLE_DIR = Path("data/examples/income-tax-act-2025-india")
+_BUNDLE_DIR = Path("data/examples/income-tax-bare-2025-india/proprietary")
 BUNDLE = next(
     (
         candidate

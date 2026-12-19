@@ -23,7 +23,7 @@ from virtual_ca.documents.loader import SourceBundleLoader
 from virtual_ca.learning.agent import LearningAgent
 from virtual_ca.storage.factory import create_storage
 
-BUNDLE = Path("data/examples/income-tax-act-2025-india/Income-Tax-Act-2025.json")
+BUNDLE = Path("data/examples/income-tax-bare-2025-india/proprietary/Income-Tax-Act-2025.json")
 _bundle_dir = BUNDLE.parent
 BUNDLE = next(
     (candidate for candidate in (_bundle_dir / "bundle.json", BUNDLE) if candidate.is_file()),
