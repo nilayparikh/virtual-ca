@@ -8,11 +8,25 @@ from virtual_ca.storage.local.networkx import GraphPersistenceError, NetworkXGra
 from virtual_ca.storage.local.registry import SQLiteDocumentRegistry
 from virtual_ca.storage.local.sessions import InMemorySessionStore, SQLiteSessionStore
 from virtual_ca.storage.local.sqlite_db import SQLiteDatabase
+from virtual_ca.storage.local.transfer import (
+    KB_META_FILENAME,
+    KBExportReport,
+    KBImportReport,
+    KBMeta,
+    KBTransferError,
+    export_kb,
+    import_kb,
+)
 
 __all__ = [
+    "KB_META_FILENAME",
     "ChromaVectorStore",
     "GraphPersistenceError",
     "InMemorySessionStore",
+    "KBExportReport",
+    "KBImportReport",
+    "KBMeta",
+    "KBTransferError",
     "NetworkXGraphStore",
     "SQLiteDatabase",
     "SQLiteDocumentRegistry",
@@ -20,5 +34,7 @@ __all__ = [
     "SQLiteLLMCache",
     "SQLiteLearningLedger",
     "SQLiteSessionStore",
+    "export_kb",
+    "import_kb",
     "sanitize_fts_query",
 ]

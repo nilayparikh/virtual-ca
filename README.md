@@ -155,6 +155,13 @@ data/examples/income-tax-act-2025-india/
 Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped results
 (`document.json_content` / `md_content`), and Markdown-only bundles. No Docling service is called.
 
+**Bundle hygiene note:** the reference bundle used during development was normalized to a single
+`bundle.json` + `metadata.json` (front/back matter, publication furniture, and page images were
+removed by a one-off script kept with the git-ignored bundle; the loader itself has no
+sanitization logic). When you prepare your own bundles, keep only what learning needs — the
+Docling JSON, optional Markdown/metadata, and ignore `artifacts/` page images — and do not commit
+bulky archives or third-party source files.
+
 ## Run the Learning Agent
 
 The Learning Agent ingests one bundle (or a directory of bundles) into the local knowledge base:
@@ -290,9 +297,63 @@ asyncio.run(main())
 ```
 
 The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.session()`,
-`.reset_session()`, `.stats()` and `.close()` (or use `async with VirtualCA() as app:`).
+`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()` and `.close()` (or use
+`async with VirtualCA() as app:`). `export_kb`/`import_kb` require `VirtualCA` to own its storage.
 For automation, `LearningAgent` and `ServingAgent` are also available directly under
 `virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
+
+## Export and import the knowledge base
+
+You can move a fully learned local KB to another machine (or take a backup) as a portable
+directory or `.zip` package — no source documents needed on the target and **no re-embedding**:
+
+```powershell
+# Export the local KB (sessions excluded by default)
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup/
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup.zip --no-sessions --json
+
+# Include STM sessions (privacy: contains conversation/profile data)
+.\.venv\Scripts\virtual-ca.exe export-kb kb-backup.zip --sessions
+
+# Validate a package and preview target state without importing
+.\.venv\Scripts\virtual-ca.exe import-kb kb-backup.zip --dry-run --json
+
+# Import into the configured LOCAL_KB_DIR (an existing non-empty KB needs --force)
+.\.venv\Scripts\virtual-ca.exe import-kb kb-backup.zip --force
+```
+
+**What the package contains:** `kb_meta.json` (format/schema/package/ChromaDB versions,
+collection name, embedding dimension/model, LLM model, counts), `chroma/` (stored vectors),
+`graph.json`, `fts.db` (chunks + FTS5, document registry, learning ledger, review queue, LLM
+response cache), optional `sessions.db` when `--sessions` is passed, and nothing else.
+
+**Import behavior:** the package is validated first (`kb_meta.json` versions/dimensions/counts,
+SQLite integrity + schema + counts, graph structure/counts, Chroma collection/dimension/vector
+count, session counts). Importing into a target that already has content requires `--force`
+(`--dry-run` reports `requires_force` without modifying anything). The package is staged next to
+the target and swapped in atomically, with rollback if the swap fails. A package exported without
+sessions does not overwrite an external `STM_DB_PATH`; one exported with sessions replaces it
+atomically (or relocates `sessions.db` when `STM_DB_PATH` lives inside `LOCAL_KB_DIR`).
+
+**Guarantees:** the document registry (SHA-256 + run signatures), LLM response cache and stored
+vectors travel unchanged, so an unchanged `learn` skips with 0 LLM calls, a forced re-learn replays
+cached responses with 0 new LLM calls, and serving/query results match the source KB without
+re-embedding.
+
+**Caveats:**
+
+- **Pin `chromadb` to the exact same version** on both machines — the stored Chroma SQLite
+  format is not guaranteed portable across versions, and import rejects a version mismatch.
+- The export carries learned statutory content and cached LLM responses even without sessions —
+  treat it as sensitive data; `--sessions` adds profile/conversation data, so it is excluded by
+  default.
+- **Close any app/storage/process using the KB before exporting or importing** (especially on
+  Windows, where open files can block copy/rename); the facade closes and reopens its own storage
+  for you.
+- The export destination must be outside `LOCAL_KB_DIR` and empty or not yet existing.
+- On the Python facade: `await app.export_kb("kb-backup.zip", include_sessions=False)` and
+  `await app.import_kb("kb-backup.zip", force=True, dry_run=False)` return typed
+  `KBExportReport` / `KBImportReport` models (raise `KBTransferError` on failure).
 
 ## Tests & benchmarks
 
@@ -301,7 +362,7 @@ For automation, `LearningAgent` and `ServingAgent` are also available directly u
 .\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json
 ```
 
-- **Tests:** **410 passed, 2 skipped** (412 collected; the 2 skips are live-gateway tests gated on
+- **Tests:** **435 passed, 2 skipped** (437 collected; the 2 skips are live-gateway tests gated on
   `VIRTUAL_CA_LIVE=1`); `ruff` check/format and strict `mypy` are clean.
 - **Golden eval:** all **17 gates pass** — synthetic retrieval **Hit@8 1.000 (34/34)**, reference
   ITA_2025 bundle **Hit@8 0.963 (26/27)** with **mapping-pair recall 1.000 (17/17)**, and gov

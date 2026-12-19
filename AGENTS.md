@@ -200,7 +200,18 @@ only network dependency.
     qwen3.8-flash-next (16 models), JSON + echo_value tool call ok, embeddings 2560, mini learn
     completed (12 chunks, 2 LLM calls), query 9 blocks, live answer verified with 8 citations in
     3 hot-path calls / 0 repairs, session persisted.
-- **Verification:** **410 passed, 2 live-skipped**, ruff/format/mypy-strict clean, coverage **90%**.
+- **KB export/import (Phase 3):** `storage/local/transfer.py` (`export_kb`, `import_kb`,
+  `KBMeta`, `KBExportReport`, `KBImportReport`, `KBTransferError`) packages `kb_meta.json` +
+  `fts.db` + `graph.json` + `chroma/` + optional `sessions.db` as a directory or `.zip`, validates
+  versions/schema/dimensions/counts/SQLite integrity/graph/Chroma/session counts, requires
+  `--force` for non-empty targets, and swaps atomically with rollback; `VirtualCA.export_kb` /
+  `.import_kb` close/reopen owned storage; CLI `export-kb` / `import-kb` (`--sessions`/
+  `--no-sessions`, `--force`, `--dry-run`, `--json`). Sessions excluded by default; zip extraction
+  rejects traversal/symlink/unexpected entries; registry/signatures, LLM cache and stored vectors
+  travel unchanged (unchanged `learn` skips; forced re-learn costs 0 LLM calls).
+- **Verification:** **435 passed, 2 live-skipped** (437 collected; live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean, coverage **90%** (8,070 statements, 593
+  missed). Golden eval: **all 17 gates pass** (`overall_passed=True`).
 - **Live KB (`.local_kb`):** 3 documents committed (proprietary bundle → bare Act → Rules 2026) —
   13,909 chunks = vectors, 15,768 nodes, 16,318 edges; Rules `--llm auto`: 2,169 accepted /
   357 rejected / 26 review (383-item queue); see Progress log for detail.
@@ -240,6 +251,8 @@ only network dependency.
 | Type check | `.\.venv\Scripts\python.exe -m mypy` |
 | Golden eval (offline + reference) | `.\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json` |
 | Golden eval (offline fast) | `.\.venv\Scripts\python.exe -m tests.eval.runner` |
+| Export local KB | `.\.venv\Scripts\virtual-ca.exe export-kb <dir-or-zip> [--sessions\|--no-sessions] [--json]` |
+| Import KB package | `.\.venv\Scripts\virtual-ca.exe import-kb <dir-or-zip> [--force] [--dry-run] [--json]` |
 | Live integration check | `.\.venv\Scripts\python.exe scripts\integration_check.py` (optional `--real-bundle`) |
 | Pre-commit (optional) | `.\.venv\Scripts\pre-commit.exe install` then `run --all-files` |
 | CLI version | `.\.venv\Scripts\virtual-ca.exe --version` |
@@ -270,8 +283,10 @@ virtual-ca/
 │   ├── py.typed
 │   ├── cli.py               # learn <bundle> [--statute] [--llm off|auto|full] [--force]
 │   │                        # [--dry-run] [--limit-sections N] [--report PATH];
-│   │                        # query/ask/chat/stats; review [--json]; version
-│   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.session/.stats)
+│   │                        # query/ask/chat/stats; review [--json]; export-kb/import-kb;
+│   │                        # version
+│   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.session/.stats/
+│   │                        # .export_kb/.import_kb)
 │   ├── config.py            # pydantic-settings, all v3.2 envs (local-only)
 │   ├── models.py            # SourceDocument/Table, Chunk, Graph, Applicability, MemoryNote,
 │   │                        # Query/Answer/Verification, STM, registry/ledger
@@ -288,16 +303,19 @@ virtual-ca/
 │   │                        # verifier.py, context.py, agent.py
 │   └── storage/             # protocols.py, factory.py (local-only in v3.2)
 │       └── local/           # chroma.py, networkx.py (atomic graph.json), sqlite_db.py, fts.py,
-│                            # registry.py, ledger.py, llm_cache.py, sessions.py
+│                            # registry.py, ledger.py, llm_cache.py, sessions.py, transfer.py
+│                            # (KB export/import, kb_meta.json, validation, atomic swap)
 └── tests/
     ├── contracts/           # backend-agnostic contract suites
     ├── unit/                # offline tests: config, models, prompts, storage contracts/
     │                        # persistence/factory, clients (MockTransport), documents (loader/
     │                        # formats/furniture/tables/normalize/mapping-tables/segmentation),
     │                        # learning (extractors/validator/proposal gates/agent/chunks/
-    │                        # enrichment/helpers) + storage phase-2 merge/stub tests, serving
-    │                        # (analyzer/rrf/context/retrieval/tools/stm/verifier/agent/cli/app),
-    │                        # cli (learn/review), integration script
+    │                        # enrichment/helpers) + storage phase-2 merge/stub tests + transfer/
+    │                        # export-import round-trip/error tests (storage/test_transfer.py,
+    │                        # transfer_helpers.py), serving (analyzer/rrf/context/retrieval/tools/
+    │                        # stm/verifier/agent/cli/app), cli (learn/review/export-kb/import-kb),
+    │                        # integration script
     ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1) + skipped-if-absent
     │                        # reference-bundle regression (proprietary bundle + gov act + gov rules;
     │                        # loader + deterministic learn + auto dry-run limited + eval)
@@ -432,6 +450,16 @@ virtual-ca/
   (`active_uids`, `active_section`, `active_mapping`, `last_provisos`, `recent_topic`),
   Conversation Buffer (`STM_MAX_TURNS=8`) + rolling summary (`STM_SUMMARY_TRIGGER=12`, produced by
   the same post-turn `session_updater_v1`). Session isolation, TTL, `--reset-session`.
+- **KB export/import:** `export-kb` / `import-kb` and `VirtualCA.export_kb` / `.import_kb`
+  snapshot/restore the exact embedded stack (`chroma/`, `graph.json`, `fts.db`, optional
+  `sessions.db`) plus `kb_meta.json`. Close any process using the KB before transfer; exports must
+  go outside `LOCAL_KB_DIR` to an empty/absent destination; imports require `force` for non-empty
+  targets, validate versions (including **exact `chromadb` version**)/dimensions/counts/integrity,
+  and swap atomically with rollback. Registry SHA-256/signatures, LLM cache and stored vectors
+  travel unchanged (no re-embedding; unchanged learn skips; forced re-learn uses cache, 0 LLM
+  calls). Sessions are excluded by default for privacy; packages without sessions never overwrite
+  an external `STM_DB_PATH`. Exports contain learned content + cached responses — treat as
+  sensitive.
 - **Stub awareness:** un-ingested targets (`ITA_1961`, `ITR_2026`, forms/rules) are stub nodes
   (`stub=true`, `has_full_text=false`); all tools/metadata expose `has_full_text`; agent must
   state *"Mapped from 1961 Act Section X (full 1961 statutory text not yet loaded in KB)"* rather
@@ -973,6 +1001,43 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
     evidence-quote/schema/identifier validation failures), 8 table-size-cap warnings. Query
     smoke (`ITR_2026` Rule 30) returned full-text blocks; grounded `ask` (Rule 43 → Form 24)
     verification passed with citations.
+- **2026-12-19 — Phase 3: KB export/import (`feat/kb-export-import`)**
+  - Added `src/virtual_ca/storage/local/transfer.py`: `KBMeta`/`KBExportReport`/`KBImportReport`/
+    `KBTransferError`, `export_kb`, `import_kb`. Package = `kb_meta.json` (format/schema/package/
+    chromadb versions, collection, embedding dim/model, LLM model, counts) + `chroma/` +
+    `graph.json` + `fts.db` (SQLite `backup()` snapshot) + optional `sessions.db`; directory or
+    atomic `.zip`; destination must be outside `LOCAL_KB_DIR` and absent/empty. Import validates
+    meta/version/dim/collection/counts, SQLite integrity+schema+counts, graph structure/counts,
+    Chroma collection/dim/vector count, session counts; zip extraction rejects traversal/
+    absolute/backslash/symlink/unexpected entries; directory import copies only known entries;
+    non-empty target requires `force` (dry-run previews `requires_force`); staging beside target,
+    atomic swap with backup/rollback and temp cleanup. Session semantics: default excludes
+    sessions (external session DB untouched); package with sessions replaces external session DB
+    atomically or relocates inside target; unadvertised `sessions.db` dropped on validation.
+  - `storage/local/__init__.py` exports transfer symbols; `app.py` adds `VirtualCA.export_kb` /
+    `import_kb` (owned storage only; closes serving/storage and reopens via
+    `_close_for_transfer`/`_reopen_owned_storage` in `finally`); `cli.py` adds `export-kb`
+    (`--sessions`/`--no-sessions` default exclude, `--json`) and `import-kb` (`--force`,
+    `--dry-run`, `--json`) parsers + `run_export_kb_command`/`run_import_kb_command` with
+    structured text/JSON output and error exit codes.
+  - Tests: new `tests/unit/storage/test_transfer.py` (21 tests covering directory/zip round
+    trips, stats/query parity, unchanged learn skip, forced re-learn with 5 cache hits / 0 LLM
+    calls, sessions include/exclude/external/nested, dry-run/force/empty target, export/import
+    validation and corruption errors, zip traversal/symlink/unexpected entries, rollback,
+    session metadata/corruption, target-state anomalies, staging cleanup) + shared helpers
+    `tests/unit/transfer_helpers.py`; `tests/unit/serving/test_app.py` facade round-trip/failure/
+    reopen/owned-storage tests; `tests/unit/test_cli.py` parser defaults/flags + text/JSON/error
+    tests.
+  - Docs updated: `PLAN.md` Phases 3-4 checked with verification results, `README.md` export/
+    import section + caveats + facade methods + bundle-hygiene note + counts, `ARCHITECTURE.md`
+    merge/upsert policies, KB export/import/portability (§4.5), CLI/library, status, `BENCHMARK.md`
+    counts/coverage note, this file (status/layout/commands/invariants/checklist).
+  - **Verification:** **435 passed, 2 skipped** (437 collected; live-gateway tests gated on
+    `VIRTUAL_CA_LIVE=1`); coverage **90%** (8,070 statements, 593 missed); `ruff check .`,
+    `ruff format --check .` (140 files), `mypy` strict (51 source files) clean; golden eval
+    `python -m tests.eval.runner --reference --json` → **overall_passed=True, all 17 gates pass**.
+  - **Deferred/user decision:** original `data/examples/Income-Tax-Act-2025.zip` remains untouched
+    pending user decision (tracked unchecked in `PLAN.md`).
 
 ## Delivery checklist
 
@@ -984,3 +1049,8 @@ Docling pre-processed output bundle for the Income-tax Act, 2025. Git-ignored; 2
 - [x] **Learning Agent + LTM Commit** — 3 learning prompts, validation gate, contextual embeddings + LTM commit, `learn` CLI (auto/off/full, dry-run, budget), review queue
 - [x] **Serving Agent + STM** — deterministic prep, RRF + soft boost + 1-hop expansion + small-to-big hydration, tools, Serving Agent, deterministic verifier + conditional repair, `session_updater_v1`, CLI `query`/`ask`/`chat`/`stats`, golden eval Hit@8 ≥ 0.90 gate
 - [x] **Evaluation, hardening & live integration** — expanded golden eval + reference bundle eval, tuning, `structure_repair_v1` deferred/not needed, `scripts/integration_check.py`
+- [x] **Phase 0-1** — sanitized normalized reference bundle (`bundle.json` + `metadata.json`), gov bare Act + Rules 2026 onboarding, reference consumers updated, normalized bundle re-learned
+- [x] **Phase 2** — bare-act/rules/forms/ordinal-schedule segmentation, Rule/Form extraction, merge/stub invariants, embedding batching, gov eval + fixtures + regression
+- [x] **Phase 3** — KB export/import (`kb_meta.json`, `export-kb`/`import-kb`, `VirtualCA.export_kb`/`import_kb`, `storage/local/transfer.py`) with validation, atomic swap/rollback, session handling, round-trip/cache-reuse/error tests
+- [x] **Phase 4** — docs (`PLAN.md`, `README.md`, `ARCHITECTURE.md`, `BENCHMARK.md`, `AGENTS.md`)
+- [ ] Remove/move original `data/examples/Income-Tax-Act-2025.zip` (user decision; untouched pending confirmation)

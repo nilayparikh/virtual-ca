@@ -103,13 +103,40 @@
 
 ### Phase 3 — KB export/import
 
-- [ ] `kb_meta.json` stamp (schema/package/chromadb versions, dims, counts)
-- [ ] CLI `export-kb` / `import-kb` + facade methods
-- [ ] Round-trip tests (stats parity, learn-skip, LLM-cache reuse, error paths)
+- [x] `kb_meta.json` stamp (format/schema/package/chromadb versions, embedding dim/model, counts)
+- [x] CLI `export-kb` / `import-kb` + facade methods + `storage/local/transfer.py`
+- [x] Round-trip tests (stats/query parity, learn-skip, forced re-learn cache reuse, error paths)
+
+**Phase 3 verification results (2026-12-19):**
+
+- **Surface:** `storage/local/transfer.py` (`KBMeta`, `KBExportReport`, `KBImportReport`,
+  `KBTransferError`, `export_kb`, `import_kb`); `VirtualCA.export_kb` / `VirtualCA.import_kb`
+  (owned storage only — closes serving/storage, reopens in `finally`); CLI
+  `export-kb <dir-or-zip> [--sessions|--no-sessions] [--json]` (default excludes sessions) and
+  `import-kb <dir-or-zip> [--force] [--dry-run] [--json]`.
+- **Package:** `kb_meta.json` + `fts.db` (chunks, registry, ledger, review queue, LLM cache) +
+  `graph.json` + `chroma/` + optional `sessions.db`. Directory and `.zip` outputs; zip export is
+  atomic (temp file + `os.replace`); destination must be outside the KB and empty/absent.
+- **Validation & import:** validates `kb_meta.json` (format/schema/ChromaDB version, embedding
+  dim/collection, required counts), `fts.db` integrity/schema/counts, `graph.json` structure and
+  node/edge counts, Chroma store/collection/dimension/vector count, and session counts; rejects
+  non-empty target without `--force` (dry-run reports `requires_force`); zip extraction rejects
+  traversal/absolute/backslash/symlink/unexpected entries; directory import copies only known
+  entries with SQLite `backup()` snapshots. Stages beside target, swaps atomically with backup
+  restore on failure and cleanup of staging/temp files.
+- **Sessions:** excluded by default; `--sessions` includes `sessions.db`. Importing a package
+  without sessions leaves an external session DB untouched; a package with sessions replaces it
+  atomically (or relocates `sessions.db` when `STM_DB_PATH` is inside `LOCAL_KB_DIR`).
+- **Guarantees (tested):** stats/query parity after round trip (directory and zip); unchanged
+  `learn` skips (0 LLM calls); forced re-learn reuses exported LLM cache (0 new LLM calls).
+- **Tests:** +21 transfer tests (`tests/unit/storage/test_transfer.py`, including edge/error
+  coverage) + shared helpers (`tests/unit/transfer_helpers.py`) + facade and CLI tests. Full
+  suite **435 passed, 2 skipped**, coverage **90%**; ruff check/format + mypy strict clean;
+  golden eval all 17 gates pass (`overall_passed=True`).
 
 ### Phase 4 — Docs
 
-- [ ] `README.md` (export/import + bundle-cleanup note), `ARCHITECTURE.md` (merge policies, portability), `AGENTS.md` (progress log)
+- [x] `README.md` (export/import usage + caveats + bundle-cleanup note), `ARCHITECTURE.md` (merge policies, export/import/portability), `AGENTS.md` (progress log + layout + commands)
 
 ---
 

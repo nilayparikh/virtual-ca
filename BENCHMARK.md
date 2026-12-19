@@ -28,11 +28,11 @@ model-independent lower bound for the production 2,560-dim `qwen3-embedding-4b` 
 
 | Check | Result |
 |---|---|
-| `pytest` (unit + integration + eval tests) | **410 passed, 2 skipped** (412 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
+| `pytest` (unit + integration + eval tests) | **435 passed, 2 skipped** (437 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
 | `ruff check .` | All checks passed |
-| `ruff format --check .` | 137 files already formatted |
-| `mypy` (strict, `src/`) | Success: no issues in 50 source files |
-| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (7,449 statements, 532 missed; branch coverage enabled) |
+| `ruff format --check .` | 140 files already formatted |
+| `mypy` (strict, `src/`) | Success: no issues in 51 source files |
+| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (8,070 statements, 593 missed; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
 | Live gateway integration (`scripts/integration_check.py`, earlier live run) | Models/chat/JSON/tool/embeddings/mini-learn/query/ask/session all passed; keys redacted |
 
@@ -40,7 +40,10 @@ New Phase 2 coverage highlights: Docling marker restoration, dynamic embedding r
 bare-act/rules/forms/ordinal-schedule segmentation, nested clause UIDs, Rule/Form graph extraction
 and cross-statute defaults, footnote variants, FTS metadata-preserving merge, NetworkX stub
 no-downgrade, loaded-rule/form vs genuinely-missing stub verification, and gov act/rules
-real-bundle regression.
+real-bundle regression. Phase 3 adds KB export/import round trips (directory and zip), stats/query
+parity, unchanged-learn skip, forced re-learn with 0 new LLM calls (cache reuse), session
+include/exclude/external/nested handling, validation/error paths, rollback, and CLI/facade
+coverage.
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 
