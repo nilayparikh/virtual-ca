@@ -132,8 +132,11 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
   header rows recognized; rowspans/colspans expanded.
 - Row typing: `chapter_band`, `group_band`, `section_row`, `continuation_row`; blank-cell
   forward-fill carried **across tables/pages** (e.g., section 532 orphan continuation rows at top
-  of table 29); multi-section cells; bracket-annotation repairs (`45 [Read with Schedule` +
-  `XIII] 46`; `55` + `XIV]`); merged `13 14` repaired/reported; trailing-dot band numbers handled.
+  of table 29); vertically spanned new-section cells expanded into repeated rows accumulate all
+  old refs (e.g. section 123 → 80C/80CCC/80CCE, section 122 → 80A/80AB/80AC/80B) while trailing
+  sub-heading bands (empty old cell) never overwrite the real row; multi-section cells;
+  bracket-annotation repairs (`45 [Read with Schedule` + `XIII] 46`; `55` + `XIV]`); merged
+  `13 14` repaired/reported; trailing-dot band numbers handled.
 - Multi old-section cells split (`9 9A`, `11, 12 12A and 139`, `115TD to 115TF`); clause-level
   citations (`10(10D)`) normalize to base section `10` with `raw_reference`.
 - `mapping_type`: `direct | split | merged | new | omitted` derived deterministically; LLM only

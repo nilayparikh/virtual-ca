@@ -33,6 +33,7 @@ _WRAP_START_RE = re.compile(r"^(?P<num>\d{1,3})\s+\[Read with Schedule\s*$")
 _WRAP_END_RE = re.compile(r"^(?P<roman>[IVXLCDM]+)\]\s*(?P<next>\d{1,3})?\s*$")
 _MERGED_CELL_RE = re.compile(r"^(?P<a>\d{1,3})\s+(?P<b>\d{1,3})$")
 _PLAIN_SECTION_RE = re.compile(r"^\d{1,3}[A-Z]{0,3}$")
+_GROUP_TITLE_RE = re.compile(r"^[A-Z]{1,2}(?:\.|-)\s*\S")
 
 
 class SectionMapping(_Model):
@@ -234,7 +235,7 @@ def _parse_table_rows(
                     chapter_titles[roman] = title
             state.current = None
             continue
-        if _is_group_band(first):
+        if _is_group_band_row(cells, first):
             state.current = None
             continue
         wrap = _WRAP_START_RE.match(first)
@@ -273,8 +274,19 @@ def _parse_table_rows(
         section_num = _section_number_in_cell(first)
         if section_num is not None:
             rows_contributed += 1
-            state.current = _new_row(section_num, cells, manifest, row_index)
-            rows_by_number[section_key(section_num)[0]] = state.current
+            row = _new_row(section_num, cells, manifest, row_index)
+            key = section_key(section_num)[0]
+            existing = rows_by_number.get(key)
+            if existing is not None and existing["new_section_id"] == section_num:
+                # Vertically spanned new-section cells are expanded by
+                # ``build_grid`` into repeated rows (one old section per row).
+                # Accumulate the old refs instead of overwriting the earlier
+                # row; this also handles duplicated wrapped rows.
+                _merge_section_row(existing, row, manifest, row_index)
+                state.current = existing
+            else:
+                rows_by_number[key] = row
+                state.current = row
             continue
         # Unrecognized leading cell: safest to drop the forward-fill state.
         state.current = None
@@ -298,16 +310,68 @@ def _new_row(
     remark_match = _SECTION_CELL_RE.match(cells[0].strip() if cells else "")
     remarks = f"[{remark_match.group('remark')}]" if remark_match else None
     evidence = f"row {row_index}: {' | '.join(cells)}"
+    old_refs = parse_old_section_cell(old_cell)
     return {
         "new_section_id": section_num,
         "title": title or None,
         "page_no": page_no,
-        "old_refs": parse_old_section_cell(old_cell),
+        "old_refs": old_refs,
         "remarks": remarks,
         "evidence": evidence,
         "table_id": manifest.table_id,
         "source_page": manifest.page_no,
+        "_evidence_table": manifest.table_id if old_refs else None,
+        "_evidence_row": row_index if old_refs else None,
     }
+
+
+def _merge_section_row(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    manifest: TableManifest,
+    row_index: int,
+) -> None:
+    """Merge a repeated section row (rowspan-expanded) into the existing row."""
+    incoming_refs = incoming["old_refs"]
+    existing["old_refs"].extend(incoming_refs)
+    existing_title = existing.get("title") or ""
+    incoming_title = incoming.get("title") or ""
+    if (
+        incoming_title
+        and not _title_is_group_band(incoming_title)
+        and (not existing_title or _title_is_group_band(existing_title))
+    ):
+        existing["title"] = incoming_title
+    if incoming.get("remarks"):
+        existing["remarks"] = incoming["remarks"]
+    if existing.get("page_no") is None and incoming.get("page_no") is not None:
+        existing["page_no"] = incoming["page_no"]
+    if incoming_refs:
+        incoming_evidence = incoming.get("evidence") or ""
+        existing_evidence = existing.get("evidence") or ""
+        if (
+            existing_evidence
+            and existing.get("_evidence_table") == manifest.table_id
+            and existing.get("_evidence_row") == row_index - 1
+        ):
+            existing["evidence"] = f"{existing_evidence}\n{incoming_evidence}"
+        else:
+            existing["evidence"] = incoming_evidence
+        existing["_evidence_table"] = manifest.table_id
+        existing["_evidence_row"] = row_index
+
+
+def _title_is_group_band(title: str) -> bool:
+    return bool(_GROUP_TITLE_RE.match(title.strip()))
+
+
+def _is_group_band_row(cells: list[str], first: str) -> bool:
+    if _is_group_band(first):
+        return True
+    if len(cells) < 2:
+        return False
+    old_cell = cells[3].strip() if len(cells) > 3 else ""
+    return not old_cell and _title_is_group_band(cells[1])
 
 
 def _is_group_band(first: str) -> bool:

@@ -19,6 +19,7 @@ import pytest
 from virtual_ca.config import Settings
 from virtual_ca.documents.formats import load_metadata_json
 from virtual_ca.documents.loader import SourceBundleLoader
+from virtual_ca.documents.mapping_tables import parse_mapping_tables
 from virtual_ca.documents.segmentation import segment_sections
 from virtual_ca.documents.tables import build_manifests
 from virtual_ca.learning.agent import LearningAgent
@@ -101,6 +102,19 @@ def test_reference_bundle_baseline_segmentation() -> None:
     assert result.sections[-1].section_number == 536
     missing = [w for w in result.warnings if w.startswith("sections not detected")]
     assert len(missing) == 1  # baseline report; deterministic learn reports misses
+
+
+def test_reference_bundle_span_expanded_mapping_rows() -> None:
+    doc = load_reference()
+    result = parse_mapping_tables(doc, build_manifests(doc))
+    by_number = {m.new_section_number: m for m in result.mappings}
+    # Vertical spans in the PDF mapping table repeat the new-section cell in
+    # each row; all old refs must accumulate instead of overwriting earlier rows.
+    assert [ref.base for ref in by_number[123].old_refs] == ["80C", "80CCC", "80CCE"]
+    assert [ref.base for ref in by_number[122].old_refs] == ["80A", "80AB", "80AC", "80B"]
+    assert [ref.base for ref in by_number[152].old_refs] == ["80RRB"]
+    assert [ref.base for ref in by_number[153].old_refs] == ["80TTA", "80TTB"]
+    assert sum(len(m.old_refs) for m in result.mappings) == 659
 
 
 def test_reference_bundle_deterministic_learn(tmp_path: Path) -> None:

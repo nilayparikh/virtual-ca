@@ -100,6 +100,111 @@ def test_empty_guess_tables_never_parse() -> None:
     assert all(m.classification is None for m in result.manifests)
 
 
+def test_rowspan_repeated_section_rows_accumulate_old_refs() -> None:
+    from datetime import date
+
+    from virtual_ca.models import BundleMetadata, SourceBlock, SourceDocument, TableData
+
+    grid = [
+        [
+            "Chapters & Sections of the Income-tax Act, 2025",
+            "Chapters & Sections of the Income-tax Act, 2025",
+            "Page",
+            "Parallel",
+        ],
+        [
+            "Section No.",
+            "Chapter No., Chapter heading and Section heading",
+            "No.",
+            "Section(s) of Income-tax Act, 1961",
+        ],
+        [
+            "[122-154]",
+            "CHAPTER VIII-DEDUCTIONS TO BE MADE IN COMPUTING TOTAL INCOME",
+            "198-233",
+            "",
+        ],
+        ["122", "A. General", "198", ""],
+        ["122", "Deductions to be made in computing total income.", "198", "80A"],
+        ["122", "Deductions to be made in computing total income.", "198", "80AB"],
+        ["122", "Deductions to be made in computing total income.", "198", "80AC"],
+        ["122", "Deductions to be made in computing total income.", "198", "80B"],
+        ["[123-137]", "B. Deductions in respect of Certain Payments", "199", ""],
+        [
+            "123 [Read with Schedule XV]",
+            "Deduction for life insurance premia, deferred annuity, contributions to provident fund, etc",
+            "199",
+            "80C",
+        ],
+        [
+            "123 [Read with Schedule XV]",
+            "Deduction for life insurance premia, deferred annuity, contributions to provident fund, etc",
+            "199",
+            "80CCC",
+        ],
+        [
+            "123 [Read with Schedule XV]",
+            "Deduction for life insurance premia, deferred annuity, contributions to provident fund, etc",
+            "199",
+            "80CCE",
+        ],
+        ["152", "Deduction in respect of royalty on patents.", "230", "80RRB"],
+        ["152", "D. Deductions in respect of Other Incomes", "232", ""],
+        ["153", "Deduction for interest on deposits.", "232", "80TTA 80TTB"],
+        ["153", "E. Other Deductions", "233", ""],
+    ]
+    doc = SourceDocument(
+        doc_id="doc-rowspan",
+        sha256="b" * 64,
+        filename="rowspan.json",
+        metadata=BundleMetadata(
+            statute_code="ITA_2025",
+            statute_name="Income-tax Act, 2025",
+            year=2025,
+            effective_from=date(2026, 4, 1),
+        ),
+        blocks=[
+            SourceBlock(
+                block_id="#/tables/0",
+                kind="table",
+                label="table",
+                table=TableData(grid=grid),
+                page_no=12,
+            )
+        ],
+    )
+    manifests = build_manifests(doc)
+    assert len(manifests) == 1
+    manifest = manifests[0]
+    manifest.classification = "comparative_mapping_table"
+    manifest.confidence = 0.9
+    result = parse_mapping_tables(doc, manifests)
+    by_number = {m.new_section_number: m for m in result.mappings}
+
+    # Section 122's merged cell spans four old-section rows; the leading
+    # "A. General" sub-heading band row must not replace the real title.
+    assert [ref.base for ref in by_number[122].old_refs] == ["80A", "80AB", "80AC", "80B"]
+    assert by_number[122].title == "Deductions to be made in computing total income."
+    assert by_number[122].mapping_type == "split"
+
+    # Section 123 spans 80C, 80CCC and 80CCE (the reported 80C case).
+    assert [ref.base for ref in by_number[123].old_refs] == ["80C", "80CCC", "80CCE"]
+    assert by_number[123].remarks == "[Read with Schedule XV]"
+    assert by_number[123].mapping_type == "split"
+    evidence_lines = by_number[123].evidence.splitlines()
+    assert len(evidence_lines) == 3
+    assert [line.split(":", 1)[0] for line in evidence_lines] == ["row 9", "row 10", "row 11"]
+
+    # Trailing sub-heading bands reuse the preceding section number with an
+    # empty old cell; they must not wipe out the real mapping.
+    assert [ref.base for ref in by_number[152].old_refs] == ["80RRB"]
+    assert by_number[152].title == "Deduction in respect of royalty on patents."
+    assert by_number[152].mapping_type == "direct"
+    assert [ref.base for ref in by_number[153].old_refs] == ["80TTA", "80TTB"]
+    assert by_number[153].title == "Deduction for interest on deposits."
+    assert by_number[153].mapping_type == "split"
+
+
 def test_mapping_uses_llm_column_roles_to_reorder_columns() -> None:
     from datetime import date
 
