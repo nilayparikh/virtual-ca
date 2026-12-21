@@ -353,10 +353,11 @@ class NetworkXGraphStore:
             for uid in node_uids:
                 if uid not in self._graph:
                     continue
-                attrs = self._graph.nodes[uid]
-                if self._is_shared_concept(uid, attrs.get("label")) and self._graph.degree(uid) > 0:
-                    # Another document still references this global concept:
-                    # keep the node and hand provenance to a remaining ref.
+                if self._graph.degree(uid) > 0:
+                    # Another document still references this node (e.g. a
+                    # shared section UID or global Concept): keep it so that
+                    # doc-scoped re-learning never cascades into another
+                    # document's edges, and hand provenance to a remaining ref.
                     self._reassign_shared_owner(uid)
                     continue
                 self._graph.remove_node(uid)

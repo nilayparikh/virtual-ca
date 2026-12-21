@@ -151,6 +151,81 @@ async def test_force_rules_commit_preserves_act_node_and_survives_rules_delete(
     storage.close()
 
 
+async def test_force_act_relearn_preserves_other_doc_mapping_edge(tmp_path: Path) -> None:
+    storage = make_storage(tmp_path)
+    committer = MemoryCommitter(storage.graph, storage.fts)
+    # Proprietary mapping graph points at a full-text section owned by the bare
+    # Act document (e.g. mapping-only sections have no proprietary body chunk).
+    storage.graph.upsert_nodes(
+        [
+            GraphNode(
+                uid="ITA_2025:SEC:183",
+                label="Section",
+                properties={
+                    "title": "Application of this Chapter.",
+                    "has_full_text": True,
+                    "stub": False,
+                    "source_doc_id": "doc-act",
+                    "learn_run_id": "learn-act",
+                },
+            ),
+            GraphNode(
+                uid="ITA_1961:SEC:100",
+                label="Section",
+                properties={
+                    "section_number": "100",
+                    "statute_code": "ITA_1961",
+                    "has_full_text": False,
+                    "stub": True,
+                    "source_doc_id": "doc-proprietary",
+                    "learn_run_id": "learn-prop",
+                },
+            ),
+        ]
+    )
+    storage.graph.upsert_edge(
+        GraphEdge(
+            source_uid="ITA_2025:SEC:183",
+            target_uid="ITA_1961:SEC:100",
+            edge_type="MAPS_FROM",
+            key="mapping:100",
+            properties={
+                "mapping_type": "split",
+                "source_doc_id": "doc-proprietary",
+                "learn_run_id": "learn-prop",
+            },
+        )
+    )
+    await committer.commit(
+        doc_id="doc-act",
+        nodes=[
+            GraphNode(
+                uid="ITA_2025:SEC:183",
+                label="Section",
+                properties={
+                    "title": "Application of this Chapter.",
+                    "has_full_text": True,
+                    "stub": False,
+                    "source_doc_id": "doc-act",
+                    "learn_run_id": "learn-act-2",
+                },
+            )
+        ],
+        edges=[],
+        chunks=[],
+        force=True,
+    )
+    node = storage.graph.get_node("ITA_2025:SEC:183")
+    assert node is not None
+    assert node.properties["has_full_text"] is True
+    assert node.properties["source_doc_id"] == "doc-act"
+    edges = storage.graph.edges_of("ITA_2025:SEC:183", direction="out")
+    assert len(edges) == 1
+    assert edges[0].edge_type == "MAPS_FROM"
+    assert edges[0].target_uid == "ITA_1961:SEC:100"
+    storage.close()
+
+
 async def test_force_commit_preserves_shared_concept_across_documents(tmp_path: Path) -> None:
     storage = make_storage(tmp_path)
     committer = MemoryCommitter(storage.graph, storage.fts)

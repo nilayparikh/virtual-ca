@@ -169,9 +169,10 @@ class GraphStore(Protocol):
     def delete_by_doc(self, doc_id: str) -> int:
         """Delete nodes/edges whose ``source_doc_id`` property equals ``doc_id``.
 
-        Shared global ``Concept`` nodes (``CONCEPT:*``) are kept while another
-        document's edge still references them; their provenance is reassigned
-        from a remaining referencing edge until the last reference is removed.
+        Any node still referenced by another document's edge (including shared
+        global ``Concept`` nodes and shared section UIDs) is kept with its
+        ownership reassigned from a remaining referencing edge until the last
+        reference is removed.
         """
         ...
 
