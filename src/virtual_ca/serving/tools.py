@@ -33,14 +33,14 @@ _TOOL_DESCRIPTION_RESOLVE = (
 )
 _TOOL_DESCRIPTION_NEIGHBORHOOD = (
     "Return the hydrated neighborhood of a UID: parent/children/siblings, implementing "
-    "rules, prescribed forms, cross-references, memory notes and mapping info. Stubs carry "
-    "has_full_text=false."
+    "rules, prescribed forms, cross-references, memory notes, mapping info and linked "
+    "mandatory/developmental information pack units. Stubs carry has_full_text=false."
 )
 _TOOL_DESCRIPTION_HYBRID = (
     "Hybrid semantic (vector) + lexical (FTS5) search over the local knowledge base with "
     "RRF fusion and soft applicability boost. Hard filters support only statute_code, "
     "entity_type (section|subsection|proviso|explanation|rule|form|circular|notification|"
-    "schedule|table_fact|memory_note) and doc_id."
+    "schedule|table_fact|memory_note|info_unit), doc_id, track and pack_id."
 )
 _TOOL_DESCRIPTION_CHUNK = (
     "Fetch one chunk by UID with Small-to-Big hydration: the requested unit plus its "
@@ -101,6 +101,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "xrefs",
                                 "notes",
                                 "mapping",
+                                "supplements",
                             ],
                         },
                         "description": "Optional categories to include (default all).",
@@ -126,6 +127,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "statute_code": {"type": "string"},
                             "entity_type": {"type": "string"},
                             "doc_id": {"type": "string"},
+                            "track": {"type": "string"},
+                            "pack_id": {"type": "string"},
                         },
                         "additionalProperties": False,
                         "description": "Deterministic hard filters only.",
@@ -201,7 +204,7 @@ def compact_block(block: ContextBlock, *, max_content: int = 1600) -> dict[str, 
     content = block.markdown_content
     if len(content) > max_content:
         content = content[: max(0, max_content - 3)] + "..."
-    return {
+    payload: dict[str, Any] = {
         "uid": block.uid,
         "statute_code": block.statute_code,
         "entity_type": block.entity_type,
@@ -215,6 +218,19 @@ def compact_block(block: ContextBlock, *, max_content: int = 1600) -> dict[str, 
         "context_header": block.context_header,
         "content": content,
     }
+    if block.track != "statutory":
+        payload.update(
+            {
+                "track": block.track,
+                "pack_id": block.pack_id,
+                "revision": block.revision,
+                "issuer": block.issuer,
+                "unit_kind": block.unit_kind,
+                "fact_key": block.fact_key,
+                "anchors": list(block.anchors),
+            }
+        )
+    return payload
 
 
 class ServingTools:
@@ -307,7 +323,8 @@ class ServingTools:
                 filters = HardFilters.model_validate(args.filters)
             except ValidationError as exc:
                 raise ValueError(
-                    "filters support only deterministic keys statute_code, entity_type, doc_id"
+                    "filters support only deterministic keys statute_code, entity_type, "
+                    "doc_id, track, pack_id"
                 ) from exc
         blocks, trace = await self._engine.hybrid_search(
             args.query,

@@ -1,0 +1,145 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "HRA exemption claim procedure (illustrative) - v2",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "hra-exemption-v2.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      },
+      {
+        "$ref": "#/texts/7"
+      },
+      {
+        "$ref": "#/texts/8"
+      },
+      {
+        "$ref": "#/texts/9"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Purpose and scope",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "This illustrative mandatory procedure explains how an employer should collect and verify house rent allowance claims before deducting tax on salary. It supplements the statute and the income-tax rules and does not replace them.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Eligibility checklist",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "The employer should confirm that the employee has actually paid rent for residential accommodation and has claimed the house rent allowance under the applicable salary regime. The claim record must identify the landlord, the rent paid and the period of occupancy.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "section_header",
+      "text": "Evidence requirements",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "text",
+      "text": "For each employee, retain the rent receipts or lease agreement, the landlord's name and address, and the landlord's Permanent Account Number where the rent paid during the tax year exceeds ₹150,000. Record the relationship between the employee and the landlord, if any.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "section_header",
+      "text": "Illustrative payroll treatment",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "text",
+      "text": "For this synthetic fixture, treat the eligible house rent allowance as exempt up to 50% of salary for employees in metro locations and 45% of salary elsewhere, subject to actual rent paid and the statutory limits. Round the exempt amount to the nearest rupee while withholding tax under section 392.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/8",
+      "label": "section_header",
+      "text": "Revision note",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/9",
+      "label": "text",
+      "text": "This is revision v2 of the illustrative pack. Learning it replaces revision v1 because both use pack identifier HRA_EXEMPTION; old thresholds and rates must no longer be served.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ]
+}

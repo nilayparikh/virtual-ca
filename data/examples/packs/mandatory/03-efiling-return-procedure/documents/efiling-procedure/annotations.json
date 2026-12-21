@@ -1,0 +1,41 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:263",
+      "relation": "supplements",
+      "quote": "supports the existing return-filing framework"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:164",
+      "relation": "references",
+      "quote": "confirm the applicable return form and eligibility under the rules"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:332",
+      "relation": "operationalizes",
+      "quote": "submit the return and complete electronic verification"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:333",
+      "relation": "references",
+      "quote": "pay any remaining tax, interest or fee through a permitted electronic mode"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:168",
+      "relation": "references",
+      "quote": "using the prescribed person and manner"
+    }
+  ],
+  "facts": [
+    {
+      "key": "efiling.verification_window_days",
+      "value": 30,
+      "unit": "days",
+      "quote": "complete electronic verification within 30 days of submission",
+      "anchors": [
+        "ITR_2026:RULE:168",
+        "ITR_2026:RULE:332"
+      ]
+    }
+  ]
+}

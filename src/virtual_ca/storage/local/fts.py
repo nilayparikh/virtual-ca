@@ -41,10 +41,11 @@ def _row_to_chunk(row: sqlite3.Row) -> Chunk:
         else None
     )
     metadata = ChunkMetadata.model_validate_json(row["metadata_json"])
+    statute_code = row["statute_code"] or None
     return Chunk(
         uid=row["uid"],
         doc_id=row["doc_id"],
-        statute_code=row["statute_code"],
+        statute_code=statute_code,
         entity_type=row["entity_type"],
         section_number=row["section_number"],
         title=row["title"],
@@ -90,6 +91,14 @@ def merge_chunk_metadata(incoming: ChunkMetadata, existing: ChunkMetadata) -> Ch
         context_header = existing.context_header
     else:
         context_header = incoming.context_header or existing.context_header
+    incoming_is_pack = incoming.track != "statutory" or incoming.pack_id is not None
+    existing_is_pack = existing.track != "statutory" or existing.pack_id is not None
+    pack_source = incoming if incoming_is_pack else (existing if existing_is_pack else None)
+    anchors: list[str] = []
+    if existing_is_pack:
+        anchors.extend(existing.anchors)
+    if incoming_is_pack:
+        anchors.extend(incoming.anchors)
     return ChunkMetadata(
         context_header=context_header,
         parent_uid=incoming.parent_uid or existing.parent_uid,
@@ -104,6 +113,16 @@ def merge_chunk_metadata(incoming: ChunkMetadata, existing: ChunkMetadata) -> Ch
         confidence=confidence,
         model=model,
         prompt_version=prompt_version,
+        track=pack_source.track if pack_source is not None else "statutory",
+        pack_id=pack_source.pack_id if pack_source is not None else None,
+        revision=pack_source.revision if pack_source is not None else None,
+        issuer=pack_source.issuer if pack_source is not None else None,
+        pack_title=pack_source.pack_title if pack_source is not None else None,
+        unit_kind=pack_source.unit_kind if pack_source is not None else None,
+        fact_key=pack_source.fact_key if pack_source is not None else None,
+        fact_value=pack_source.fact_value if pack_source is not None else None,
+        fact_unit=pack_source.fact_unit if pack_source is not None else None,
+        anchors=list(dict.fromkeys(anchors)),
     )
 
 
@@ -147,7 +166,7 @@ class SQLiteFTSStore:
                     (
                         chunk.uid,
                         chunk.doc_id,
-                        chunk.statute_code,
+                        chunk.statute_code or "",
                         chunk.entity_type,
                         chunk.section_number,
                         chunk.title,
@@ -234,7 +253,10 @@ class SQLiteFTSStore:
         params: list[object] = [match_query]
         if filters is not None:
             for key, value in filters.items().items():
-                clauses.append(f"c.{key} = ?")
+                if key in ("track", "pack_id"):
+                    clauses.append(f"json_extract(c.metadata_json, '$.{key}') = ?")
+                else:
+                    clauses.append(f"c.{key} = ?")
                 params.append(value)
         params.append(top_k)
         sql = (
@@ -259,6 +281,18 @@ class SQLiteFTSStore:
                 "SELECT entity_type, COUNT(*) AS n FROM chunks GROUP BY entity_type"
             ).fetchall()
         return {str(row["entity_type"]): int(row["n"]) for row in rows}
+
+    def list_uids(self, entity_type: str | None = None) -> list[str]:
+        """List chunk UIDs, optionally filtered by entity type (cleanup helper)."""
+        with self._db.read() as conn:
+            if entity_type is None:
+                rows = conn.execute("SELECT uid FROM chunks ORDER BY uid ASC").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT uid FROM chunks WHERE entity_type = ? ORDER BY uid ASC",
+                    (entity_type,),
+                ).fetchall()
+        return [str(row["uid"]) for row in rows]
 
     def clear(self) -> None:
         with self._db.transaction() as conn:

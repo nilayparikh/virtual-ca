@@ -115,7 +115,7 @@ async def test_directory_roundtrip_preserves_kb_and_cache(tmp_path: Path) -> Non
     assert exported.format == "directory"
     assert exported.includes_sessions is False
     assert exported.meta.format_version == 1
-    assert exported.meta.schema_version == 1
+    assert exported.meta.schema_version == 2
     assert exported.meta.package_version == __version__
     assert exported.meta.chromadb_version == str(chromadb.__version__)
     assert exported.meta.embedding_dim == DIM
@@ -808,7 +808,7 @@ def test_import_rejects_meta_shape_schema_and_chroma_corruption(
     fts = missing_tables / "fts.db"
     fts.unlink()
     conn = sqlite3.connect(str(fts))
-    conn.execute("PRAGMA user_version = 1")
+    conn.execute("PRAGMA user_version = 2")
     conn.execute("CREATE TABLE chunks (uid TEXT)")
     conn.commit()
     conn.close()

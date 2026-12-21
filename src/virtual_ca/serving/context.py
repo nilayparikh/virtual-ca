@@ -58,6 +58,8 @@ _ENTITY_LABEL_TO_TYPE = {
 
 def authority_tier_for_chunk(chunk: Chunk) -> AuthorityTier:
     """Classify one retrieval unit into the authority tiers."""
+    if chunk.entity_type == "info_unit":
+        return "mandatory" if chunk.metadata.track == "mandatory" else "developmental"
     if chunk.entity_type in ("memory_note", "table_fact"):
         return "memory"
     if chunk.entity_type == "schedule":
@@ -73,7 +75,7 @@ def authority_tier_for_chunk(chunk: Chunk) -> AuthorityTier:
         return "prior_act"
     if chunk.statute_code in _CURRENT_STATUTES:
         return "current_act"
-    if chunk.statute_code.startswith("FA_"):
+    if chunk.statute_code and chunk.statute_code.startswith("FA_"):
         return "circulars"
     return "current_act"
 
@@ -81,6 +83,8 @@ def authority_tier_for_chunk(chunk: Chunk) -> AuthorityTier:
 def authority_tier_for_block(block: ContextBlock) -> AuthorityTier:
     if block.authority_tier is not None:
         return block.authority_tier
+    if block.entity_type == "info_unit":
+        return "mandatory" if block.track == "mandatory" else "developmental"
     if block.entity_type in ("memory_note", "table_fact"):
         return "memory"
     if block.entity_type == "schedule":
@@ -95,7 +99,7 @@ def authority_tier_for_block(block: ContextBlock) -> AuthorityTier:
         return "prior_act"
     if block.statute_code in _CURRENT_STATUTES:
         return "current_act"
-    if block.statute_code.startswith("FA_"):
+    if block.statute_code and block.statute_code.startswith("FA_"):
         return "circulars"
     return "current_act"
 
@@ -122,6 +126,13 @@ def chunk_to_block(chunk: Chunk, *, stub: bool | None = None) -> ContextBlock:
         mapping_type=metadata.mapping_type,
         mapping_remarks=metadata.mapping_remarks,
         authority_tier=authority_tier_for_chunk(chunk),
+        track=metadata.track,
+        pack_id=metadata.pack_id,
+        revision=metadata.revision,
+        issuer=metadata.issuer,
+        unit_kind=metadata.unit_kind,
+        fact_key=metadata.fact_key,
+        anchors=list(metadata.anchors),
         metadata=metadata,
     )
 
@@ -227,18 +238,41 @@ def render_context_block(block: ContextBlock, *, max_chars: int | None = None) -
         content = content[: max(0, max_chars - 3)] + "..."
     header = block.context_header or ""
     tier = block.authority_tier or authority_tier_for_block(block)
-    lines = [
-        f'<context_block uid="{block.uid}" statute="{block.statute_code}" '
-        f'entity_type="{block.entity_type}" authority_tier="{tier}" '
-        f'has_full_text="{str(block.has_full_text).lower()}" '
-        f'stub="{str(block.stub).lower()}">',
+    attrs = [
+        f'uid="{block.uid}"',
+        f'statute="{block.statute_code or ""}"',
+        f'entity_type="{block.entity_type}"',
+        f'authority_tier="{tier}"',
+        f'has_full_text="{str(block.has_full_text).lower()}"',
+        f'stub="{str(block.stub).lower()}"',
     ]
+    if block.track != "statutory":
+        attrs.append(f'track="{block.track}"')
+        if block.pack_id:
+            attrs.append(f'pack_id="{block.pack_id}"')
+        if block.revision:
+            attrs.append(f'revision="{block.revision}"')
+        if block.unit_kind:
+            attrs.append(f'unit_kind="{block.unit_kind}"')
+    lines = [f"<context_block {' '.join(attrs)}>"]
     if block.title:
         lines.append(f"title: {block.title}")
     if block.section_number:
         lines.append(f"section_number: {block.section_number}")
     if header:
         lines.append(f"context_header: {header}")
+    if block.track != "statutory":
+        lines.append(f"pack_track: {block.track}")
+        if block.pack_id:
+            lines.append(f"pack_id: {block.pack_id}")
+        if block.revision:
+            lines.append(f"pack_revision: {block.revision}")
+        if block.issuer:
+            lines.append(f"pack_issuer: {block.issuer}")
+        if block.anchors:
+            lines.append("anchors: " + ", ".join(block.anchors))
+        if block.fact_key:
+            lines.append(f"fact_key: {block.fact_key}")
     if block.mapping_type:
         lines.append(f"mapping_type: {block.mapping_type}")
     if block.mapping_remarks:

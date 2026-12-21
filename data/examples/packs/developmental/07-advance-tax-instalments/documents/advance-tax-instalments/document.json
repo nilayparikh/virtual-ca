@@ -1,0 +1,119 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Advance-tax instalment schedule (illustrative)",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "advance-tax-instalments.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      },
+      {
+        "$ref": "#/texts/7"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Scope",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "This synthetic developmental pack illustrates how a fast-changing instalment schedule can be learned without code changes. It supplements the statutory advance-tax provisions and does not replace them.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Illustrative schedule",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "For this test pack, the illustrative instalments are 15% by 15 June, 45% by 15 September, 75% by 15 December and 100% by 15 March. The percentages are cumulative of the estimated advance tax for the period.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "section_header",
+      "text": "Interest and review",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "text",
+      "text": "If an instalment is deferred or short-paid, the illustrative desk computes interest under sections 424 and 425 before finalising the tax provision. A revised schedule is published by learning a replacement pack with the same pack identifier ADVANCE_TAX_INSTALMENTS.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "section_header",
+      "text": "Liability check",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "text",
+      "text": "Before applying the schedule, confirm whether the assessee is liable to pay advance tax under the statutory conditions. The schedule does not decide liability by itself.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ]
+}

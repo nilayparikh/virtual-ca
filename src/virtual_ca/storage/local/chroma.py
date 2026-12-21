@@ -37,11 +37,13 @@ class ChromaVectorStore:
         metadata = chunk.metadata
         result: dict[str, _Scalar] = {
             "doc_id": chunk.doc_id,
-            "statute_code": chunk.statute_code,
             "entity_type": chunk.entity_type,
             "has_full_text": metadata.has_full_text,
             "method": metadata.method,
+            "track": metadata.track,
         }
+        if chunk.statute_code is not None:
+            result["statute_code"] = chunk.statute_code
         result.update(dict(metadata.applicability.flags.items()))
         if chunk.section_number is not None:
             result["section_number"] = chunk.section_number
@@ -56,6 +58,14 @@ class ChromaVectorStore:
         if chunk.page_range is not None:
             result["page_start"] = chunk.page_range[0]
             result["page_end"] = chunk.page_range[1]
+        if metadata.pack_id is not None:
+            result["pack_id"] = metadata.pack_id
+        if metadata.revision is not None:
+            result["revision"] = metadata.revision
+        if metadata.unit_kind is not None:
+            result["unit_kind"] = metadata.unit_kind
+        if metadata.fact_key is not None:
+            result["fact_key"] = metadata.fact_key
         return result
 
     def _where(self, filters: HardFilters | None) -> dict[str, Any] | None:
@@ -101,6 +111,22 @@ class ChromaVectorStore:
         result = self._collection.get(ids=requested)
         found = set(result["ids"])
         return [uid for uid in requested if uid in found]
+
+    def get_embeddings(self, uids: Sequence[str]) -> dict[str, list[float]]:
+        """Return stored vectors for existing UIDs (snapshot/rollback helper)."""
+        if not uids:
+            return {}
+        requested = list(dict.fromkeys(uids))
+        result = self._collection.get(ids=requested, include=["embeddings"])
+        ids = list(result.get("ids") or [])
+        raw_embeddings = result.get("embeddings")
+        if raw_embeddings is None:
+            return {}
+        embeddings: dict[str, list[float]] = {}
+        for uid, embedding in zip(ids, raw_embeddings, strict=True):
+            values = embedding.tolist() if hasattr(embedding, "tolist") else list(embedding)
+            embeddings[str(uid)] = [float(value) for value in values]
+        return embeddings
 
     def delete(self, uids: Sequence[str]) -> None:
         if not uids:

@@ -1,0 +1,81 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:392",
+      "relation": "operationalizes",
+      "quote": "estimate the tax deductible under section 392 after allowing eligible claims"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:204",
+      "relation": "references",
+      "quote": "obtain the employee's claim statement"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:205",
+      "relation": "references",
+      "quote": "after allowing eligible claims"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:218",
+      "relation": "operationalizes",
+      "quote": "deposit it with the Government within the time allowed under the rules"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:397",
+      "relation": "operationalizes",
+      "quote": "file the salary TDS statement in Form 138"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:219",
+      "relation": "references",
+      "quote": "For each quarter, file the salary TDS statement in Form 138"
+    },
+    {
+      "target_uid": "ITR_2026:FORM:138",
+      "relation": "references",
+      "quote": "salary TDS statement in Form 138"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:395",
+      "relation": "operationalizes",
+      "quote": "furnish the employee certificate in Form 130 showing tax deducted and deposited"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:215",
+      "relation": "references",
+      "quote": "employee certificate in Form 130"
+    },
+    {
+      "target_uid": "ITR_2026:FORM:130",
+      "relation": "references",
+      "quote": "employee certificate in Form 130"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:398",
+      "relation": "references",
+      "quote": "If a deduction is missed or deposited late, correct the statement, pay the tax and any interest"
+    }
+  ],
+  "facts": [
+    {
+      "key": "tds.salary_statement_form",
+      "value": "Form 138",
+      "unit": "form",
+      "quote": "file the salary TDS statement in Form 138",
+      "anchors": [
+        "ITR_2026:RULE:219",
+        "ITR_2026:FORM:138"
+      ]
+    },
+    {
+      "key": "tds.salary_certificate_form",
+      "value": "Form 130",
+      "unit": "form",
+      "quote": "furnish the employee certificate in Form 130",
+      "anchors": [
+        "ITR_2026:RULE:215",
+        "ITR_2026:FORM:130"
+      ]
+    }
+  ]
+}

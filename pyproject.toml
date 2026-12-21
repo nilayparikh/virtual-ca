@@ -62,6 +62,7 @@ include = [
   "/README.md",
   "/LICENSE.md",
   "/ARCHITECTURE.md",
+  "/PLAN.md",
   "/AGENTS.md",
   "/.env.example",
 ]

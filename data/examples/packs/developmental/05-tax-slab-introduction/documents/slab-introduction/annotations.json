@@ -1,0 +1,48 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:4",
+      "relation": "supplements",
+      "quote": "The charge of income-tax remains governed by the statute."
+    },
+    {
+      "target_uid": "ITA_2025:SEC:202",
+      "relation": "supplements",
+      "quote": "The statutory rates and the new-regime conditions remain in the Income-tax Act, 2025."
+    },
+    {
+      "target_uid": "ITA_2025:SEC:202",
+      "relation": "operationalizes",
+      "quote": "These notes operationalize the slab table for this test pack and do not override the statute."
+    }
+  ],
+  "facts": [
+    {
+      "key": "slab.first_threshold",
+      "value": 400000,
+      "unit": "INR",
+      "quote": "The illustrative first slab ends at ₹400,000.",
+      "anchors": [
+        "ITA_2025:SEC:202"
+      ]
+    },
+    {
+      "key": "slab.nil_rate_band_ceiling",
+      "value": 1200000,
+      "unit": "INR",
+      "quote": "For total income up to ₹1,200,000, the illustrative structure applies a nil-rate band",
+      "anchors": [
+        "ITA_2025:SEC:202"
+      ]
+    },
+    {
+      "key": "slab.top_rate",
+      "value": 30,
+      "unit": "percent",
+      "quote": "The top illustrative rate is 30% for total income above ₹2,400,000.",
+      "anchors": [
+        "ITA_2025:SEC:202"
+      ]
+    }
+  ]
+}

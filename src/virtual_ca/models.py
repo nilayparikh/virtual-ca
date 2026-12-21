@@ -61,6 +61,23 @@ MemoryKind = Literal["summary", "mapping_explanation", "table_fact"]
 SubSectionKind = Literal["sub_section", "proviso", "explanation", "clause"]
 LearnMode = Literal["auto", "off", "full"]
 
+# Supplementary learning tracks (statutory remains the existing hardcoded path).
+PackTrack = Literal["mandatory", "developmental"]
+LearningTrack = Literal["statutory", "mandatory", "developmental"]
+PACK_TRACKS: tuple[str, ...] = ("mandatory", "developmental")
+InfoUnitKind = Literal["text", "table", "fact"]
+PackRelation = Literal[
+    "supplements",
+    "operationalizes",
+    "elaborates",
+    "references",
+    "example",
+    "deadline",
+    "rate",
+    "exception",
+    "other",
+]
+
 EntityType = Literal[
     "section",
     "subsection",
@@ -73,6 +90,7 @@ EntityType = Literal[
     "schedule",
     "table_fact",
     "memory_note",
+    "info_unit",
 ]
 ENTITY_TYPES: tuple[str, ...] = (
     "section",
@@ -86,6 +104,7 @@ ENTITY_TYPES: tuple[str, ...] = (
     "schedule",
     "table_fact",
     "memory_note",
+    "info_unit",
 )
 
 NodeLabel = Literal[
@@ -99,6 +118,8 @@ NodeLabel = Literal[
     "Schedule",
     "Concept",
     "MemoryNote",
+    "InfoPack",
+    "InfoUnit",
 ]
 NODE_LABELS: tuple[str, ...] = (
     "Statute",
@@ -111,6 +132,8 @@ NODE_LABELS: tuple[str, ...] = (
     "Schedule",
     "Concept",
     "MemoryNote",
+    "InfoPack",
+    "InfoUnit",
 )
 
 EdgeLabel = Literal[
@@ -125,6 +148,7 @@ EdgeLabel = Literal[
     "SUMMARIZES",
     "TAGGED_WITH",
     "RELATES_TO",
+    "SUPPLEMENTS",
 ]
 EDGE_LABELS: tuple[str, ...] = (
     "ENACTS",
@@ -138,6 +162,7 @@ EDGE_LABELS: tuple[str, ...] = (
     "SUMMARIZES",
     "TAGGED_WITH",
     "RELATES_TO",
+    "SUPPLEMENTS",
 )
 
 TaxpayerCategory = Literal[
@@ -157,6 +182,8 @@ AuthorityTier = Literal[
     "forms",
     "circulars",
     "schedules",
+    "mandatory",
+    "developmental",
     "memory",
 ]
 AUTHORITY_ORDER: tuple[str, ...] = (
@@ -166,6 +193,8 @@ AUTHORITY_ORDER: tuple[str, ...] = (
     "forms",
     "circulars",
     "schedules",
+    "mandatory",
+    "developmental",
     "memory",
 )
 
@@ -174,6 +203,7 @@ VerificationFailureCode = Literal[
     "unsupported_plaintext_mention",
     "missing_mapping_status",
     "missing_stub_disclosure",
+    "unattributed_supplement",
     "no_citation",
     "reasoning_leakage",
 ]
@@ -369,6 +399,16 @@ class ChunkMetadata(_Model):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     model: str | None = None
     prompt_version: str | None = None
+    track: LearningTrack = "statutory"
+    pack_id: str | None = None
+    revision: str | None = None
+    issuer: str | None = None
+    pack_title: str | None = None
+    unit_kind: InfoUnitKind | None = None
+    fact_key: str | None = None
+    fact_value: Any = None
+    fact_unit: str | None = None
+    anchors: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _sync_applicability_flags(self) -> ChunkMetadata:
@@ -382,7 +422,7 @@ class Chunk(_Model):
 
     uid: str = Field(min_length=1)
     doc_id: str = ""
-    statute_code: str = Field(min_length=1)
+    statute_code: str | None = Field(min_length=1)
     entity_type: EntityType
     section_number: str | None = None
     title: str = ""
@@ -500,10 +540,18 @@ class HardFilters(_Model):
     statute_code: str | None = None
     entity_type: EntityType | None = None
     doc_id: str | None = None
+    track: LearningTrack | None = None
+    pack_id: str | None = None
 
     @property
     def is_empty(self) -> bool:
-        return self.statute_code is None and self.entity_type is None and self.doc_id is None
+        return (
+            self.statute_code is None
+            and self.entity_type is None
+            and self.doc_id is None
+            and self.track is None
+            and self.pack_id is None
+        )
 
     def items(self) -> dict[str, str]:
         """Return the non-empty filter key/values."""
@@ -514,6 +562,10 @@ class HardFilters(_Model):
             result["entity_type"] = self.entity_type
         if self.doc_id is not None:
             result["doc_id"] = self.doc_id
+        if self.track is not None:
+            result["track"] = self.track
+        if self.pack_id is not None:
+            result["pack_id"] = self.pack_id
         return result
 
 
@@ -521,7 +573,7 @@ class ContextBlock(_Model):
     """Provenance-rich retrieval block handed to the Serving Agent."""
 
     uid: str = Field(min_length=1)
-    statute_code: str = Field(min_length=1)
+    statute_code: str | None = Field(min_length=1)
     entity_type: EntityType
     title: str = ""
     markdown_content: str
@@ -533,6 +585,13 @@ class ContextBlock(_Model):
     mapping_type: MappingType | None = None
     mapping_remarks: str | None = None
     authority_tier: AuthorityTier | None = None
+    track: LearningTrack = "statutory"
+    pack_id: str | None = None
+    revision: str | None = None
+    issuer: str | None = None
+    unit_kind: InfoUnitKind | None = None
+    fact_key: str | None = None
+    anchors: list[str] = Field(default_factory=list)
     metadata: ChunkMetadata = Field(default_factory=ChunkMetadata)
 
 
@@ -704,6 +763,29 @@ class DocumentRecord(_Model):
     metadata: dict[str, Any] = Field(default_factory=dict)
     learn_run_id: str | None = None
     ingested_at: datetime = Field(default_factory=utcnow)
+
+
+class InfoPackRecord(_Model):
+    """Registry entry for one learned mandatory/developmental information pack."""
+
+    pack_id: str = Field(min_length=1)
+    track: PackTrack
+    title: str = Field(min_length=1)
+    revision: str | None = None
+    issuer: str | None = None
+    summary: str | None = None
+    fingerprint: str = Field(pattern=_SHA256_PATTERN)
+    manifest_sha256: str = Field(pattern=_SHA256_PATTERN)
+    statute_codes: list[str] = Field(default_factory=list)
+    documents: list[dict[str, Any]] = Field(default_factory=list)
+    unit_count: int = Field(default=0, ge=0)
+    fact_count: int = Field(default=0, ge=0)
+    anchor_count: int = Field(default=0, ge=0)
+    chunk_uids: list[str] = Field(default_factory=list)
+    node_uids: list[str] = Field(default_factory=list)
+    learn_run_id: str | None = None
+    learned_at: datetime = Field(default_factory=utcnow)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class TokenUsage(_Model):

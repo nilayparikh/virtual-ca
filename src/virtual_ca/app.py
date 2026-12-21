@@ -16,7 +16,9 @@ from virtual_ca.clients.embeddings import EmbeddingsClient
 from virtual_ca.clients.llm import LLMClient
 from virtual_ca.config import Settings
 from virtual_ca.learning.agent import LearningAgent, LearningReport
-from virtual_ca.models import Answer, QueryResult, SessionState
+from virtual_ca.models import Answer, InfoPackRecord, PackTrack, QueryResult, SessionState
+from virtual_ca.packs.agent import PackAgent
+from virtual_ca.packs.models import PackReport, PackResetReport
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.events import AgentEvent
 from virtual_ca.serving.stm import STMService
@@ -83,6 +85,39 @@ class VirtualCA:
             dry_run=dry_run,
             limit_sections=limit_sections,
         )
+
+    def _pack_agent(self) -> PackAgent:
+        return PackAgent(
+            self.storage,
+            settings=self.settings,
+            embeddings=self._embeddings,
+        )
+
+    def validate_pack(self, path: Path | str) -> PackReport:
+        """Validate a mandatory/developmental information pack without writing."""
+        return self._pack_agent().validate(path)
+
+    async def learn_pack(self, path: Path | str, *, dry_run: bool = False) -> PackReport:
+        """Learn a mandatory/developmental information pack; same pack_id replaces old."""
+        return await self._pack_agent().learn(path, dry_run=dry_run)
+
+    def list_packs(self, *, track: PackTrack | None = None) -> list[InfoPackRecord]:
+        """List learned mandatory/developmental information packs."""
+        return self._pack_agent().list_packs(track=track)
+
+    def get_pack(self, pack_id: str) -> InfoPackRecord | None:
+        """Return one learned pack record or ``None``."""
+        return self._pack_agent().get_pack(pack_id)
+
+    def remove_pack(self, pack_id: str, *, dry_run: bool = False) -> PackReport:
+        """Remove one learned pack; statutory content is untouched."""
+        return self._pack_agent().remove(pack_id, dry_run=dry_run)
+
+    def reset_packs(
+        self, *, track: PackTrack | None = None, dry_run: bool = False
+    ) -> PackResetReport:
+        """Forget all mandatory/developmental packs (or one track)."""
+        return self._pack_agent().reset(track=track, dry_run=dry_run)
 
     async def query(
         self,
@@ -243,6 +278,9 @@ def collect_stats(storage: Storage) -> dict[str, Any]:
     if callable(count_labels):
         label_counts = {str(key): int(value) for key, value in count_labels().items()}
     memory_notes = entity_counts.get("memory_note", 0) + entity_counts.get("table_fact", 0)
+    pack_records = storage.packs.list()
+    mandatory_packs = sum(1 for record in pack_records if record.track == "mandatory")
+    developmental_packs = sum(1 for record in pack_records if record.track == "developmental")
     return {
         "documents": storage.registry.count(),
         "chunks": storage.fts.count(),
@@ -261,6 +299,12 @@ def collect_stats(storage: Storage) -> dict[str, Any]:
         "table_facts": entity_counts.get("table_fact", 0),
         "memory_notes": memory_notes,
         "concepts": label_counts.get("Concept", 0),
+        "info_packs": len(pack_records),
+        "mandatory_packs": mandatory_packs,
+        "developmental_packs": developmental_packs,
+        "info_pack_units": sum(record.unit_count for record in pack_records),
+        "info_pack_facts": sum(record.fact_count for record in pack_records),
+        "info_units": entity_counts.get("info_unit", 0),
         "entity_counts": entity_counts,
         "node_labels": label_counts,
     }
@@ -284,6 +328,12 @@ def stats_summary(stats: dict[str, Any]) -> list[tuple[str, int]]:
         "table_facts",
         "memory_notes",
         "concepts",
+        "info_packs",
+        "mandatory_packs",
+        "developmental_packs",
+        "info_pack_units",
+        "info_pack_facts",
+        "info_units",
         "nodes",
         "edges",
     )

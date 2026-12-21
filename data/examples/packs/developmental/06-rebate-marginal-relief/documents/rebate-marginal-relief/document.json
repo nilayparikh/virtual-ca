@@ -1,0 +1,119 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Rebate and marginal relief update (illustrative)",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "rebate-marginal-relief.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      },
+      {
+        "$ref": "#/texts/7"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Scope",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "This synthetic developmental update describes an illustrative rebate and marginal-relief computation for resident individuals. The rebate is allowed in computing income-tax as provided by the statute.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Illustrative rebate",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "For this test pack, the maximum rebate for an eligible resident individual is ₹60,000. The rebate is capped at the tax payable before the rebate, so it cannot create a refund by itself.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "section_header",
+      "text": "Illustrative marginal relief",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "text",
+      "text": "Where total income marginally exceeds the rebate threshold of ₹1,200,000, the illustrative marginal relief limits the additional tax to the amount by which total income exceeds ₹1,200,000. The relief applies only to the illustrative rebate scenario in this fixture.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "section_header",
+      "text": "Review notes",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "text",
+      "text": "Treat the values in this pack as synthetic test data. When the operational figures change, learn a replacement pack with the same identifier REBATE_MARGINAL_RELIEF so the previous values are replaced.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ]
+}

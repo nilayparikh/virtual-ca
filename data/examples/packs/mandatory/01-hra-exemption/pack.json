@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "pack_id": "HRA_EXEMPTION",
+  "revision": "v1",
+  "track": "mandatory",
+  "title": "HRA exemption and salary-TDS claim procedure (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative operational procedure and evidence checklist for house rent allowance claims before salary TDS.",
+  "statute_codes": [
+    "ITA_2025",
+    "ITR_2026"
+  ],
+  "documents": [
+    {
+      "document_id": "hra-operational-guidance",
+      "title": "HRA exemption claim procedure (illustrative) - v1",
+      "docling": "documents/hra-operational-guidance/document.json",
+      "annotations": "documents/hra-operational-guidance/annotations.json"
+    }
+  ]
+}

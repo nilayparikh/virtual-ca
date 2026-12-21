@@ -33,7 +33,15 @@ from virtual_ca.clients.embeddings import EmbeddingsClient
 from virtual_ca.clients.llm import LLMClient, LLMError
 from virtual_ca.config import Settings, get_settings
 from virtual_ca.learning.agent import LearningAgent
-from virtual_ca.models import Answer, ContextBlock, QueryResult
+from virtual_ca.models import Answer, ContextBlock, InfoPackRecord, QueryResult
+from virtual_ca.packs.agent import PackAgent
+from virtual_ca.packs.models import (
+    PackLoadError,
+    PackNotFoundError,
+    PackReport,
+    PackResetReport,
+    PackValidationError,
+)
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.stm import STMService
 from virtual_ca.storage.factory import Storage, create_storage
@@ -96,6 +104,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         storage = create_storage(settings)
         try:
             return run_stats_command(args, storage)
+        finally:
+            storage.close()
+    if args.command == "pack":
+        settings = get_settings()
+        storage = create_storage(settings)
+        try:
+            return asyncio.run(run_pack_command(args, settings, storage))
         finally:
             storage.close()
     if args.command == "export-kb":
@@ -216,6 +231,66 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_kb_parser.add_argument("--json", action="store_true", help="emit JSON")
 
+    pack = subparsers.add_parser(
+        "pack",
+        help="learn and manage mandatory/developmental information packs (supplementary to statute)",
+    )
+    pack_sub = pack.add_subparsers(dest="pack_command")
+
+    pack_validate = pack_sub.add_parser(
+        "validate", help="validate a pack directory/.zip without writing to the KB"
+    )
+    pack_validate.add_argument("path", type=Path, help="pack directory or .zip archive")
+    pack_validate.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack_learn = pack_sub.add_parser(
+        "learn", help="learn a pack; same pack_id replaces the previous pack"
+    )
+    pack_learn.add_argument("path", type=Path, help="pack directory or .zip archive")
+    pack_learn.add_argument(
+        "--dry-run", action="store_true", help="validate and report planned changes without writing"
+    )
+    pack_learn.add_argument(
+        "--report", type=Path, default=None, help="write the JSON learning report to this path"
+    )
+    pack_learn.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack_list = pack_sub.add_parser("list", help="list learned information packs")
+    pack_list.add_argument(
+        "--track",
+        choices=["mandatory", "developmental"],
+        default=None,
+        help="filter packs by learning track",
+    )
+    pack_list.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack_show = pack_sub.add_parser("show", help="show one learned information pack")
+    pack_show.add_argument("pack_id", help="pack identifier, e.g. HRA_EXEMPTION")
+    pack_show.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack_remove = pack_sub.add_parser("remove", help="remove one learned information pack")
+    pack_remove.add_argument("pack_id", help="pack identifier to remove")
+    pack_remove.add_argument("--yes", action="store_true", help="confirm removal")
+    pack_remove.add_argument(
+        "--dry-run", action="store_true", help="report what would be removed without writing"
+    )
+    pack_remove.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack_reset = pack_sub.add_parser(
+        "reset", help="hard reset: forget all mandatory/developmental packs (or one track)"
+    )
+    pack_reset.add_argument(
+        "--track",
+        choices=["mandatory", "developmental"],
+        default=None,
+        help="reset only this track (default: both tracks)",
+    )
+    pack_reset.add_argument("--yes", action="store_true", help="confirm hard reset")
+    pack_reset.add_argument(
+        "--dry-run", action="store_true", help="report what would be removed without writing"
+    )
+    pack_reset.add_argument("--json", action="store_true", help="emit JSON")
+
     ui = subparsers.add_parser("ui", help="serve the local web UI (requires the [web] extra)")
     ui.add_argument(
         "--host",
@@ -314,7 +389,7 @@ async def run_learn_command(
     return 0 if all(report.status != "failed" for report in reports) else 1
 
 
-def _write_report(path: Path, payload: list[dict[str, object]]) -> None:
+def _write_report(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -524,6 +599,214 @@ def run_stats_command(
     for key, value in stats_summary(stats):
         stream.write(f"{key}: {value}\n")
     return 0
+
+
+# ---------------------------------------------------------------------- pack
+
+
+def _pack_error(subcommand: str, exc: Exception, err: TextIO) -> int:
+    errors = exc.errors if isinstance(exc, PackValidationError) else [str(exc)]
+    first = errors[0] if errors else "invalid information pack"
+    err.write(f"virtual-ca pack {subcommand}: error: {first}\n")
+    for extra in errors[1:]:
+        err.write(f"  - {extra}\n")
+    return 2
+
+
+def _pack_heading(report: PackReport) -> str:
+    revision = f" rev {report.revision}" if report.revision else ""
+    track = f" [{report.track}]" if report.track else ""
+    return f"{report.pack_id}{track}{revision}"
+
+
+def _write_pack_report_text(report: PackReport, stream: TextIO) -> None:
+    heading = _pack_heading(report)
+    if report.status == "valid":
+        stream.write(f"valid pack {heading}: {report.title or ''}\n")
+    elif report.status == "skipped":
+        stream.write(f"skipped pack {heading}: unchanged fingerprint {report.fingerprint}\n")
+    elif report.status == "dry_run":
+        action = "replace existing pack" if report.replaced else "add new pack"
+        stream.write(f"dry-run: would learn pack {heading} ({action}): {report.title or ''}\n")
+    else:
+        replaced = " (replaced previous pack)" if report.replaced else ""
+        stream.write(f"learned pack {heading}{replaced}: {report.title or ''}\n")
+    for key in (
+        "documents",
+        "units",
+        "tables",
+        "facts",
+        "links",
+        "anchors",
+        "chunks",
+        "nodes",
+        "edges",
+        "embeddings",
+    ):
+        if key in report.counts:
+            stream.write(f"  {key}: {report.counts[key]}\n")
+    for warning in report.warnings:
+        stream.write(f"  warning: {warning}\n")
+
+
+def _write_reset_report_text(report: PackResetReport, stream: TextIO) -> None:
+    scope = report.track or "all tracks"
+    prefix = "dry-run: would remove" if report.dry_run else "reset"
+    stream.write(f"{prefix} information packs ({scope})\n")
+    stream.write(f"  packs: {report.packs_removed}\n")
+    stream.write(f"  chunks: {report.chunks_removed}\n")
+    stream.write(f"  vectors: {report.vectors_removed}\n")
+    stream.write(f"  nodes: {report.nodes_removed}\n")
+    stream.write(f"  edges: {report.edges_removed}\n")
+    if report.removed_pack_ids:
+        stream.write("  pack_ids: " + ", ".join(report.removed_pack_ids) + "\n")
+    for warning in report.warnings:
+        stream.write(f"  warning: {warning}\n")
+
+
+async def run_pack_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    storage: Storage,
+    *,
+    embeddings: EmbeddingsClient | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Execute the ``pack`` subcommands (validate/learn/list/show/remove/reset)."""
+    stream = out if out is not None else sys.stdout
+    err_stream = err if err is not None else sys.stderr
+    subcommand = getattr(args, "pack_command", None)
+    if subcommand is None:
+        err_stream.write("virtual-ca pack: error: a subcommand is required\n")
+        return 2
+    agent = PackAgent(storage, settings=settings, embeddings=embeddings)
+
+    if subcommand == "validate":
+        try:
+            report = agent.validate(args.path)
+        except (PackLoadError, PackValidationError) as exc:
+            return _pack_error("validate", exc, err_stream)
+        if getattr(args, "json", False):
+            stream.write(report.model_dump_json(indent=2) + "\n")
+        else:
+            _write_pack_report_text(report, stream)
+        return 0
+
+    if subcommand == "learn":
+        try:
+            report = await agent.learn(args.path, dry_run=bool(getattr(args, "dry_run", False)))
+        except (PackLoadError, PackValidationError) as exc:
+            return _pack_error("learn", exc, err_stream)
+        report_path = getattr(args, "report", None)
+        if report_path is not None:
+            path = Path(report_path)
+            await asyncio.to_thread(_write_report, path, report.model_dump(mode="json"))
+            stream.write(f"report written to {path}\n")
+        if getattr(args, "json", False):
+            stream.write(report.model_dump_json(indent=2) + "\n")
+        else:
+            _write_pack_report_text(report, stream)
+        return 0
+
+    if subcommand == "list":
+        records = agent.list_packs(track=getattr(args, "track", None))
+        if getattr(args, "json", False):
+            payload = [record.model_dump(mode="json") for record in records]
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            return 0
+        if not records:
+            stream.write("no learned information packs\n")
+            return 0
+        for record in records:
+            revision = record.revision or "-"
+            stream.write(
+                f"{record.pack_id} [{record.track}] rev {revision} - {record.title} "
+                f"({record.unit_count} units, {record.fact_count} facts, "
+                f"{record.anchor_count} anchors, {len(record.chunk_uids)} chunks)\n"
+            )
+        return 0
+
+    if subcommand == "show":
+        pack_record: InfoPackRecord | None = agent.get_pack(args.pack_id)
+        if pack_record is None:
+            err_stream.write(f"virtual-ca pack show: error: pack not found: {args.pack_id}\n")
+            return 1
+        if getattr(args, "json", False):
+            stream.write(pack_record.model_dump_json(indent=2) + "\n")
+            return 0
+        stream.write(f"pack_id: {pack_record.pack_id}\n")
+        stream.write(f"track: {pack_record.track}\n")
+        stream.write(f"title: {pack_record.title}\n")
+        stream.write(f"revision: {pack_record.revision or '-'}\n")
+        stream.write(f"issuer: {pack_record.issuer or '-'}\n")
+        if pack_record.summary:
+            stream.write(f"summary: {pack_record.summary}\n")
+        stream.write(f"fingerprint: {pack_record.fingerprint}\n")
+        stream.write(f"learned_at: {pack_record.learned_at.isoformat()}\n")
+        stream.write(f"documents: {len(pack_record.documents)}\n")
+        for document in pack_record.documents:
+            stream.write(
+                f"  - {document.get('document_id')}: {document.get('title')} "
+                f"(doc_id {document.get('doc_id')}, units {document.get('unit_count')}, "
+                f"facts {document.get('fact_count')})\n"
+            )
+        chunks = storage.fts.get_many(pack_record.chunk_uids)
+        facts = [chunk for chunk in chunks if chunk.metadata.unit_kind == "fact"]
+        if facts:
+            stream.write("facts:\n")
+            for chunk in facts:
+                value = chunk.metadata.fact_value
+                unit = chunk.metadata.fact_unit or ""
+                anchors = ", ".join(chunk.metadata.anchors) or "(none)"
+                stream.write(
+                    f"  - {chunk.metadata.fact_key} = {value} {unit}".rstrip()
+                    + f" (anchors: {anchors}) [{chunk.uid}]\n"
+                )
+        return 0
+
+    if subcommand == "remove":
+        dry_run = bool(getattr(args, "dry_run", False))
+        if not dry_run and not getattr(args, "yes", False):
+            err_stream.write(
+                "virtual-ca pack remove: error: refusing to remove without --yes "
+                "(use --dry-run to preview)\n"
+            )
+            return 2
+        try:
+            report = agent.remove(args.pack_id, dry_run=dry_run)
+        except PackNotFoundError as exc:
+            err_stream.write(f"virtual-ca pack remove: error: {exc}\n")
+            return 1
+        if getattr(args, "json", False):
+            stream.write(report.model_dump_json(indent=2) + "\n")
+        else:
+            prefix = "dry-run: would remove" if dry_run else "removed"
+            stream.write(f"{prefix} pack {_pack_heading(report)}: {report.title or ''}\n")
+            for key in ("packs", "chunks", "vectors", "nodes"):
+                if key in report.counts:
+                    stream.write(f"  {key}: {report.counts[key]}\n")
+            for warning in report.warnings:
+                stream.write(f"  warning: {warning}\n")
+        return 0
+
+    if subcommand == "reset":
+        dry_run = bool(getattr(args, "dry_run", False))
+        if not dry_run and not getattr(args, "yes", False):
+            err_stream.write(
+                "virtual-ca pack reset: error: refusing hard reset without --yes "
+                "(use --dry-run to preview)\n"
+            )
+            return 2
+        reset_report = agent.reset(track=getattr(args, "track", None), dry_run=dry_run)
+        if getattr(args, "json", False):
+            stream.write(reset_report.model_dump_json(indent=2) + "\n")
+        else:
+            _write_reset_report_text(reset_report, stream)
+        return 0
+
+    err_stream.write(f"virtual-ca pack: error: unknown subcommand {subcommand!r}\n")
+    return 2
 
 
 # ----------------------------------------------------------- export-kb / import-kb

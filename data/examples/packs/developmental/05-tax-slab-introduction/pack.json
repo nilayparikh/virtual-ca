@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "pack_id": "TAX_SLAB_STRUCTURE",
+  "revision": "v1",
+  "track": "developmental",
+  "title": "New-regime income-tax slab introduction (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative new slab table with a Docling table unit and numeric facts for developmental learning tests.",
+  "statute_codes": [
+    "ITA_2025"
+  ],
+  "documents": [
+    {
+      "document_id": "slab-introduction",
+      "title": "New-regime income-tax slab introduction (illustrative)",
+      "docling": "documents/slab-introduction/document.json",
+      "annotations": "documents/slab-introduction/annotations.json"
+    }
+  ]
+}

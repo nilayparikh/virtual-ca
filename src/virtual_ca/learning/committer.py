@@ -28,7 +28,7 @@ def embedding_text(chunk: Chunk) -> str:
     parts = [
         chunk.metadata.context_header.strip(),
         chunk.title.strip(),
-        chunk.statute_code.strip(),
+        (chunk.statute_code or "").strip(),
         chunk.markdown_content.strip(),
     ]
     return "\n".join(part for part in parts if part)

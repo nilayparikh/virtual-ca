@@ -25,11 +25,13 @@ from virtual_ca.models import (
     GraphNode,
     GraphSubgraph,
     HardFilters,
+    InfoPackRecord,
     LearningItem,
     LearningItemStatus,
     LearningRun,
     LearningRunStatus,
     LLMCacheEntry,
+    PackTrack,
     ReviewItem,
     ReviewStatus,
     SessionState,
@@ -351,6 +353,35 @@ class LLMCache(Protocol):
 
     def clear(self) -> None:
         """Remove all cached entries."""
+        ...
+
+
+@runtime_checkable
+class PackRegistry(Protocol):
+    """Registry of learned mandatory/developmental information packs."""
+
+    def upsert(self, record: InfoPackRecord) -> None:
+        """Insert or replace the current record for ``record.pack_id``."""
+        ...
+
+    def get(self, pack_id: str) -> InfoPackRecord | None:
+        """Return the active pack record or ``None``."""
+        ...
+
+    def list(self, track: PackTrack | None = None) -> list[InfoPackRecord]:
+        """List learned packs ordered by ``pack_id``, optionally filtered by track."""
+        ...
+
+    def delete(self, pack_id: str) -> bool:
+        """Delete one pack record; returns True when a row was removed."""
+        ...
+
+    def count(self) -> int:
+        """Number of learned packs."""
+        ...
+
+    def clear(self) -> None:
+        """Remove all pack records."""
         ...
 
 

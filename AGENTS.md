@@ -45,6 +45,9 @@ only network dependency.
 4. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
 5. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
    commands, and progress log.
+6. `PLAN.md` - **draft pre-implementation plan** for mandatory/developmental Information Packs:
+   pack format, generic pipeline, `pack` CLI, hard reset, and example fixture index. Update or
+   retire it when the pack feature is implemented.
 
 ## Current status
 
@@ -315,6 +318,10 @@ only network dependency.
 | Golden eval (offline fast) | `.\.venv\Scripts\python.exe -m tests.eval.runner` |
 | Export local KB | `.\.venv\Scripts\virtual-ca.exe export-kb <dir-or-zip> [--sessions\|--no-sessions] [--json]` |
 | Import KB package | `.\.venv\Scripts\virtual-ca.exe import-kb <dir-or-zip> [--force] [--dry-run] [--json]` |
+| Validate an info pack | `.\.venv\Scripts\virtual-ca.exe pack validate data/examples/packs/mandatory/01-hra-exemption` |
+| Learn an info pack (same `pack_id` replaces) | `.\.venv\Scripts\virtual-ca.exe pack learn <pack-dir-or-zip> [--dry-run] [--report PATH]` |
+| Inspect info packs | `.\.venv\Scripts\virtual-ca.exe pack list [--track mandatory\|developmental]` / `pack show <pack_id>` |
+| Hard reset info packs | `.\.venv\Scripts\virtual-ca.exe pack reset --yes` (or `--track ...`, `--dry-run`) |
 | Live integration check | `.\.venv\Scripts\python.exe scripts\integration_check.py` (optional `--real-bundle`) |
 | Pre-commit (optional) | `.\.venv\Scripts\pre-commit.exe install` then `run --all-files` |
 | CLI version | `.\.venv\Scripts\virtual-ca.exe --version` |
@@ -325,6 +332,7 @@ only network dependency.
 virtual-ca/
 ├── LICENSE.md               # MIT License (https://opensource.org/license/mit)
 ├── ARCHITECTURE.md          # authoritative v3.2 design contract (do not silently diverge)
+├── PLAN.md                  # draft plan: mandatory/developmental Information Packs (pre-implementation)
 ├── AGENTS.md                # this file — contributor guide + progress log
 ├── README.md                # user guide only (install/config/run Learning & Serving agents + UI)
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
@@ -338,8 +346,9 @@ virtual-ca/
 ├── .python-version
 ├── .github/workflows/ci.yml
 ├── .archive/                # git-ignored local source zips/PDFs + one-off sanitize script
-├── data/examples/           # tracked layout docs/placeholders; raw bundles git-ignored
+├── data/examples/           # tracked layout docs/placeholders + synthetic info pack fixtures; raw bundles git-ignored
 │                            # income-tax-bare-2025-india/{act,rules}/README.md + proprietary/.gitkeep
+│                            # packs/ — 7 illustrative mandatory/developmental packs (6 pack_ids) + README.md
 ├── scripts/                 # integration_check.py (live gateway + optional real bundle),
 │                            # learn_reference_bundle.py, probe_reference_bundle.py
 ├── src/virtual_ca/
@@ -347,11 +356,14 @@ virtual-ca/
 │   ├── py.typed
 │   ├── cli.py               # learn <bundle> [--statute] [--llm off|auto|full] [--force]
 │   │                        # [--dry-run] [--limit-sections N] [--report PATH];
+│   │                        # pack validate|learn|list|show|remove|reset;
 │   │                        # query/ask/chat/stats; review [--json]; export-kb/import-kb;
 │   │                        # ui [--host/--port/--open/--allow-thinking/--allow-remote];
 │   │                        # version
 │   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.ask_stream/.session/
-│   │                        # .reset_session/.stats/.export_kb/.import_kb/.close)
+│   │                        # .reset_session/.stats/.export_kb/.import_kb; pack methods
+│   │                        # .validate_pack/.learn_pack/.list_packs/.get_pack/
+│   │                        # .remove_pack/.reset_packs/.close)
 │   ├── config.py            # pydantic-settings, all envs incl. WEB_HOST/WEB_PORT/
 │   │                        # WEB_ALLOW_THINKING (local-only storage)
 │   ├── models.py            # SourceDocument/Table, Chunk, Graph, Applicability, MemoryNote,
@@ -366,6 +378,9 @@ virtual-ca/
 │   │                        # mapping_tables.py (row state machine, column roles)
 │   ├── learning/            # agent.py, extractors.py, chunks.py, committer.py;
 │   │                        # proposals.py, enrichment.py, validator.py
+│   ├── packs/               # generic mandatory/developmental Information Packs:
+│   │                        # models.py, paths.py, loader.py, unitizer.py, builder.py,
+│   │                        # agent.py (validate/learn/replace/remove/reset)
 │   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py,
 │   │                        # verifier.py, context.py, agent.py, events.py (AgentEvent)
 │   ├── web/                 # __init__.py (UiOptions/loopback), schemas.py, streaming.py (SSE),
@@ -374,7 +389,8 @@ virtual-ca/
 │   │                        # app.js,favicon.svg} (zero-build frontend, no CDN)
 │   └── storage/             # protocols.py, factory.py (local-only in v3.2)
 │       └── local/           # chroma.py, networkx.py (atomic graph.json), sqlite_db.py, fts.py,
-│                            # registry.py, ledger.py, llm_cache.py, sessions.py, transfer.py
+│                            # packs.py (info_packs registry), registry.py, ledger.py,
+│                            # llm_cache.py, sessions.py, transfer.py
 │                            # (KB export/import, kb_meta.json, validation, atomic swap)
 └── tests/
     ├── contracts/           # backend-agnostic contract suites
@@ -385,8 +401,9 @@ virtual-ca/
     │                        # proposal gates/agent/chunks/enrichment/helpers/committer), storage
     │                        # phase-2 merge/stub + transfer/export-import tests, serving
     │                        # (analyzer/rrf/context/retrieval/tools/stm/verifier/agent/streaming
-    │                        # agent/cli/app), web (server/streaming/runner), cli (learn/review/
-    │                        # export-kb/import-kb, test_cli_ui), integration script
+    │                        # agent/cli/app), packs (loader/builder/agent + serving pack
+    │                        # tests), web (server/streaming/runner), cli (learn/review/
+    │                        # export-kb/import-kb, test_cli_packs, test_cli_ui), integration script
     ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1) + skipped-if-absent
     │                        # reference-bundle regression (proprietary bundle + gov act + gov rules;
     │                        # loader + deterministic learn + auto dry-run limited + eval)
@@ -574,6 +591,20 @@ virtual-ca/
   (`virtual-ca ui`) with streaming/thinking/trace toggles. `structure_repair_v1` is deferred
   until local golden eval reaches **Hit@8 ≥ 0.90**. Storage stays all-local embedded (no
   Postgres/AGE/pgvector).
+- **Information Packs (mandatory/developmental, ARCHITECTURE §3.5):** separate deterministic
+  generic path (`virtual-ca pack ...`, `VirtualCA.*_pack`, `PackAgent`). Identity/replacement is
+  scoped by `pack_id` with no effective dates; same fingerprint is a no-op and a different
+  fingerprint replaces the whole pack. Packs never mutate statutory nodes and never create
+  statutory stubs; mandatory packs require ≥1 existing statutory anchor, developmental packs warn
+  if none. `SUPPLEMENTS` edges anchor `InfoUnit`/fact units to statutory nodes; retrieval chunks
+  use `entity_type="info_unit"` with null `statute_code` and metadata `track`, `pack_id`,
+  `revision`, `issuer`, `pack_title`, `unit_kind`, `fact_key`, `fact_value`, `fact_unit`,
+  `anchors`. Authority order inserts `mandatory` then `developmental` after `schedules` and
+  before `memory`. Verifier requires cited supplemental blocks to carry track + `pack_id`
+  (`unattributed_supplement`). `pack remove`/`pack reset` delete pack artifacts only, prune stale
+  pack UIDs from session working memory, and a full reset sweeps orphan pack graph/chunk/vector
+  entries back to exact statutory baseline counts. `SCHEMA_VERSION=2`; KB export/import includes
+  `info_packs`. v1 packs use no LLM prompt (inventory remains 6).
 
 ## Code conventions
 
@@ -1525,6 +1556,56 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     2 skipped**; `ruff check .`/`ruff format --check .` (160 files) and strict `mypy`
     (57 source files) clean.
 
+- **2026-12-21 - Information Pack plan + mandatory/developmental example fixtures (pre-implementation)**
+  - Added `PLAN.md` for mandatory/developmental **Information Packs**: separate `pack` CLI
+    (`validate/learn/list/show/remove/reset`), whole-pack replacement scoped by `pack_id` (no
+    effective-date/supersession semantics), generic deterministic pipeline with
+    `annotations.json` links/facts, `InfoPack`/`InfoUnit` graph + `info_unit` retrieval units,
+    authority order after statutory tiers, and hard reset back to the statutory-only baseline.
+    No runtime/source code changed; `PLAN.md` is the working contract for implementation slices.
+  - Added 7 tracked synthetic example packs under `data/examples/packs/` (6 unique `pack_id`s):
+    `HRA_EXEMPTION` v1 + v2 (same ID, replacement/revision demo), `EFILING_RETURN_PROCEDURE`,
+    `TDS_SALARY_COMPLIANCE` (mandatory); `TAX_SLAB_STRUCTURE` (Docling table),
+    `REBATE_MARGINAL_RELIEF`, `ADVANCE_TAX_INSTALMENTS` (developmental). Each pack has
+    `pack.json`, a Docling document and `annotations.json`; synthetic/illustrative only.
+  - Updated `.gitignore` to track `data/examples/packs/**` while raw bundles stay ignored;
+    documented the fixtures in `data/examples/README.md` and `data/examples/packs/README.md`.
+  - Verified locally: all 7 packs parse, annotation quotes resolve to exactly one generic unit,
+    all statutory anchors exist in `.local_kb/graph.json`, fact values are grounded in quotes,
+    and no duplicate fact keys exist. Full test suite not re-run (docs/fixtures only).
+
+- **2026-12-21 - Mandatory/developmental Information Packs implemented**
+  - Added `src/virtual_ca/packs/` (`models.py`, `paths.py`, `loader.py`, `unitizer.py`,
+    `builder.py`, `agent.py`): safe directory/zip loading, strict `pack.json` +
+    `annotations.json` validation, fingerprints, generic Docling heading/table unitization,
+    quote resolution, numeric/literal fact grounding, anchor checks, graph nodes/edges
+    (`InfoPack`, `InfoUnit`, `CONTAINS`, `SUPPLEMENTS`), pack chunks (`entity_type=info_unit`,
+    nullable `statute_code`), replacement with rollback, embedding degradation, session pruning,
+    remove and hard reset/orphan sweep.
+  - Models/storage: `PackTrack`/`LearningTrack`/`PackRelation`/`InfoUnitKind`, pack metadata on
+    `ChunkMetadata`/`ContextBlock`, `AUTHORITY_ORDER` with mandatory/developmental before memory,
+    `HardFilters` track/pack_id, `InfoPackRecord`, `info_packs` table (`SCHEMA_VERSION=2`),
+    `SQLitePackRegistry`/`PackRegistry`, FTS/Chroma pack fields + filters, cleanup helpers,
+    KB export/import counts/required tables updated.
+  - CLI/facade: `virtual-ca pack validate|learn|list|show|remove|reset` (remove/reset require
+    `--yes`; `--dry-run` previews); `VirtualCA.validate_pack/.learn_pack/.list_packs/.get_pack/
+    .remove_pack/.reset_packs`; `learn` rejects pack directories; `stats` exposes pack counts.
+  - Serving: `SUPPLEMENTS` expansion (decay 0.85), authority tiers/rendering/compact payloads/
+    tool filters + neighborhood `supplements`, serving/repair prompts mark packs supplemental,
+    verifier `unattributed_supplement` check.
+  - Docs: `PLAN.md` marked implemented with results/demo; `ARCHITECTURE.md` §3.5 + graph/
+    retrieval/verifier/CLI/library updates; `README.md` expanded with the three-track overview,
+    pack commands/table, layout + `pack.json`/`annotations.json` examples, lifecycle rules,
+    hard-reset behavior, example matrix, demo flow and Python API; `docs/LEARNING.md` (pack
+    guide + schema); `docs/SERVING.md` (pack retrieval/verification + stats); `docs/WEB_UI.md`
+    (supplemental source display); `docs/KB_TRANSFER.md` (schema_version 2, info_packs);
+    `BENCHMARK.md` (579 tests, pack coverage).
+  - New tests: `tests/unit/packs/{helpers,test_loader,test_builder,test_agent}.py`,
+    `tests/unit/serving/test_packs_serving.py`, `tests/unit/test_cli_packs.py`; updated transfer
+    schema expectations. Full suite **579 passed, 2 live-skipped**; `ruff check`/`ruff format
+    --check` clean; strict `mypy` clean (65 source files). Examples used in tests come from
+    `data/examples/packs/`.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1544,3 +1625,4 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] Local web UI + streaming - optional `[web]` extra, `virtual-ca ui` CLI, FastAPI/SSE server, zero-build frontend with toggleable thinking/trace/sources/session/raw panels, `LLMClient.chat(stream)`, `ServingAgent.ask_stream`, CI `".[dev,web]"`, docs, tests, live integration + local HTTP/SSE smoke (manual browser click-through remains a human checklist item)
 - [x] Web UI refinements - five-level persisted text size (XS/S/M/L/XL, default M), model name + token usage readouts (`llm_model`, per-memo totals, Trace usage grid, `trace.usage`/`trace.model`), thinking-budget presets 64K/96K/128K/192K/MAX 262,144 wired UI -> API -> agent -> gateway `reasoning_budget_tokens` with context-window-safe `max_tokens`; tests/docs/local HTTP + headless Chrome smoke; manual browser click-through remains a human checklist item
 - [x] Response actions & thinking copy - Copy/Download buttons on finalized Ask/Query/restored responses (raw Markdown answer or retrieval digest, `.md` download, clipboard fallback, hidden while streaming/stopped/error) and icon-only Copy button on Thinking blocks (raw latest reasoning text, disabled until text); CSP-safe DOM/SVG, tests, DOM harness, docs
+- [x] Information Packs (mandatory/developmental) - plan + 7 example fixtures (`PLAN.md`, `data/examples/packs/`), generic pack pipeline (`packs/`), `pack` CLI, `info_packs` registry (schema v2), replacement/rollback, remove/hard reset/session pruning, serving authority/expansion/verifier integration, KB transfer, docs + tests (579 passed, 2 live-skipped)

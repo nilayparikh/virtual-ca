@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "pack_id": "EFILING_RETURN_PROCEDURE",
+  "revision": "v1",
+  "track": "mandatory",
+  "title": "Return filing and electronic verification procedure (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative filing-desk procedure for return submission, electronic verification, records and escalation.",
+  "statute_codes": [
+    "ITA_2025",
+    "ITR_2026"
+  ],
+  "documents": [
+    {
+      "document_id": "efiling-procedure",
+      "title": "Return filing and electronic verification procedure (illustrative)",
+      "docling": "documents/efiling-procedure/document.json",
+      "annotations": "documents/efiling-procedure/annotations.json"
+    }
+  ]
+}

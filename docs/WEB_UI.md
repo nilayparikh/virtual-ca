@@ -53,8 +53,10 @@ responses remain `no-store`. An already-open tab just needs a reload.
   `LLM_CONTEXT_WINDOW_TOKENS` (clamped using a conservative prompt estimate and safety margin);
   the post-turn session updater call stays unbudgeted. The selector is disabled in Query mode.
 - **Inspector panels** — Activity / Trace timeline (stages, LLM calls, tool calls, verifier
-  checks, timings), Sources & citations (provenance, stub and mapping badges), Session memory
-  (profile slots, working memory, summary, per-turn deltas), Thinking, and Raw events.
+  checks, timings), Sources & citations (provenance, stub and mapping badges; supplemental
+  Information Pack units appear with the `info_unit` badge and `mandatory`/`developmental`
+  authority tier, and their context header names the pack/revision), Session memory (profile
+  slots, working memory, summary, per-turn deltas), Thinking, and Raw events.
 - **Thinking** — when enabled on the server *and* switched on in the page, streams the model's
   `reasoning_content` into per-call diagnostic panels. Thinking is ephemeral and unverified: it
   is never added to the answer, trace, citations, session state, logs, or KB exports, and the
@@ -87,8 +89,9 @@ responses remain `no-store`. An already-open tab just needs a reload.
   `nosniff`, `DENY` framing and `no-referrer`. Request bodies and message lengths are bounded
   (message up to 8,000 characters, body 64 KiB, `top_k` 1–50); unexpected errors return a generic
   message and secrets are never exposed in capabilities or events.
-- v1 scope is Serving only: chat/query, stats, sessions and toggles. Learning, KB export/import
-  and review mutations are intentionally CLI-only (they close or replace embedded storage).
+- v1 scope is Serving only: chat/query, stats, sessions and toggles. Learning (including
+  Information Pack learn/remove/reset), KB export/import and review mutations are intentionally
+  CLI-only (they close or replace embedded storage).
 - Library entry point: `VirtualCA.ask_stream()` yields typed `AgentEvent`s (`turn_started`,
   `stage`, `thinking`, `llm_call`, `answer_delta`, `answer_reset`, `tool_call`, `tool_result`,
   `verification`, `stm_update`, `warning`, `error`, `done`); `ask()` and `ask_stream()` accept

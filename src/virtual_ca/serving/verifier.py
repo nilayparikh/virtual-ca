@@ -309,6 +309,29 @@ def verify_answer(
         )
     checks["strict_uid"] = strict_uid_ok
 
+    # --- 1b. Supplement attribution ------------------------------------
+    supplement_failures: list[VerificationFailure] = []
+    for uid in cited_uids:
+        block = block_by_uid.get(uid)
+        if block is None:
+            continue
+        is_supplement = block.track != "statutory" or block.entity_type == "info_unit"
+        if not is_supplement:
+            continue
+        if block.track not in ("mandatory", "developmental") or not block.pack_id:
+            supplement_failures.append(
+                VerificationFailure(
+                    code="unattributed_supplement",
+                    message=(
+                        "cited supplemental block lacks mandatory/developmental track "
+                        "or pack_id metadata"
+                    ),
+                    detail=uid,
+                )
+            )
+    failures.extend(supplement_failures)
+    checks["supplement_attribution"] = not supplement_failures
+
     # --- 2. Plain-text statutory mentions ------------------------------
     extraction = extract_citations(body)
     mention_entities = _mentioned_entities(extraction)

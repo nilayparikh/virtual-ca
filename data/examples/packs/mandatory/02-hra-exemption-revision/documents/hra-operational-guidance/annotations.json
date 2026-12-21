@@ -1,0 +1,56 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:19",
+      "relation": "supplements",
+      "quote": "house rent allowance claims before deducting tax on salary"
+    },
+    {
+      "target_uid": "ITR_2026:RULE:205",
+      "relation": "operationalizes",
+      "quote": "the rent paid during the tax year exceeds ₹150,000"
+    },
+    {
+      "target_uid": "ITR_2026:FORM:124",
+      "relation": "references",
+      "quote": "retain the rent receipts or lease agreement"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:392",
+      "relation": "operationalizes",
+      "quote": "withholding tax under section 392"
+    }
+  ],
+  "facts": [
+    {
+      "key": "hra.rent_receipt_threshold",
+      "value": 150000,
+      "unit": "INR",
+      "quote": "the rent paid during the tax year exceeds ₹150,000",
+      "anchors": [
+        "ITR_2026:RULE:205",
+        "ITR_2026:FORM:124"
+      ]
+    },
+    {
+      "key": "hra.metro_exemption_rate",
+      "value": 50,
+      "unit": "percent",
+      "quote": "up to 50% of salary for employees in metro locations",
+      "anchors": [
+        "ITA_2025:SEC:19",
+        "ITA_2025:SEC:392"
+      ]
+    },
+    {
+      "key": "hra.non_metro_exemption_rate",
+      "value": 45,
+      "unit": "percent",
+      "quote": "45% of salary elsewhere",
+      "anchors": [
+        "ITA_2025:SEC:19",
+        "ITA_2025:SEC:392"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "pack_id": "HRA_EXEMPTION",
+  "revision": "v2",
+  "track": "mandatory",
+  "title": "HRA exemption and salary-TDS claim procedure (illustrative, revision v2)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Replacement HRA procedure: higher evidence threshold and revised non-metro rate for testing whole-pack replacement.",
+  "statute_codes": [
+    "ITA_2025",
+    "ITR_2026"
+  ],
+  "documents": [
+    {
+      "document_id": "hra-operational-guidance",
+      "title": "HRA exemption claim procedure (illustrative) - v2",
+      "docling": "documents/hra-operational-guidance/document.json",
+      "annotations": "documents/hra-operational-guidance/annotations.json"
+    }
+  ]
+}

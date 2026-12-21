@@ -21,15 +21,16 @@ directory or `.zip` package — no source documents needed on the target and **n
 **What the package contains:** the export manifest `kb_meta.json` (format/schema/package/
 ChromaDB versions, collection name, embedding dimension/model, LLM model, counts), `chroma/`
 (stored vectors), `graph.json`, `fts.db` (chunks + FTS5, document registry, learning ledger,
-review queue, LLM response cache), optional `sessions.db` when `--sessions` is passed, and
-nothing else.
+review queue, LLM response cache, mandatory/developmental pack registry), optional `sessions.db`
+when `--sessions` is passed, and nothing else. Learned information packs, their graph
+nodes/edges and vectors travel with the KB; `pack reset` works after import.
 
 The manifest is a simple JSON file recording the configuration expected at import time:
 
 ```json
 {
   "format_version": 1,
-  "schema_version": 1,
+  "schema_version": 2,
   "package_version": "0.1.0",
   "chromadb_version": "1.5.9",
   "created_at": "2026-12-19T00:00:00Z",
@@ -45,6 +46,7 @@ The manifest is a simple JSON file recording the configuration expected at impor
     "learning_items": 2654,
     "review_items": 383,
     "llm_cache": 1201,
+    "info_packs": 0,
     "vectors": 13909,
     "nodes": 15768,
     "edges": 16318,

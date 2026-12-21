@@ -711,6 +711,11 @@ def _chapter_uid_for(
 
 
 def _load_bundle_documents(bundle_path: Path, statute_override: str | None) -> list[SourceDocument]:
+    if bundle_path.is_dir() and (bundle_path / "pack.json").is_file():
+        raise BundleLoadError(
+            f"{bundle_path} is an Information Pack (pack.json); learn it with "
+            "'virtual-ca pack learn' instead of 'virtual-ca learn'"
+        )
     loader = SourceBundleLoader(statute_override=statute_override)
     if bundle_path.is_dir():
         return loader.load_directory(bundle_path)

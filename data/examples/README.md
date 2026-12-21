@@ -7,6 +7,13 @@ Local offline post-Docling bundles live here (git-ignored). See the root README 
 - [Prepare documents](../../README.md#prepare-documents) — bundle layout, accepted inputs,
   reserved example tree, and bundle hygiene.
 
+## Information Pack examples
+
+Tracked synthetic test fixtures for mandatory/developmental learning live in
+[`packs/`](packs/README.md) (7 packs, 6 unique `pack_id`s). See [`PLAN.md`](../../PLAN.md) for the
+pack format, generic learning pipeline, CLI, and hard-reset design. These fixtures are illustrative
+only and are not legal or tax advice.
+
 ## Optional `metadata.json`
 
 ```json

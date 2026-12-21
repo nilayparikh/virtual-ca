@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "pack_id": "REBATE_MARGINAL_RELIEF",
+  "revision": "v1",
+  "track": "developmental",
+  "title": "Rebate and marginal relief update (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative rebate amount and marginal-relief threshold designed to be replaced by future pack revisions.",
+  "statute_codes": [
+    "ITA_2025"
+  ],
+  "documents": [
+    {
+      "document_id": "rebate-marginal-relief",
+      "title": "Rebate and marginal relief update (illustrative)",
+      "docling": "documents/rebate-marginal-relief/document.json",
+      "annotations": "documents/rebate-marginal-relief/annotations.json"
+    }
+  ]
+}

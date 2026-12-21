@@ -53,6 +53,7 @@ CORE_COUNT_KEYS: tuple[str, ...] = (
     "learning_items",
     "review_items",
     "llm_cache",
+    "info_packs",
     "sessions",
 )
 
@@ -63,6 +64,7 @@ _FTS_TABLES: dict[str, str] = {
     "learning_items": "learning_items",
     "review_items": "review_queue",
     "llm_cache": "llm_cache",
+    "info_packs": "info_packs",
 }
 
 _REQUIRED_FTS_TABLES = frozenset(
@@ -74,6 +76,7 @@ _REQUIRED_FTS_TABLES = frozenset(
         "learning_items",
         "review_queue",
         "llm_cache",
+        "info_packs",
     }
 )
 

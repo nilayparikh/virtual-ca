@@ -1,0 +1,62 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:404",
+      "relation": "references",
+      "quote": "confirm whether the assessee is liable to pay advance tax under the statutory conditions"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:408",
+      "relation": "operationalizes",
+      "quote": "the illustrative instalments are 15% by 15 June, 45% by 15 September, 75% by 15 December and 100% by 15 March"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:424",
+      "relation": "references",
+      "quote": "computes interest under sections 424 and 425"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:425",
+      "relation": "references",
+      "quote": "computes interest under sections 424 and 425"
+    }
+  ],
+  "facts": [
+    {
+      "key": "advance_tax.instalment_1_rate",
+      "value": 15,
+      "unit": "percent",
+      "quote": "15% by 15 June",
+      "anchors": [
+        "ITA_2025:SEC:408"
+      ]
+    },
+    {
+      "key": "advance_tax.instalment_2_rate",
+      "value": 45,
+      "unit": "percent",
+      "quote": "45% by 15 September",
+      "anchors": [
+        "ITA_2025:SEC:408"
+      ]
+    },
+    {
+      "key": "advance_tax.instalment_3_rate",
+      "value": 75,
+      "unit": "percent",
+      "quote": "75% by 15 December",
+      "anchors": [
+        "ITA_2025:SEC:408"
+      ]
+    },
+    {
+      "key": "advance_tax.instalment_4_rate",
+      "value": 100,
+      "unit": "percent",
+      "quote": "100% by 15 March",
+      "anchors": [
+        "ITA_2025:SEC:408"
+      ]
+    }
+  ]
+}

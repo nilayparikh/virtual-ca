@@ -5,6 +5,7 @@ from virtual_ca.storage.local.fts import SQLiteFTSStore, sanitize_fts_query
 from virtual_ca.storage.local.ledger import SQLiteLearningLedger
 from virtual_ca.storage.local.llm_cache import SQLiteLLMCache
 from virtual_ca.storage.local.networkx import GraphPersistenceError, NetworkXGraphStore
+from virtual_ca.storage.local.packs import SQLitePackRegistry
 from virtual_ca.storage.local.registry import SQLiteDocumentRegistry
 from virtual_ca.storage.local.sessions import InMemorySessionStore, SQLiteSessionStore
 from virtual_ca.storage.local.sqlite_db import SQLiteDatabase
@@ -33,6 +34,7 @@ __all__ = [
     "SQLiteFTSStore",
     "SQLiteLLMCache",
     "SQLiteLearningLedger",
+    "SQLitePackRegistry",
     "SQLiteSessionStore",
     "export_kb",
     "import_kb",

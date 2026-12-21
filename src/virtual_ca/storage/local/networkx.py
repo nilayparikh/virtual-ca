@@ -382,6 +382,17 @@ class NetworkXGraphStore:
                 counts[label] = counts.get(label, 0) + 1
         return counts
 
+    def list_node_uids(self, labels: Collection[str] | None = None) -> list[str]:
+        """List node UIDs, optionally filtered by label (cleanup helper)."""
+        wanted = set(labels) if labels is not None else None
+        with self._lock:
+            result: list[str] = []
+            for uid, attrs in self._graph.nodes(data=True):
+                if wanted is not None and attrs.get("label") not in wanted:
+                    continue
+                result.append(str(uid))
+        return sorted(result)
+
     def clear(self) -> None:
         with self._lock:
             self._graph = nx.MultiDiGraph()

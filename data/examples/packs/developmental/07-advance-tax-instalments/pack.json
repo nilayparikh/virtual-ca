@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "pack_id": "ADVANCE_TAX_INSTALMENTS",
+  "revision": "v1",
+  "track": "developmental",
+  "title": "Advance-tax instalment schedule (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative fast-moving advance-tax instalment schedule with cumulative rates and interest cross-links.",
+  "statute_codes": [
+    "ITA_2025"
+  ],
+  "documents": [
+    {
+      "document_id": "advance-tax-instalments",
+      "title": "Advance-tax instalment schedule (illustrative)",
+      "docling": "documents/advance-tax-instalments/document.json",
+      "annotations": "documents/advance-tax-instalments/annotations.json"
+    }
+  ]
+}

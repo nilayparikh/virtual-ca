@@ -28,10 +28,10 @@ model-independent lower bound for the live 2,560-dim `qwen3-embedding-4b` embedd
 
 | Check | Result |
 |---|---|
-| `pytest` (unit + integration + eval tests) | **544 passed, 2 skipped** (546 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
+| `pytest` (unit + integration + eval tests) | **579 passed, 2 skipped** (581 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
 | `ruff check .` | All checks passed |
-| `ruff format --check .` | 156 files already formatted |
-| `mypy` (strict, `src/`) | Success: no issues in 57 source files |
+| `ruff format --check .` | 177 files already formatted |
+| `mypy` (strict, `src/`) | Success: no issues in 65 source files |
 | Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
 | Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; keys redacted |
@@ -52,7 +52,12 @@ SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. UI tests cove
 `max_tokens` sizing/clamping/cache-key, agent budget forwarding + `trace.usage` token totals,
 capabilities/default/override/validation, static model/token/text-size/budget markup, and the safe
 markdown renderer (GFM pipe tables with alignment/escaped pipes/inline citations, blockquotes, and
-nested lists). The frontend is zero-build static files (no Node toolchain in CI).
+nested lists). The frontend is zero-build static files (no Node toolchain in CI). Mandatory/
+developmental Information Packs add 32 tests covering pack directory/zip loading and safety,
+generic Docling unitization + tables, annotation quote/anchor/fact-grounding validation, whole-pack
+replacement with rollback, embedding degradation, per-track/full hard reset with orphan sweep and
+session-memory pruning, KB export/import round-trip, serving authority/rendering/tools/verifier,
+and all `pack` CLI flows (using the seven fixtures in `data/examples/packs/`).
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 

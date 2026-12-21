@@ -265,6 +265,53 @@ discover → fingerprint (SHA-256) → load SourceDocument → table_classifier_
     `delete_by_doc` for the document's stale chunks before re-committing, and unchanged
     SHA-256 + signature skips entirely (0 LLM calls).
 
+### 3.5 Supplementary Information Packs (mandatory / developmental)
+
+In addition to statutory Acts/Rules, supplementary knowledge can be learned as **Information
+Packs** via a separate generic, deterministic path (`virtual-ca pack ...`). Packs never create,
+edit or delete statutory nodes and never create statutory stubs. There are no effective-date
+semantics in this scope: a pack is identified by `pack_id`, and learning another pack with the
+same `pack_id` replaces the whole previous pack.
+
+- **Tracks / authority:** `mandatory` and `developmental` (both below all statutory primary
+  tiers; `mandatory` ranks above `developmental`). Mandatory packs must anchor to at least one
+  existing statutory UID; developmental packs may be content-only with a warning.
+- **Input:** one directory or safe `.zip` containing `pack.json` (strict schema: `format_version:
+  1`, `pack_id`, optional `revision` label, `track`, `title`, `issuer`, `summary`,
+  `statute_codes`, `documents`) and per-document `document.json` (DoclingDocument raw or wrapped)
+  plus optional `annotations.json` (`links[]` with `target_uid`, generic `relation`, `quote`,
+  optional `unit_heading`; `facts[]` with `key`, JSON `value`, optional `unit`, `quote`,
+  `anchors[]`). Markdown-only packs are rejected; paths are traversal/symlink-safe.
+- **Fingerprint / replacement:** SHA-256 over canonical `pack.json` plus referenced document and
+  annotation bytes. Same `pack_id` + same fingerprint = no-op; different fingerprint = full
+  replace (staged rollback preserves the previous pack on commit failure). Track cannot change
+  for an existing `pack_id` without removal first. No new prompt is used.
+- **Generic pipeline:** Docling reading order is unitized by headings/titles/blocks and tables
+  into generic text/table units (no statutory segmenters/extractors/tax furniture logic).
+  Annotation quotes resolve to exactly one unit; facts must be grounded in their quote (numeric
+  or literal); anchors must exist in the statutory graph. Each pack gets `InfoPack` and
+  `InfoUnit` graph nodes (`CONTAINS` and `SUPPLEMENTS` edges), `info_unit` retrieval chunks
+  (`unit_kind` text/table/fact; `statute_code` is null), generic contextual headers and
+  embeddings (embedding failure degrades to FTS-only with a warning).
+- **Pack UIDs:** `PACK:<PACK_ID>` (pack), `PACK:<PACK_ID>:UNIT:<slug>` (unit),
+  `PACK:<PACK_ID>:FACT:<fact_key>` (fact). `doc_id` is derived from
+  `pack_id + document_id + document hash`; pack documents live in the pack registry record
+  (`info_packs` table, `SCHEMA_VERSION=2`), not in the statutory document registry.
+- **Removal / hard reset:** `pack remove <pack_id>` and `pack reset [--track ...]` delete the
+  pack's graph nodes/edges, FTS chunks, vectors and registry rows (full reset also sweeps orphan
+  `info_unit` / `InfoPack` / `InfoUnit` artifacts), leaving statutory data and LLM cache untouched
+  and pruning stale pack UIDs from session working memory. Full reset restores the exact
+  statutory baseline counts. Real remove/reset require `--yes`; `--dry-run` previews.
+- **Serving:** active packs are retrieved automatically. Statutory hits expand incoming
+  `SUPPLEMENTS` edges (decay 0.85) and hybrid search can directly match pack units; context and
+  tool payloads carry `track`, `pack_id`, `revision`, `issuer`, `unit_kind`, `fact_key` and
+  `anchors`. Prompts present pack content as supplemental (statutory text wins on conflict;
+  mandatory preferred over developmental). The deterministic verifier requires cited
+  supplemental blocks to carry mandated track + `pack_id` metadata
+  (`unattributed_supplement` failure otherwise).
+- **KB transfer:** package export/import includes `info_packs`, pack chunks/vectors and graph
+  nodes/edges; `FTS`/Chroma hard filters add deterministic `track` and `pack_id` keys.
+
 ---
 
 ## 4. Long-Term Memory (LTM)
@@ -287,7 +334,8 @@ server, Docker container, or separate serving process.
 
 **Vertices:** `Statute`, `Chapter`, `Section`, `SubSection` (`kind` ∈ `sub_section | proviso |
 explanation | clause`), `Rule`, `Form`, `CircularOrNotification`, `Schedule`, `Concept`,
-`MemoryNote` (`kind` ∈ `summary | mapping_explanation | table_fact`).
+`MemoryNote` (`kind` ∈ `summary | mapping_explanation | table_fact`), plus pack nodes
+`InfoPack` and `InfoUnit` (see §3.5).
 
 Provenance props (where applicable): `stub`, `has_full_text`, `method`
 (`deterministic|llm`), `confidence`, `learn_run_id`, `source_doc_id`, `source_page`, `model`,
@@ -308,6 +356,10 @@ Provenance props (where applicable): `stub`, `has_full_text`, `method`
 | `SUMMARIZES` | MemoryNote → Section/Rule/Form/Chapter/Schedule/Concept/Statute | `kind` |
 | `TAGGED_WITH` | statutory node/MemoryNote → Concept | `confidence`, `evidence` |
 | `RELATES_TO` | Concept → Concept | `relation`, `weight` |
+| `SUPPLEMENTS` | InfoUnit (unit or fact) → statutory node | `relation`, `quote`/`evidence`, `pack_id`, `track`, optional `fact_key` |
+
+Pack nodes also use `CONTAINS` (`InfoPack → InfoUnit`). Pack UIDs:
+`PACK:<PACK_ID>`, `PACK:<PACK_ID>:UNIT:<slug>`, `PACK:<PACK_ID>:FACT:<fact_key>`.
 
 **UIDs:** `{STATUTE}:{TYPE}:{NORMALIZED_ID}` with `CH, SEC, SUB, PROV, EXPL, RULE, FORM, CIRC,
 NOTIF, SCH, TABLE, MEM`; global concepts `CONCEPT:<slug>`; examples: `ITA_2025:SEC:123`,
@@ -317,16 +369,20 @@ suffixes (`2A`, `80C`, `194J`, `12AB`), moves bracket annotations to `remarks`.
 
 ### 4.3 Unified retrieval units (`statutory_chunks`)
 
-- `uid` PK, `doc_id`, `statute_code`, `entity_type` (`section | subsection | proviso | explanation
-  | rule | form | circular | notification | schedule | table_fact | memory_note`),
-  `section_number`, `title`, `markdown_content`, `page_range`, `metadata` JSON (v2-chunk fields:
-  `context_header`, `parent_uid`, `hierarchy_path`, `has_full_text`, `mapping_type`,
-  `mapping_remarks`, `source_uids[]`, `memory_kind`, `applicability{...}`, boolean applicability
-  flags, `method`, `confidence`, `model`, `prompt_version`), `embedding` (2,560-dim float vector).
+- `uid` PK, `doc_id`, `statute_code` (nullable for pack units), `entity_type` (`section |
+  subsection | proviso | explanation | rule | form | circular | notification | schedule |
+  table_fact | memory_note | info_unit`), `section_number`, `title`, `markdown_content`,
+  `page_range`, `metadata` JSON (v2-chunk fields: `context_header`, `parent_uid`,
+  `hierarchy_path`, `has_full_text`, `mapping_type`, `mapping_remarks`, `source_uids[]`,
+  `memory_kind`, `applicability{...}`, boolean applicability flags, `method`, `confidence`,
+  `model`, `prompt_version`; pack-unit fields `track`, `pack_id`, `revision`, `issuer`,
+  `pack_title`, `unit_kind` (`text|table|fact`), `fact_key`, `fact_value`, `fact_unit`,
+  `anchors[]`), `embedding` (2,560-dim float vector).
 - **Local mapping:** canonical chunk rows + FTS5 BM25 index in SQLite `fts.db`; embeddings in the
   embedded Chroma collection (`VECTOR_COLLECTION_NAME=statutory_chunks`, cosine, precomputed
   2,560-dim vectors); graph in NetworkX `graph.json`.
-- **Hard filters (deterministic only):** `statute_code`, `entity_type`, `doc_id`.
+- **Hard filters (deterministic only):** `statute_code`, `entity_type`, `doc_id`, `track`,
+  `pack_id`.
 - **Soft boost (LLM-derived, never hard filter):** `regime`, `taxpayer_category`,
   `assessment_year`; applied post-retrieval in RRF/authority reranking (Python).
 
@@ -419,9 +475,10 @@ memory update → persist. `--reset-session`; TTL pruning.
 4. **RRF + expansion + hydration + context assembly:** RRF k=60; 1-hop expansion of top-K hits;
    child hits hydrate parent Section/SubSection + sibling provisos/explanations; dedupe by `uid`;
    authority order **Current Act (2025/2026) → Mapped Prior Act (1961/1962) → Rules → Forms →
-   Circulars/Notifications → Schedules/Remarks → Memory notes**; relevance within tier; context
-   budget `CONTEXT_MAX_CHARS=24000`; every block carries provenance, contextual header,
-   mapping remarks, `has_full_text`.
+   Circulars/Notifications → Schedules/Remarks → Mandatory packs → Developmental packs → Memory
+   notes**; relevance within tier; context budget `CONTEXT_MAX_CHARS=24000`; every block carries
+   provenance, contextual header, mapping remarks, `has_full_text` (pack blocks also carry
+   `track`, `pack_id`, `revision`, `issuer`, `unit_kind`, `fact_key`, `anchors`).
 5. **Deterministic self-verification gate (no LLM):**
    - **Strict `[uid]`:** every `[uid]` exists in retrieved/hydrated/1-hop-expanded context blocks.
    - **Plain-text statutory mentions:** must be in the union of context-block UIDs, 1-hop graph
@@ -432,6 +489,10 @@ memory update → persist. `--reset-session`; TTL pruning.
    - **Stub disclosure:** reliance on `has_full_text=false` ⇒ must state full text not loaded
      (e.g., *"Mapped from 1961 Act Section X (full 1961 statutory text not yet loaded in KB)"*);
      missing ⇒ hard fail.
+   - **Supplement attribution:** every cited supplemental block (`track=mandatory|developmental`,
+     `entity_type=info_unit`) must carry `track` + `pack_id` metadata; otherwise
+     `unattributed_supplement` hard fail. Prompts present pack content as supplemental; statutory
+     text wins on conflict.
    - **Groundedness:** legal claims need ≥ 1 citation; absent evidence ⇒ refusal/insufficient info.
    - **No reasoning leakage.**
    - Soft warnings (no repair): regime/AY mismatch, prior-law-only reliance when current exists.
@@ -590,6 +651,8 @@ working; `ui` imports the web runner lazily and prints an install hint.
 
 Deferred: `structure_repair_v1`, FAQ/concept-note generation. The streaming API and local web UI
 add **no prompts and no pipeline stages** — they reuse the same six prompts and Serving loop.
+Information Pack learning (§3.5) is deterministic and adds no prompt; the six serving/learning
+prompts above remain the total inventory.
 
 ---
 
@@ -623,13 +686,21 @@ virtual-ca stats [--json]
 virtual-ca review [--json]
 virtual-ca export-kb <dest-dir-or.zip> [--sessions|--no-sessions] [--json]
 virtual-ca import-kb <source-dir-or.zip> [--force] [--dry-run] [--json]
+virtual-ca pack validate <dir-or-zip> [--json]
+virtual-ca pack learn <dir-or-zip> [--dry-run] [--report PATH] [--json]
+virtual-ca pack list [--track mandatory|developmental] [--json]
+virtual-ca pack show <pack_id> [--json]
+virtual-ca pack remove <pack_id> [--yes] [--dry-run] [--json]
+virtual-ca pack reset [--track mandatory|developmental] [--yes] [--dry-run] [--json]
 virtual-ca ui [--host HOST] [--port PORT] [--open] [--allow-thinking] [--allow-remote]
 ```
 
 Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.ask_stream()`, `.session()`,
-`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()`; `.ask()`/`.ask_stream()` accept
-optional `thinking_budget_tokens` (forwarded to the gateway as `reasoning_budget_tokens`);
-direct `LearningAgent`, `ServingAgent` for tests. `--json` = Pydantic-serialized responses.
+`.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()`, `.validate_pack()`,
+`.learn_pack()`, `.list_packs()`, `.get_pack()`, `.remove_pack()`, `.reset_packs()`;
+`.ask()`/`.ask_stream()` accept optional `thinking_budget_tokens` (forwarded to the gateway as
+`reasoning_budget_tokens`); direct `LearningAgent`, `ServingAgent`, `PackAgent` for tests.
+`--json` = Pydantic-serialized responses.
 `ui` requires the optional `[web]` extra and serves the static browser app; non-loopback hosts
 need `--allow-remote`.
 

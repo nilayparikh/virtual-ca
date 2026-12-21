@@ -1,0 +1,119 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Salary TDS employer compliance checklist (illustrative)",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "tds-salary-compliance.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      },
+      {
+        "$ref": "#/texts/7"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Monthly withholding",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "Before paying salary, the employer should obtain the employee's claim statement and estimate the tax deductible under section 392 after allowing eligible claims. Deduct tax at the applicable rate and deposit it with the Government within the time allowed under the rules.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Statements and certificates",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "For each quarter, file the salary TDS statement in Form 138 and furnish the employee certificate in Form 130 showing tax deducted and deposited. Reconcile the statement figures with the challan and payroll records before filing.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "section_header",
+      "text": "Corrections and defaults",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "text",
+      "text": "If a deduction is missed or deposited late, correct the statement, pay the tax and any interest, and record the reason in the compliance register. Do not adjust an employee shortfall by increasing a later deduction without a fresh claim review.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "section_header",
+      "text": "Records",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "text",
+      "text": "Keep the claim evidence, challan copies, statements and certificates together for each quarter so that the annual payroll reconciliation can be completed without reconstructing the trail.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ]
+}

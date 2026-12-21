@@ -41,9 +41,29 @@ The Serving Agent queries the local knowledge base. Check the knowledge base fir
 `get_chunk`; typical 1–2 LLM calls) → RRF fusion + soft applicability boost + graph expansion +
 small-to-big hydration + authority-ordered context → deterministic verification (strict `[uid]`
 citations, plain-text mentions, split/merged/omitted mapping flags, stub `has_full_text=false`
-disclosure, groundedness) → one-shot answer repair only on hard failure → grounded answer with
-citations and `VerificationReport`. A single post-turn call updates taxpayer profile slots and
-the rolling summary; working memory is updated deterministically.
+disclosure, supplement attribution, groundedness) → one-shot answer repair only on hard failure →
+grounded answer with citations and `VerificationReport`. A single post-turn call updates taxpayer
+profile slots and the rolling summary; working memory is updated deterministically.
+
+**Mandatory/developmental information packs:** when packs are learned (`virtual-ca pack learn`),
+`query`/`ask`/`chat` retrieve them automatically alongside statutory content. Supplemental pack
+units can match hybrid search directly or be pulled in by statutory anchors via `SUPPLEMENTS`
+edges. Context blocks and tool payloads carry `track`, `pack_id`, `revision`, `issuer`,
+`unit_kind`, `fact_key` and `anchors`, and authority ordering is:
+
+```text
+current_act → prior_act → rules → forms → circulars → schedules
+→ mandatory → developmental → memory
+```
+
+Pack blocks are supplementary, never statute: the Serving Agent is instructed to present them as
+supplemental, cite their exact `[uid]`, prefer statutory text on conflict, and prefer mandatory
+over developmental guidance when both overlap. The deterministic verifier checks that every cited
+supplemental block carries mandatory/developmental track + `pack_id` metadata. `virtual-ca stats`
+reports `info_packs`, `mandatory_packs`, `developmental_packs`, `info_pack_units`,
+`info_pack_facts` and `info_units`. `VirtualCA` exposes `.learn_pack()`, `.validate_pack()`,
+`.list_packs()`, `.get_pack()`, `.remove_pack()` and `.reset_packs()`; after `pack
+remove`/`pack reset`/replacement, stale pack UIDs are pruned from session working memory.
 
 **Run the Serving Agent from Python:**
 

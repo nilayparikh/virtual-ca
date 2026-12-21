@@ -62,14 +62,16 @@ _EXPANSION_EDGE_PRIORITY = {
     "SUMMARIZES": 1,
     "IMPLEMENTED_BY": 2,
     "PRESCRIBES": 3,
-    "CONTAINS": 4,
-    "CROSS_REFERENCES": 5,
+    "SUPPLEMENTS": 4,
+    "CONTAINS": 5,
+    "CROSS_REFERENCES": 6,
 }
 _EXPANSION_EDGE_DECAY = {
     "MAPS_FROM": 0.8,
     "SUMMARIZES": 0.75,
     "IMPLEMENTED_BY": 0.65,
     "PRESCRIBES": 0.65,
+    "SUPPLEMENTS": 0.85,
     "CONTAINS": 0.6,
     "CROSS_REFERENCES": 0.45,
 }
@@ -150,7 +152,7 @@ _QUERY_SYNONYMS = {
 }
 
 _NEIGHBORHOOD_INCLUDES = frozenset(
-    {"provisos", "subsections", "rules", "forms", "xrefs", "notes", "mapping"}
+    {"provisos", "subsections", "rules", "forms", "xrefs", "notes", "mapping", "supplements"}
 )
 
 
@@ -751,6 +753,14 @@ class RetrievalEngine:
             "ranked_uids": ranked_uids,
             "candidate_count": len(blocks_by_uid),
             "block_count": len(ordered_blocks),
+            "active_packs": [
+                {
+                    "pack_id": record.pack_id,
+                    "track": record.track,
+                    "revision": record.revision,
+                }
+                for record in self._storage.packs.list()
+            ],
         }
         return RetrievalResult(
             question=question,
@@ -973,6 +983,7 @@ class RetrievalEngine:
             "PRESCRIBES": "forms",
             "CROSS_REFERENCES": "xrefs",
             "SUMMARIZES": "notes",
+            "SUPPLEMENTS": "supplements",
         }
         wanted_edges: set[str] = {
             edge_type for edge_type, category in edge_categories.items() if category in categories
@@ -986,6 +997,13 @@ class RetrievalEngine:
                     "relation": edge.edge_type.lower(),
                     "edge_type": edge.edge_type,
                 }
+                if edge.edge_type == "SUPPLEMENTS":
+                    raw_relation = edge.properties.get("relation")
+                    if isinstance(raw_relation, str):
+                        relation_payload["relation"] = raw_relation
+                    pack_id = edge.properties.get("pack_id")
+                    if isinstance(pack_id, str):
+                        relation_payload["pack_id"] = pack_id
                 if edge.edge_type == "MAPS_FROM":
                     mapping_type, remarks, raw_reference = _mapping_payload_from_edge(edge)
                     relation_payload.update(

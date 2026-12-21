@@ -1,0 +1,119 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "Return filing and electronic verification procedure (illustrative)",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "efiling-procedure.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      },
+      {
+        "$ref": "#/texts/7"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Purpose",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "This illustrative mandatory procedure supports the existing return-filing framework and describes the steps a filing desk follows before and after submitting a return. It does not create or change any filing obligation.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "section_header",
+      "text": "Filing sequence",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "text",
+      "text": "First confirm the applicable return form and eligibility under the rules. Then validate the pre-filled data, attach the required schedules and pay any remaining tax, interest or fee through a permitted electronic mode. Finally submit the return and complete electronic verification within 30 days of submission using the prescribed person and manner.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "section_header",
+      "text": "Verification and records",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "text",
+      "text": "After submission, record the acknowledgement number and retain the work papers used for income, deduction and tax calculations for the statutory retention period. A return is not treated as complete for this checklist until the acknowledgement and verification evidence are stored.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "section_header",
+      "text": "Escalation",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/7",
+      "label": "text",
+      "text": "If verification fails or the portal rejects a schedule, correct the defect, re-submit the affected part where permitted, and log the action in the filing register. Where the defect affects tax payable, recompute the liability before closing the task.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ]
+}

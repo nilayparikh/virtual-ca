@@ -44,6 +44,9 @@ chroma/
 data/examples/*
 !data/examples/README.md
 !data/examples/.gitkeep
+# Track illustrative mandatory/developmental information packs (small synthetic test fixtures).
+!data/examples/packs/
+!data/examples/packs/**
 # Track only layout docs/placeholders for the known bundle tree; all data stays ignored.
 !data/examples/income-tax-bare-2025-india/
 data/examples/income-tax-bare-2025-india/*

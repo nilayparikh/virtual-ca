@@ -16,7 +16,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS chunks (
@@ -111,6 +111,28 @@ CREATE TABLE IF NOT EXISTS llm_cache (
     response_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS info_packs (
+    pack_id TEXT PRIMARY KEY,
+    track TEXT NOT NULL,
+    title TEXT NOT NULL,
+    revision TEXT,
+    issuer TEXT,
+    summary TEXT,
+    fingerprint TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    statute_codes_json TEXT NOT NULL,
+    documents_json TEXT NOT NULL,
+    unit_count INTEGER NOT NULL DEFAULT 0,
+    fact_count INTEGER NOT NULL DEFAULT 0,
+    anchor_count INTEGER NOT NULL DEFAULT 0,
+    chunk_uids_json TEXT NOT NULL,
+    node_uids_json TEXT NOT NULL,
+    learn_run_id TEXT,
+    learned_at TEXT NOT NULL,
+    metadata_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_info_packs_track ON info_packs(track);
 """
 
 

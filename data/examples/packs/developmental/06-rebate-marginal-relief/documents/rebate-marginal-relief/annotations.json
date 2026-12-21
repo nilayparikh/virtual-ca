@@ -1,0 +1,39 @@
+{
+  "links": [
+    {
+      "target_uid": "ITA_2025:SEC:155",
+      "relation": "references",
+      "quote": "The rebate is allowed in computing income-tax as provided by the statute."
+    },
+    {
+      "target_uid": "ITA_2025:SEC:156",
+      "relation": "operationalizes",
+      "quote": "the maximum rebate for an eligible resident individual is ₹60,000"
+    },
+    {
+      "target_uid": "ITA_2025:SEC:156",
+      "relation": "elaborates",
+      "quote": "the illustrative marginal relief limits the additional tax to the amount by which total income exceeds ₹1,200,000"
+    }
+  ],
+  "facts": [
+    {
+      "key": "rebate.max_amount_individual",
+      "value": 60000,
+      "unit": "INR",
+      "quote": "the maximum rebate for an eligible resident individual is ₹60,000",
+      "anchors": [
+        "ITA_2025:SEC:156"
+      ]
+    },
+    {
+      "key": "rebate.marginal_relief_threshold",
+      "value": 1200000,
+      "unit": "INR",
+      "quote": "Where total income marginally exceeds the rebate threshold of ₹1,200,000",
+      "anchors": [
+        "ITA_2025:SEC:156"
+      ]
+    }
+  ]
+}

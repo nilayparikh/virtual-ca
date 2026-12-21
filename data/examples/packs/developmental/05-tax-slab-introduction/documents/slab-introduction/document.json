@@ -1,0 +1,191 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "New-regime income-tax slab introduction (illustrative)",
+  "origin": {
+    "mimetype": "application/json",
+    "filename": "slab-introduction.synthetic.json"
+  },
+  "body": {
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/tables/0"
+      },
+      {
+        "$ref": "#/texts/5"
+      },
+      {
+        "$ref": "#/texts/6"
+      }
+    ]
+  },
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "section_header",
+      "text": "Background",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "text",
+      "text": "This synthetic developmental pack introduces a simplified slab table for testing pack learning. It is illustrative only and is not the statutory rate schedule. The charge of income-tax remains governed by the statute.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "text",
+      "text": "The statutory rates and the new-regime conditions remain in the Income-tax Act, 2025.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "section_header",
+      "text": "Illustrative slabs",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/4",
+      "label": "text",
+      "text": "The table below is the illustrative slab introduction for this test pack.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/5",
+      "label": "section_header",
+      "text": "Application notes",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    },
+    {
+      "self_ref": "#/texts/6",
+      "label": "text",
+      "text": "The illustrative first slab ends at ₹400,000. For total income up to ₹1,200,000, the illustrative structure applies a nil-rate band and the slab rates above it in sequence. The top illustrative rate is 30% for total income above ₹2,400,000. These notes operationalize the slab table for this test pack and do not override the statute.",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "self_ref": "#/tables/0",
+      "label": "table",
+      "prov": [
+        {
+          "page_no": 1
+        }
+      ],
+      "data": {
+        "num_rows": 8,
+        "num_cols": 2,
+        "orientation": "rot_0",
+        "grid": [
+          [
+            {
+              "text": "Total income slab"
+            },
+            {
+              "text": "Rate"
+            }
+          ],
+          [
+            {
+              "text": "Up to ₹400,000"
+            },
+            {
+              "text": "Nil"
+            }
+          ],
+          [
+            {
+              "text": "₹400,001 to ₹800,000"
+            },
+            {
+              "text": "5%"
+            }
+          ],
+          [
+            {
+              "text": "₹800,001 to ₹1,200,000"
+            },
+            {
+              "text": "10%"
+            }
+          ],
+          [
+            {
+              "text": "₹1,200,001 to ₹1,600,000"
+            },
+            {
+              "text": "15%"
+            }
+          ],
+          [
+            {
+              "text": "₹1,600,001 to ₹2,000,000"
+            },
+            {
+              "text": "20%"
+            }
+          ],
+          [
+            {
+              "text": "₹2,000,001 to ₹2,400,000"
+            },
+            {
+              "text": "25%"
+            }
+          ],
+          [
+            {
+              "text": "Above ₹2,400,000"
+            },
+            {
+              "text": "30%"
+            }
+          ]
+        ]
+      }
+    }
+  ]
+}

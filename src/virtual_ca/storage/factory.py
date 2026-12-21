@@ -13,6 +13,7 @@ from virtual_ca.storage.local.fts import SQLiteFTSStore
 from virtual_ca.storage.local.ledger import SQLiteLearningLedger
 from virtual_ca.storage.local.llm_cache import SQLiteLLMCache
 from virtual_ca.storage.local.networkx import NetworkXGraphStore
+from virtual_ca.storage.local.packs import SQLitePackRegistry
 from virtual_ca.storage.local.registry import SQLiteDocumentRegistry
 from virtual_ca.storage.local.sessions import SQLiteSessionStore
 from virtual_ca.storage.local.sqlite_db import SQLiteDatabase
@@ -22,6 +23,7 @@ from virtual_ca.storage.protocols import (
     GraphStore,
     LearningLedger,
     LLMCache,
+    PackRegistry,
     SessionStore,
     VectorStore,
 )
@@ -38,6 +40,7 @@ class Storage:
     ledger: LearningLedger
     llm_cache: LLMCache
     sessions: SessionStore
+    packs: PackRegistry
     _closers: list[Callable[[], None]] = field(default_factory=list, repr=False)
 
     def close(self) -> None:
@@ -71,6 +74,7 @@ def create_local_storage(
     registry = SQLiteDocumentRegistry(db)
     ledger = SQLiteLearningLedger(db)
     llm_cache = SQLiteLLMCache(db)
+    packs = SQLitePackRegistry(db)
     session_path = Path(sessions_db_path) if sessions_db_path is not None else root / "sessions.db"
     session_path.parent.mkdir(parents=True, exist_ok=True)
     sessions = SQLiteSessionStore(session_path)
@@ -82,6 +86,7 @@ def create_local_storage(
         ledger=ledger,
         llm_cache=llm_cache,
         sessions=sessions,
+        packs=packs,
         _closers=[sessions.close, db.close, graph.close, vector.close],
     )
 

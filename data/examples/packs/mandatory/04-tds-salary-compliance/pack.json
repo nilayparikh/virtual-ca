@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "pack_id": "TDS_SALARY_COMPLIANCE",
+  "revision": "v1",
+  "track": "mandatory",
+  "title": "Salary TDS employer compliance checklist (illustrative)",
+  "issuer": "Virtual CA illustrative examples",
+  "summary": "Illustrative monthly withholding, quarterly statement, certificate and correction checklist for salary TDS.",
+  "statute_codes": [
+    "ITA_2025",
+    "ITR_2026"
+  ],
+  "documents": [
+    {
+      "document_id": "tds-salary-compliance",
+      "title": "Salary TDS employer compliance checklist (illustrative)",
+      "docling": "documents/tds-salary-compliance/document.json",
+      "annotations": "documents/tds-salary-compliance/annotations.json"
+    }
+  ]
+}
