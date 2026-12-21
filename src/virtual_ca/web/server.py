@@ -108,8 +108,13 @@ class WebGuardMiddleware:
                 for name, value in _SECURITY_HEADERS:
                     if name.lower() not in existing:
                         raw_headers.append((name.encode("latin-1"), value.encode("latin-1")))
-                if path.startswith("/api/") and "cache-control" not in existing:
-                    raw_headers.append((b"cache-control", b"no-store"))
+                if "cache-control" not in existing:
+                    if path.startswith("/api/"):
+                        raw_headers.append((b"cache-control", b"no-store"))
+                    elif path.startswith("/static/"):
+                        # Revalidate bundled assets so UI updates are not masked by a
+                        # heuristically cached app.js/styles.css (ETag still yields 304).
+                        raw_headers.append((b"cache-control", b"no-cache"))
                 message["headers"] = raw_headers
             await send(message)
 

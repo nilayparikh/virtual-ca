@@ -25,6 +25,19 @@ const TOGGLE_DEFAULTS = {
 const TOGGLE_KEYS = Object.keys(TOGGLE_DEFAULTS);
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const STATUTE_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_ICON_SHAPES = {
+  copy: [
+    ['rect', { x: '9', y: '9', width: '13', height: '13', rx: '2', ry: '2' }],
+    ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }],
+  ],
+  check: [['polyline', { points: '20 6 9 17 4 12' }]],
+  download: [
+    ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+    ['polyline', { points: '7 10 12 15 17 10' }],
+    ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }],
+  ],
+};
 
 const STAGE_LABELS = {
   retrieval: 'Retrieving context',
@@ -193,6 +206,27 @@ function clearNode(node) {
   if (node) node.replaceChildren();
 }
 
+function svgIcon(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('class', `icon icon-${name}`);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  for (const [tag, attrs] of SVG_ICON_SHAPES[name] || []) {
+    const shape = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, value);
+    svg.appendChild(shape);
+  }
+  return svg;
+}
+
 function formatNumber(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';
@@ -357,6 +391,127 @@ function toast(message, duration = 3400) {
     dom.toast.hidden = true;
     state.toastTimer = 0;
   }, duration);
+}
+
+async function copyTextToClipboard(text) {
+  const value = String(text ?? '');
+  if (!value) throw new Error('Nothing to copy');
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (_err) {
+      /* fall back to the legacy selection path below */
+    }
+  }
+  if (typeof document.execCommand !== 'function') {
+    throw new Error('Clipboard access is unavailable');
+  }
+  const proxy = document.createElement('textarea');
+  proxy.className = 'clipboard-proxy';
+  proxy.value = value;
+  proxy.setAttribute('readonly', '');
+  proxy.setAttribute('aria-hidden', 'true');
+  proxy.tabIndex = -1;
+  const active = document.activeElement;
+  const previousFocus = active && typeof active.focus === 'function' ? active : null;
+  const selection = typeof document.getSelection === 'function' ? document.getSelection() : null;
+  const previousRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  document.body.appendChild(proxy);
+  let copied = false;
+  try {
+    proxy.focus({ preventScroll: true });
+    proxy.select();
+    proxy.setSelectionRange(0, value.length);
+    copied = Boolean(document.execCommand('copy'));
+  } catch (_err) {
+    copied = false;
+  }
+  proxy.remove();
+  if (selection) {
+    selection.removeAllRanges();
+    if (previousRange) selection.addRange(previousRange);
+  }
+  if (previousFocus) previousFocus.focus({ preventScroll: true });
+  if (!copied) throw new Error('Clipboard access was denied');
+}
+
+function markCopiedButton(button) {
+  if (!button) return;
+  const label = button.querySelector('.memo-action-label');
+  if (label && button.dataset.copyLabel === undefined) {
+    button.dataset.copyLabel = label.textContent || '';
+  }
+  if (button.dataset.copyAria === undefined) {
+    button.dataset.copyAria = button.getAttribute('aria-label') || '';
+  }
+  if (button.dataset.copyTitle === undefined) {
+    button.dataset.copyTitle = button.getAttribute('title') || '';
+  }
+  if (label) label.textContent = 'Copied';
+  button.classList.add('is-copied');
+  button.setAttribute('aria-label', 'Copied to clipboard');
+  if (button.dataset.copyTitle) button.setAttribute('title', 'Copied to clipboard');
+  if (button._copyResetTimer) window.clearTimeout(button._copyResetTimer);
+  button._copyResetTimer = window.setTimeout(() => {
+    button._copyResetTimer = 0;
+    if (!button.isConnected) return;
+    button.classList.remove('is-copied');
+    if (label && button.dataset.copyLabel !== undefined) {
+      label.textContent = button.dataset.copyLabel;
+    }
+    if (button.dataset.copyAria) button.setAttribute('aria-label', button.dataset.copyAria);
+    if (button.dataset.copyTitle) button.setAttribute('title', button.dataset.copyTitle);
+  }, 1800);
+}
+
+async function copyTextWithFeedback(text, button, options = {}) {
+  const value = String(text ?? '');
+  if (!value.trim()) {
+    toast(options.emptyMessage || 'Nothing to copy.');
+    return false;
+  }
+  try {
+    await copyTextToClipboard(value);
+    markCopiedButton(button);
+    const message = options.successMessage || 'Copied to clipboard.';
+    toast(message);
+    announce(options.announceMessage || message);
+    return true;
+  } catch (err) {
+    const reason =
+      err && err.message ? String(err.message).replace(/\.$/, '') : 'clipboard unavailable';
+    toast(`Copy failed: ${reason}.`);
+    return false;
+  }
+}
+
+function downloadTextFile(filename, content) {
+  if (
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function' ||
+    typeof URL.revokeObjectURL !== 'function'
+  ) {
+    throw new Error('File download is not supported in this browser');
+  }
+  const blob = new Blob([String(content ?? '')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.className = 'clipboard-proxy';
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function friendlyError(err) {
@@ -1302,6 +1457,114 @@ function createUserMessage(text) {
   return h('div', { class: 'message message-user' }, h('div', { class: 'user-bubble', text }));
 }
 
+function responseMarkdownForTurn(turn) {
+  if (!turn) return null;
+  if (!turn.restored && turn.status !== 'done') return null;
+  if (turn.mode === 'query') {
+    if (turn.restored) return null;
+    const result = turn.result && typeof turn.result === 'object' ? turn.result : {};
+    const blocks = Array.isArray(result.blocks)
+      ? result.blocks
+      : Array.isArray(turn.blocks)
+        ? turn.blocks
+        : [];
+    const question = String(result.question || turn.question || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const lines = ['# Retrieval memo', ''];
+    if (question) lines.push(`**Question:** ${question}`, '');
+    lines.push(
+      `Retrieved ${blocks.length} context block${blocks.length === 1 ? '' : 's'}.`,
+      ''
+    );
+    blocks.forEach((entry, index) => {
+      const block = entry && typeof entry === 'object' ? entry : {};
+      const uid = String(block.uid || `block-${index + 1}`);
+      const title = String(block.title || block.entity_type || '').trim();
+      const body = String(block.markdown_content || block.content || '').trim();
+      lines.push(`## ${index + 1}. ${uid}${title ? ` — ${title}` : ''}`, '');
+      lines.push(body || '_(no text)_', '');
+    });
+    return { kind: 'query', content: `${lines.join('\n').trimEnd()}\n` };
+  }
+  const raw = turn.answer && typeof turn.answer.answer === 'string' ? turn.answer.answer : '';
+  if (!raw.trim()) return null;
+  return { kind: 'ask', content: raw };
+}
+
+function responseDownloadFilename(turn, kind) {
+  const indexText =
+    turn && turn.ui && turn.ui.memoIndex ? String(turn.ui.memoIndex.textContent || '') : '';
+  const match = /(\d+)/.exec(indexText);
+  const sequence = match ? match[1].padStart(2, '0') : 'history';
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const stem = kind === 'query' ? 'retrieval' : 'answer';
+  return `virtual-ca-${stem}-${sequence}-${date}.md`;
+}
+
+function renderResponseActions(turn) {
+  const container = turn && turn.ui ? turn.ui.actionsEl : null;
+  if (!container) return;
+  const payload = responseMarkdownForTurn(turn);
+  const key = payload ? `${payload.kind}\u0000${payload.content}` : '';
+  if (turn.ui._lastActionKey === key) return;
+  turn.ui._lastActionKey = key;
+  clearNode(container);
+  if (!payload) {
+    container.hidden = true;
+    return;
+  }
+  const isAsk = payload.kind === 'ask';
+  const noun = isAsk ? 'answer' : 'retrieval memo';
+  const copyButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'memo-action-btn',
+      title: `Copy ${noun} Markdown to clipboard`,
+      'aria-label': `Copy ${noun} Markdown to clipboard`,
+    },
+    svgIcon('copy'),
+    svgIcon('check'),
+    h('span', { class: 'memo-action-label', text: 'Copy' })
+  );
+  copyButton.addEventListener('click', () => {
+    copyTextWithFeedback(payload.content, copyButton, {
+      successMessage: isAsk ? 'Answer copied to clipboard.' : 'Retrieval memo copied to clipboard.',
+      announceMessage: isAsk
+        ? 'Answer copied to clipboard.'
+        : 'Retrieval memo copied to clipboard.',
+    });
+  });
+  const downloadButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'memo-action-btn',
+      title: `Download ${noun} as Markdown`,
+      'aria-label': `Download ${noun} as Markdown`,
+    },
+    svgIcon('download'),
+    h('span', { class: 'memo-action-label', text: 'Download' })
+  );
+  downloadButton.addEventListener('click', () => {
+    const filename = responseDownloadFilename(turn, payload.kind);
+    try {
+      downloadTextFile(filename, payload.content);
+      toast(`Downloaded ${filename}.`);
+      announce(`Downloaded ${filename}.`);
+    } catch (err) {
+      const reason =
+        err && err.message ? String(err.message).replace(/\.$/, '') : 'file download unavailable';
+      toast(`Download failed: ${reason}.`);
+    }
+  });
+  container.append(copyButton, downloadButton);
+  container.hidden = false;
+}
+
 function createAssistantTurn(turn) {
   const statusText = h('span', { text: 'Working' });
   const statusPill = h(
@@ -1326,12 +1589,26 @@ function createAssistantTurn(turn) {
     activityTextEl
   );
   const bodyHost = h('div', { class: 'answer-host' });
+  const actionsEl = h('div', {
+    class: 'memo-actions',
+    role: 'group',
+    'aria-label': 'Response actions',
+    hidden: true,
+  });
   const extras = h('div', { class: 'memo-extras' });
   const metaEl = h('div', { class: 'memo-meta' });
+  const memoHead = h(
+    'div',
+    { class: 'memo-head' },
+    h('span', { class: 'memo-label', text: memoLabel }),
+    memoIndex,
+    actionsEl,
+    statusPill
+  );
   const card = h(
     'article',
     { class: 'memo-card' },
-    h('div', { class: 'memo-head' }, h('span', { class: 'memo-label', text: memoLabel }), memoIndex, statusPill),
+    memoHead,
     activityLine,
     bodyHost,
     extras,
@@ -1341,16 +1618,19 @@ function createAssistantTurn(turn) {
   turn.ui = {
     root,
     card,
+    memoIndex,
     statusPill,
     statusText,
     activityLine,
     activityText: activityTextEl,
     bodyHost,
+    actionsEl,
     extras,
     metaEl,
     _lastDraft: null,
     _lastStatus: null,
     _lastRestored: null,
+    _lastActionKey: null,
   };
   return root;
 }
@@ -1668,6 +1948,7 @@ function updateAssistantTurn(turn) {
     }
   }
 
+  renderResponseActions(turn);
   renderTurnExtras(turn);
   if (turn.ui._lastActivityHidden !== turn.ui.activityLine.hidden) {
     turn.ui._lastActivityHidden = turn.ui.activityLine.hidden;
@@ -2342,6 +2623,29 @@ function renderSessionPanel(panel) {
 
 // ----------------------------------------------------------- thinking panel
 
+function createThinkingCopyButton(block) {
+  const button = h(
+    'button',
+    {
+      type: 'button',
+      class: 'thinking-copy-btn',
+      title: 'Copy reasoning text',
+      'aria-label': `Copy reasoning from call ${block.call} to clipboard`,
+    },
+    svgIcon('copy'),
+    svgIcon('check')
+  );
+  button.disabled = !String(block.text || '').trim();
+  button.addEventListener('click', () => {
+    copyTextWithFeedback(block.text, button, {
+      successMessage: `Reasoning from call ${block.call} copied to clipboard.`,
+      announceMessage: `Reasoning from call ${block.call} copied to clipboard.`,
+      emptyMessage: 'No reasoning text to copy yet.',
+    });
+  });
+  return button;
+}
+
 function renderThinkingPanel(panel) {
   const turn = state.selectedTurn;
   const count = turn && Array.isArray(turn.thinkingBlocks) ? turn.thinkingBlocks.length : 0;
@@ -2412,6 +2716,8 @@ function renderThinkingPanel(panel) {
   const domMap = new Map();
   blocks.forEach((block) => {
     const pre = h('pre', { class: 'thinking-text', text: block.text });
+    const copyButton = createThinkingCopyButton(block);
+    pre._copyButton = copyButton;
     domMap.set(block.key, pre);
     panel.appendChild(
       h(
@@ -2421,7 +2727,12 @@ function renderThinkingPanel(panel) {
           'div',
           { class: 'thinking-head' },
           h('span', { text: `Reasoning · call ${block.call}` }),
-          h('span', { class: 'thinking-call', text: block.promptVersion || '' })
+          h(
+            'div',
+            { class: 'thinking-head-tools' },
+            h('span', { class: 'thinking-call', text: block.promptVersion || '' }),
+            copyButton
+          )
         ),
         pre
       )
@@ -2703,6 +3014,7 @@ function processThinkingEvent(turn, data) {
       const pre = turn.thinkingDom.get(key);
       const stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48;
       pre.textContent = block.text;
+      if (pre._copyButton) pre._copyButton.disabled = !block.text.trim();
       if (stick) pre.scrollTop = pre.scrollHeight;
     } else {
       renderActivePanel();

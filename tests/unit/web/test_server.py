@@ -197,7 +197,10 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         assert not re.search(r"<script(?![^>]*\bsrc=)", index.text)
         assert not re.search(r"\son[a-z]+\s*=", index.text)
         assert not re.search(r"\sstyle\s*=", index.text)
-        assert re.search(r'<script[^>]*\bsrc="/static/app\.js"', index.text)
+        # Versioned asset URLs force a fresh fetch even if an older pre-no-cache
+        # app.js/styles.css response is still cached by a browser.
+        assert re.search(r'<script[^>]*\bsrc="/static/app\.js\?v=[^"]+"', index.text)
+        assert re.search(r'<link[^>]*\bhref="/static/styles\.css\?v=[^"]+"', index.text)
         # Text-size selector (5 levels, M default) and thinking-budget presets.
         assert index.text.count('class="text-size-btn"') == 5
         assert 'data-text-size="md"' in index.text
@@ -211,6 +214,7 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         script = client.get("/static/app.js")
         assert script.status_code == 200
         assert "javascript" in script.headers["content-type"]
+        assert script.headers["cache-control"] == "no-cache"
         _assert_security_headers(script)
         for unsafe in (
             "innerHTML",
@@ -225,6 +229,7 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         styles = client.get("/static/styles.css")
         assert styles.status_code == 200
         assert styles.headers["content-type"].startswith("text/css")
+        assert styles.headers["cache-control"] == "no-cache"
         for size in ("xs", "sm", "lg", "xl"):
             assert f'html[data-text-size="{size}"]' in styles.text
         assert "font-size: 1rem" in styles.text
@@ -239,6 +244,28 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         assert ".md-table-wrap" in styles.text
         assert "table.md-table" in styles.text
         assert ".answer-content blockquote" in styles.text
+        # Client-side response copy/download actions and thinking-block copy icon.
+        for marker in (
+            "copyTextToClipboard",
+            "copyTextWithFeedback",
+            "downloadTextFile",
+            "responseMarkdownForTurn",
+            "responseDownloadFilename",
+            "renderResponseActions",
+            "createThinkingCopyButton",
+            "Response actions",
+            "clipboard-proxy",
+        ):
+            assert marker in script.text
+        assert "createElementNS(SVG_NS" in script.text
+        for selector in (
+            ".memo-actions",
+            ".memo-action-btn",
+            ".thinking-copy-btn",
+            ".thinking-head-tools",
+            ".clipboard-proxy",
+        ):
+            assert selector in styles.text
 
         favicon = client.get("/favicon.ico")
         assert favicon.status_code == 204

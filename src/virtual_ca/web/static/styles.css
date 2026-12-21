@@ -160,6 +160,16 @@ samp {
   border: 0;
 }
 
+.clipboard-proxy {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .skip-link {
   position: fixed;
   top: -60px;
@@ -964,6 +974,81 @@ input.switch:focus-visible {
 .memo-status.is-error .status-dot,
 .memo-status.is-stopped .status-dot {
   background: var(--oxblood);
+}
+
+/* Response copy/download actions in the memo header */
+.memo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.memo-actions:not([hidden]) + .memo-status {
+  margin-left: 0;
+}
+
+.memo-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.34rem;
+  min-height: 32px;
+  padding: 0.3rem 0.62rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  color: var(--ink-soft);
+  font-family: var(--sans-ui);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.memo-action-btn:hover {
+  border-color: var(--brass);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.memo-action-btn.is-copied {
+  border-color: color-mix(in srgb, var(--teal) 55%, var(--rule));
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.memo-action-btn .icon,
+.thinking-copy-btn .icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.memo-action-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.thinking-copy-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.memo-action-btn .icon-check,
+.thinking-copy-btn .icon-check {
+  display: none;
+}
+
+.memo-action-btn.is-copied .icon-copy,
+.thinking-copy-btn.is-copied .icon-copy {
+  display: none;
+}
+
+.memo-action-btn.is-copied .icon-check,
+.thinking-copy-btn.is-copied .icon-check {
+  display: block;
 }
 
 .answer-content {
@@ -2268,6 +2353,44 @@ pre.json-pre {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: #d9b877;
+}
+
+.thinking-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-left: auto;
+}
+
+.thinking-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid #4a4033;
+  border-radius: 6px;
+  background: transparent;
+  color: #d9b877;
+  line-height: 1;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.thinking-copy-btn:hover {
+  border-color: #7e6842;
+  background: #3a3024;
+  color: #f1d9a8;
+}
+
+.thinking-copy-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.thinking-copy-btn.is-copied {
+  border-color: #3b756c;
+  color: #8bd4c5;
 }
 
 .thinking-call {

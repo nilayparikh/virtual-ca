@@ -26,6 +26,11 @@ extra network service.
 | `--allow-thinking` / `WEB_ALLOW_THINKING=true` | Server gate for the optional thinking diagnostics channel (off by default). |
 | `--allow-remote` | Explicit opt-in for a non-loopback bind; prints a no-authentication warning. |
 
+Static assets are served with `Cache-Control: no-cache` and ETag revalidation, and the page
+references them with a `?v=` version token, so a normal page reload picks up UI updates after
+upgrading the package (even if an older asset was cached before the header change); API
+responses remain `no-store`. An already-open tab just needs a reload.
+
 **What the page provides**
 
 - **Chat (ask mode)** — grounded answers streamed token-by-token over Server-Sent Events
@@ -34,7 +39,12 @@ extra network service.
   **Stop** control that aborts the request. The final `done` event is authoritative. Answers are
   rendered as safe markdown (headings, nested lists, links, emphasis, inline code, citations,
   blockquotes and GitHub-style pipe tables with column alignment) using DOM text nodes only —
-  no raw HTML.
+  no raw HTML. Completed responses (including restored session history) expose **Copy** and
+  **Download** actions in the memo header: Copy writes the raw Markdown answer (with `[uid]`
+  citations) to the clipboard, and Download (the save/export action) saves it as
+  `virtual-ca-answer-<memo>-<date>.md`; Query memos export a Markdown digest of the question and
+  retrieved blocks. Both actions are hidden until the turn is finalized and stay entirely in
+  the browser.
 - **Query mode** - context-only retrieval with no LLM call, listing retrieved blocks that open
   in the Sources panel. Advanced controls add `top_k` (1-50) and an optional statute filter.
 - **Thinking budget** - Ask-mode selector with `64K`, `96K`, `128K`, `192K` and
@@ -48,7 +58,8 @@ extra network service.
 - **Thinking** — when enabled on the server *and* switched on in the page, streams the model's
   `reasoning_content` into per-call diagnostic panels. Thinking is ephemeral and unverified: it
   is never added to the answer, trace, citations, session state, logs, or KB exports, and the
-  page renders it as plain text only.
+  page renders it as plain text only. Each reasoning block header carries an icon-only Copy
+  button that copies that block's current raw reasoning text through an explicit user click.
 - **Feature toggles** (persisted in `localStorage`): Streaming, Show thinking (capability-gated
   by the server flag), Trace timeline, Sources & citations, Session memory, and Raw events.
   Turning a feature off hides its controls/panel; the server only sends thinking when allowed

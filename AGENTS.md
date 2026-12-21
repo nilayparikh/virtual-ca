@@ -106,9 +106,10 @@ only network dependency.
   registry SHA-256 skip → manifests → mapping state machine → expected-sequence segmentation →
   hierarchy → extraction → validation → commit → ledger; `--dry-run`; unchanged re-learn = no-op,
   `--force` = 0 net change), `cli.py` learn/review/version. Reference-bundle deterministic
-  regression: **536/536 mapping rows**, 566 `MAPS_FROM` edges, **43/43 rotated schedule tables
-  flagged degraded & excluded**, 493/536 body-section anchors with the rest reported, 5,707
-  chunks, 6,706 nodes/8,982 edges, **0 rejected proposals**, idempotent.
+  regression: **536/536 mapping rows**, **659 `MAPS_FROM` edges** (rowspan-expanded mapping rows
+  accumulate all old refs; e.g. 123 → 80C/80CCC/80CCE, 122 → 80A/80AB/80AC/80B), **43/43 rotated
+  schedule tables flagged degraded & excluded**, 493/536 body-section anchors with the rest
+  reported, 5,707 chunks, 6,774 nodes/9,075 edges, **0 rejected proposals**, idempotent.
 - **Learning Agent + LTM Commit:** `prompts/` registry (`PromptTemplate` with SHA-256 content
   hashes; 3 learning prompts `table_classifier_v1`, `table_facts_v1`, `section_enricher_v1`;
   `learning_prompts_version()` feeds run signatures/cache invalidation); `learning/proposals.py`
@@ -248,11 +249,16 @@ only network dependency.
   Query mode), `top_k`, statute filter; strict CSP (no inline script/style/handlers), all
   model/document text rendered via DOM text nodes with safe markdown (GFM pipe tables with
   column alignment, blockquotes, nested lists, headings, bold/italic/strikethrough, inline code,
-  citations, links).
+  citations, links); completed responses and restored answers expose memo-header Copy +
+  Download actions (raw Markdown answer or Query retrieval digest, browser-only Clipboard/Blob
+  APIs, `.md` download filename `virtual-ca-<answer|retrieval>-<memo>-<date>.md`, hidden until
+  finalized),
+  and each thinking block header has an icon-only Copy button for its raw reasoning text
+  (disabled until text arrives; explicit user click only; still never persisted).
   Serving-only v1 (no learn/export/import/review mutations). `scripts/integration_check.py`
   adds live streaming smoke checks.
-- **Verification:** **544 passed, 2 live-skipped** (546 collected; live-gateway tests gated on
-  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean (156 files formatted; 57 source files
+- **Verification:** **547 passed, 2 live-skipped** (549 collected; live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean (160 files formatted; 57 source files
   type-checked), coverage **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial);
   golden eval **all 17 gates pass** (`overall_passed=True`). Web UI suite adds
   `tests/unit/clients/test_llm_stream.py`, `tests/unit/serving/test_agent_stream.py`,
@@ -262,8 +268,10 @@ only network dependency.
   `web/__init__.py` 100%, `runner.py` 100%, `events.py` 100%, `streaming.py` 97%,
   `schemas.py` 93%, `server.py` 94%, `config.py` 100%.
 - **Live KB (`.local_kb`):** 3 documents committed (proprietary bundle → bare Act → Rules 2026) —
-  13,909 chunks = vectors, 15,768 nodes, 16,318 edges; Rules `--llm auto`: 2,169 accepted /
-  357 rejected / 26 review (383-item queue); see Progress log for detail.
+  13,909 chunks = vectors, 15,836 nodes, 20,487 edges, 659 `MAPS_FROM` edges (repaired
+  2026-12-21: proprietary + bare Act re-learned with `--llm off --force`; Rules untouched);
+  Rules `--llm auto`: 2,169 accepted / 357 rejected / 26 review (383-item queue); see Progress
+  log for detail.
 - `.env` exists locally (git-ignored) and holds the configured gateway key
   (`EMBEDDING_API_KEY`).
 - Gateway probes (live): `POST <LLM_BASE_URL>/chat/completions` with `qwen3.8-flash-next` works
@@ -545,6 +553,14 @@ virtual-ca/
   `reasoning_content` ("thinking") is an opt-in ephemeral diagnostic channel gated by the server
   flag **and** request toggle; it never enters `Answer`, `done`, trace, citations, STM/session
   state, logs, errors, capabilities, or KB exports, and the UI renders it as plain text only.
+  Completed-response Copy/Download actions and thinking-block copy icons are client-side only
+  (raw Markdown answer, Query retrieval digest, or raw reasoning text); they stay hidden until a
+  turn is finalized (thinking icons disable until text arrives) and never persist reasoning or
+  add server endpoints.
+  `/` and `/static/*` are served with `Cache-Control: no-cache` (ETag revalidation, so UI
+  updates are never masked by heuristically cached assets); `/api/*` stays `no-store`. The page
+  loads `/static/app.js?v=...` and `/static/styles.css?v=...` cache-busted URLs so even an old
+  pre-header cached asset is bypassed on a normal reload after this change.
   `virtual-ca ui` binds loopback by default (non-loopback requires `--allow-remote`); no CORS;
   mutating `/api/` requests with a mismatched `Origin` are rejected (`403`); strict CSP with no
   inline scripts/styles/event handlers; all model/document text is rendered as escaped DOM text
@@ -1422,6 +1438,93 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     and dropped the internal bug-story/phase notes from benchmark prose. Updated `AGENTS.md`
     notices/status/layout accordingly.
 
+- **2026-12-21 — Mapping rowspan fix (section 80C lookup / verification investigation)**
+  - **Cause:** `documents/tables.py::build_grid` expands vertical Docling spans into repeated rows,
+    but `documents/mapping_tables.py::_parse_table_rows` overwrote `rows_by_number` whenever the
+    same new-section number reappeared. In the reference bundle, section 123's `row_span=3` cell
+    (80C, 80CCC, 80CCE) kept only 80CCE, section 122 kept only 80B, and trailing group-band rows
+    with an empty old cell (e.g. 152/153/262) wiped even the last real mapping. No
+    `ITA_1961:SEC:80C` node/edge existed, so `resolve_mapping("80C", ITA_1961 → ITA_2025)`
+    returned `found=false`; the model searched and found only 80CCE, the draft mentioned `80C`
+    (absent from the KB/graph/context), the verifier correctly flagged
+    `unsupported_plaintext_mention`, and `answer_repair_v1` produced the "insufficient context"
+    answer.
+  - **Fix:** repeated section rows are merged into one `SectionMapping` (accumulating old refs;
+    contiguous repeated rows keep multi-row evidence), title/remarks prefer the real non-band row,
+    and empty-old-cell group-band rows (`A. ...`, `D.-...`, `B-...`) are skipped instead of
+    overwriting. Added unit regression in `tests/unit/documents/test_mapping_tables.py` and
+    real-bundle assertions in `tests/integration/test_reference_bundle.py`.
+  - **Verification:** reference-bundle mapping old refs 566 → 659 (mappings still 536; nodes
+    6,706 → 6,774; edges 8,982 → 9,075; 0 rejected); fixed temp-KB lookup
+    `resolve_mapping("80C", ITA_1961 → ITA_2025)` returns `found=true`, status `split`,
+    `[ITA_2025:SEC:123]` + `[ITA_1961:SEC:80C]`, and a split/stub-disclosing answer passes the
+    verifier; full suite **546 passed, 2 skipped**; golden eval **17/17 gates pass**;
+    ruff/format/mypy clean.
+  - **Local KB repair + force re-learn safety:** `.local_kb` carried earlier failed-Rules-run
+    graph damage (193 ITA_2025 section nodes rules-owned stubs; only 349 `MAPS_FROM` edges).
+    Stop the UI and re-learned proprietary (`30ad2...`) + bare Act (`d53c...`) with
+    `--llm off --force` (5,707 + 7,577 chunks re-embedded, 0 LLM calls; Rules 2026 untouched,
+    5,538 chunks); all 536 ITA_2025 sections restored full-text. Running bare Act `--force`
+    after proprietary initially dropped 24 `MAPS_FROM` edges from mapping-only sections because
+    `delete_by_doc` deleted nodes still referenced by another document's edges; fixed
+    `NetworkXGraphStore.delete_by_doc` to retain any node still referenced by another doc's edge
+    (ownership reassigned; generalizes shared-Concept rule) + test
+    `test_force_act_relearn_preserves_other_doc_mapping_edge`; restored the 24 edges in
+    `.local_kb` -> 659 `MAPS_FROM`, 15,836 nodes, 20,487 edges, 13,909 chunks/vectors. Live
+    `resolve_mapping("80C", ITA_1961 → ITA_2025)` returns `found=true`, status `split`,
+    `[ITA_2025:SEC:123]` + `[ITA_1961:SEC:80C]`; UI server restarted on port 8000.
+
+- **2026-12-21 - Response copy/download actions + thinking-block copy icon (web UI)**
+  - `web/static/app.js`: added CSP-safe DOM/SVG icons (`svgIcon` for copy/check/download, no
+    `innerHTML`), `copyTextToClipboard` (`navigator.clipboard.writeText` with offscreen-textarea
+    `execCommand('copy')` fallback that restores focus/selection), `copyTextWithFeedback`
+    (toast + `aria-live` announcement + temporary `Copied`/check-icon state), and
+    `downloadTextFile` (Blob `text/markdown;charset=utf-8`, temporary anchor + revoked object URL).
+    Each assistant memo card now has a hidden `.memo-actions` response-action group rendered by
+    `renderResponseActions` only when `responseMarkdownForTurn` returns a finalized payload:
+    completed Ask answers and restored answers copy/download the exact raw Markdown answer
+    (including `[uid]` citations); completed Query memos export a Markdown digest of the question
+    and retrieved blocks; streaming, stopped, error and empty turns keep actions hidden/cleared.
+    Download filenames are safe `virtual-ca-answer-<memo|history>-<YYYY-MM-DD>.md` /
+    `virtual-ca-retrieval-<memo>-<YYYY-MM-DD>.md`. Each Thinking block header now has an
+    icon-only `.thinking-copy-btn` (`.thinking-head-tools`) that copies only that block's latest
+    raw `block.text`, stays disabled until non-whitespace reasoning arrives, and works for live
+    streaming blocks (state synced in `processThinkingEvent`) and re-rendered blocks.
+  - `web/static/styles.css`: added `.clipboard-proxy`, `.memo-actions`/`.memo-action-btn` (+
+    copied state/icon swap), `.thinking-head-tools`/`.thinking-copy-btn` (+ disabled/copied
+    states) using existing light/dark tokens and focus-visible/reduced-motion behavior.
+  - `tests/unit/web/test_server.py` static assertions extended for response-action/copy/download
+    and thinking-copy markers + CSS selectors; DOM harness (8/8 groups) verified streaming/stopped
+    hidden vs done/restored/query visible, exact raw Markdown copy, Clipboard API rejection and
+    legacy fallback with focus restore and proxy cleanup, failure toast, Markdown Blob/filename,
+    and thinking copy disabled-until-text + latest streamed text. `docs/WEB_UI.md` updated.
+  - **Verification:** `node --check` passed; `pytest -q` **546 passed, 2 skipped**; `ruff check .`
+    clean; `ruff format --check .` 160 files formatted; strict `mypy` clean (57 source files).
+
+- **2026-12-21 - Static asset cache headers (copy buttons appeared missing)**
+  - **Cause:** the browser kept a heuristically cached pre-change `/static/app.js`/`styles.css`;
+    `StaticFiles` sent `ETag`/`Last-Modified` but no `Cache-Control` (only `/` was `no-cache`),
+    so a normal reload could reuse the old module without revalidating and the new response
+    actions/thinking-copy controls never appeared even though the server served the new files.
+  - **Fix:** `web/server.py` `WebGuardMiddleware` now adds `Cache-Control: no-cache` to
+    `/static/*` responses (ETag still yields cheap `304`s); `/api/*` remains `no-store`.
+    `web/static/index.html` additionally references `/static/app.js?v=...` and
+    `/static/styles.css?v=...` (currently `20261221b`) so an already-open tab with a pre-header
+    cached asset gets fresh files on an ordinary reload (no hard refresh/restart needed; `/` is
+    already no-cache and served from disk). Response Copy/Download actions moved into the memo
+    header (visible immediately without scrolling past long answers; header status follows the
+    action group via `.memo-actions:not([hidden]) + .memo-status`) and the asset token bumped.
+    Regression assertions added for the static cache headers and the versioned asset URLs;
+    `docs/WEB_UI.md` updated.
+  - **Live verification:** clean-profile headless Chrome against the running server rendered
+    Query memo Copy/Download actions (labels, aria, SVG icons, visible 32px action row) and, on
+    a real Ask with thinking enabled, 4 Thinking blocks each with a visible 30x30 copy button
+    and 943 reasoning chars; screenshots confirmed both panels. Clipboard writes still require
+    a focused browser (headless unfocused copy correctly falls back and reports failure).
+  - **Verification:** `tests/unit/web/test_server.py` 21 passed; full suite **547 passed,
+    2 skipped**; `ruff check .`/`ruff format --check .` (160 files) and strict `mypy`
+    (57 source files) clean.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1440,3 +1543,4 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] Bundle layout — rename reference bundle to `income-tax-bare-2025-india/proprietary/`, track act/rules READMEs + proprietary `.gitkeep`, keep raw processed data git-ignored, update README disclosure (non-commercial case-by-case offer)
 - [x] Local web UI + streaming - optional `[web]` extra, `virtual-ca ui` CLI, FastAPI/SSE server, zero-build frontend with toggleable thinking/trace/sources/session/raw panels, `LLMClient.chat(stream)`, `ServingAgent.ask_stream`, CI `".[dev,web]"`, docs, tests, live integration + local HTTP/SSE smoke (manual browser click-through remains a human checklist item)
 - [x] Web UI refinements - five-level persisted text size (XS/S/M/L/XL, default M), model name + token usage readouts (`llm_model`, per-memo totals, Trace usage grid, `trace.usage`/`trace.model`), thinking-budget presets 64K/96K/128K/192K/MAX 262,144 wired UI -> API -> agent -> gateway `reasoning_budget_tokens` with context-window-safe `max_tokens`; tests/docs/local HTTP + headless Chrome smoke; manual browser click-through remains a human checklist item
+- [x] Response actions & thinking copy - Copy/Download buttons on finalized Ask/Query/restored responses (raw Markdown answer or retrieval digest, `.md` download, clipboard fallback, hidden while streaming/stopped/error) and icon-only Copy button on Thinking blocks (raw latest reasoning text, disabled until text); CSP-safe DOM/SVG, tests, DOM harness, docs
