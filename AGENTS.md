@@ -41,21 +41,22 @@ only network dependency.
    `docs/` and are linked from README. Do not put project layout, contributor workflow, or
    internal progress notes there.
 3. `docs/` - detailed user guides referenced from `README.md`: `CONFIGURATION.md`, `LEARNING.md`,
-   `SERVING.md`, `WEB_UI.md`, `KB_TRANSFER.md`.
+   `SERVING.md`, `WEB_UI.md`, `MCP.md`, `KB_TRANSFER.md`.
 4. `.env.example` - canonical list of environment variables and defaults (never put real secrets here).
 5. `AGENTS.md` (this file) - contributor/agent conventions, project layout, invariants,
    commands, and progress log.
-6. `PLAN.md` - **draft pre-implementation plan** for mandatory/developmental Information Packs:
-   pack format, generic pipeline, `pack` CLI, hard reset, and example fixture index. Update or
-   retire it when the pack feature is implemented.
+6. `PLAN.md` - implementation record for the optional **MCP server** (Streamable HTTP): locked
+   decisions, tool/resource/prompt contract, security, slices, acceptance results and demo flow.
+   Replace or retire it when the next planned feature lands.
 
 ## Current status
 
 - **Complete, verified reference release.** All components are implemented and tested; storage is
   exclusively all-local embedded (ChromaDB + NetworkX + SQLite). No Postgres/AGE/pgvector, Docker,
   database server, or external serving daemon is part of the design. The optional local UI
-  (`virtual-ca ui`) is an in-process FastAPI/uvicorn server over the same embedded KB, loopback
-  by default.
+  (`virtual-ca ui`) and optional MCP server (`virtual-ca mcp`) are additive in-process transports
+  over the same embedded KB, loopback by default (run only one serving transport per
+  `LOCAL_KB_DIR`).
 - **Architecture v3.2 contract (docs/config):** offline post-Docling bundles; dual-loop Learning +
   Serving design; six design decisions (3 unified learning prompts: `table_classifier_v1`
   batched ≤ 10, `table_facts_v1`, `section_enricher_v1`; hard filters only deterministic metadata
@@ -260,16 +261,50 @@ only network dependency.
   (disabled until text arrives; explicit user click only; still never persisted).
   Serving-only v1 (no learn/export/import/review mutations). `scripts/integration_check.py`
   adds live streaming smoke checks.
-- **Verification:** **547 passed, 2 live-skipped** (549 collected; live-gateway tests gated on
-  `VIRTUAL_CA_LIVE=1`), ruff/format/mypy-strict clean (160 files formatted; 57 source files
-  type-checked), coverage **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial);
-  golden eval **all 17 gates pass** (`overall_passed=True`). Web UI suite adds
+- **MCP server (Streamable HTTP, additive transport layer):** optional `[mcp]` extra
+  (`mcp>=2.3,<3`, official MCP Python SDK v2 `MCPServer`); `virtual-ca mcp [--host] [--port]
+  [--allow-remote]` (`MCP_HOST=127.0.0.1`, `MCP_PORT=8001`, `MCP_ALLOWED_HOSTS`,
+  `MCP_ALLOWED_ORIGINS`; non-loopback requires `--allow-remote`; lazy import hint when `[mcp]` is
+  missing; `virtual_ca/mcp/__init__.py` stdlib-only). `mcp/server.py` builds a stateless
+  (`stateless_http=True`) JSON-response (`json_response=True`) Streamable HTTP app at `/mcp`
+  (plus `GET /` index), 256 KiB body limit, explicit `TransportSecuritySettings` DNS-rebinding
+  allowlist (loopback hosts/origins; remote bind host + optional allowlists; wildcard remote bind
+  without allowlist disables the SDK check with a warning), strict response headers
+  (`nosniff`/`DENY`/`no-referrer`/`no-store`), `McpGuardMiddleware` generic JSON-RPC-shaped
+  `500`, lifespan closes the shared `VirtualCA`; `mcp/runner.py` uvicorn runner/banner/bind-fail
+  exit 1; `mcp/tools.py` 10 strict Serving-only tools (`ask`, `query_context`, `hybrid_search`,
+  `get_chunk`, `get_section_neighborhood`, `resolve_mapping`, `create_session`, `get_session`,
+  `reset_session`, `get_stats`) with `ToolAnnotations`, `extra="forbid"` schema patching,
+  `content_truncated` 1,600-char block cap, pack/provenance fields on every block, exact
+  LLM-disabled error, per-session `asyncio` turn locks (`session is already processing a turn`),
+  sanitized `ToolError`s, and no reasoning; `mcp/resources.py` 5 static resources
+  (`guide`/`capabilities`/`stats`/`documents`/`packs`) + 3 templates (`packs/{pack_id}` with
+  sanitized documents, `sessions/{session_id}`, `chunks/{uid}` full untruncated hydrated text);
+  `mcp/prompts.py` 3 static client prompt templates (`grounded_answer`, `research_question`,
+  `compare_section_mapping`) + server instructions; `net.py` shared loopback helper;
+  `serving/validation.py` shared request validators/limits (used by web schemas + MCP tools);
+  `VirtualCA`/`ServingAgent` read-only helper additions (`hybrid_search`, `get_chunk`,
+  `section_neighborhood`, `resolve_mapping`, `get_session`, `list_documents`). No new internal
+  prompts or pipeline stages (inventory stays 6). `scripts/integration_check.py` adds an
+  optional MCP SDK-client smoke step (`--skip-mcp` to skip); `tests/integration/test_live_mcp.py`
+  is gated on `VIRTUAL_CA_LIVE=1`. Serving-only/read-only KB scope.
+- **Verification:** **682 passed, 3 live-skipped** (685 collected; live-gateway tests gated on
+  `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP), ruff/format/mypy-strict clean (196 files
+  formatted; 73 source files type-checked), coverage **90%** (11,005 statements, 789 missed;
+  3,938 branches, 534 partial); golden eval **all 17 gates pass** (`overall_passed=True`); wheel
+  check includes `virtual_ca/mcp/*` (6 modules) and `[mcp]` extra metadata. Live integration
+  `scripts/integration_check.py` PASS including the new MCP SDK smoke (10 tools, query 11 blocks,
+  verified `ask` with 9 citations, session persisted 2 turns + reset); live
+  `tests/integration/test_live_mcp.py` passed. Web UI suite adds
   `tests/unit/clients/test_llm_stream.py`, `tests/unit/serving/test_agent_stream.py`,
   `tests/unit/web/test_{server,runner,streaming}.py`, `tests/unit/test_cli_ui.py` and web config
   tests; UI-refinement tests cover reasoning-budget payload/clamping/cache keys, agent budget +
   token totals, capabilities/default/override/validation and static text-size/budget markup.
   `web/__init__.py` 100%, `runner.py` 100%, `events.py` 100%, `streaming.py` 97%,
-  `schemas.py` 93%, `server.py` 94%, `config.py` 100%.
+  `schemas.py` 97%, `server.py` 94%, `config.py` 100%. MCP suite adds
+  `tests/unit/mcp/{helpers,conftest,test_tools,test_resources_prompts,test_server,test_runner}.py`,
+  `tests/unit/test_cli_mcp.py`, `tests/unit/serving/test_mcp_facade.py`, config tests,
+  `tests/integration/test_live_mcp.py` and integration-script tests.
 - **Live KB (`.local_kb`):** 3 documents committed (proprietary bundle → bare Act → Rules 2026) —
   13,909 chunks = vectors, 15,836 nodes, 20,487 edges, 659 `MAPS_FROM` edges (repaired
   2026-12-21: proprietary + bare Act re-learned with `--llm off --force`; Rules untouched);
@@ -292,11 +327,13 @@ only network dependency.
 - Git repo on branch `main` with remote `origin` (branch renamed from `master` by user; pushes are
   user-controlled — commits are local unless asked). `.env` and `.venv/` are git-ignored.
 - Package uses `src/` layout, Hatchling build backend, package `virtual_ca`, dist name `virtual-ca`.
-- Optional extras: `dev` (pytest, pytest-asyncio, pytest-cov, mypy, ruff, pre-commit) and `web`
-  (FastAPI + uvicorn, needed only for `virtual-ca ui`; tests import FastAPI via TestClient, so
-  install `".[dev,web]"` for the full suite). The former `postgres` extra (`psycopg`,
-  `pgvector`) was removed in v3.2; those packages may still linger in an existing `.venv` but are
-  not dependencies or used anywhere.
+- Optional extras: `dev` (pytest, pytest-asyncio, pytest-cov, mypy, ruff, pre-commit), `web`
+  (FastAPI + uvicorn, needed only for `virtual-ca ui`; tests import FastAPI via TestClient) and
+  `mcp` (official MCP Python SDK v2 `mcp>=2.3,<3`, needed only for `virtual-ca mcp`; tests import
+  `mcp`/`httpx2`/uvicorn, so install `".[dev,web,mcp]"` for the full suite; a missing `[mcp]`
+  extra makes the MCP unit suite fail at import and the integration smoke step skip). The former
+  `postgres` extra (`psycopg`, `pgvector`) was removed in v3.2; those packages may still linger
+  in an existing `.venv` but are not dependencies or used anywhere.
 - Node.js is NOT required: the frontend is plain static files; optional syntax check can copy
   `web/static/app.js` to a temp `.mjs` and run `node --check`.
 
@@ -304,8 +341,9 @@ only network dependency.
 
 | Task | Command |
 |---|---|
-| Install (editable + extras) | `.\.venv\Scripts\python.exe -m pip install -e ".[dev,web]"` (or `".[dev]"` without the UI) |
+| Install (editable + extras) | `.\.venv\Scripts\python.exe -m pip install -e ".[dev,web,mcp]"` (or `".[dev]"` / `".[dev,web]"` / `".[dev,mcp]"` subsets) |
 | Run local web UI | `.\.venv\Scripts\virtual-ca.exe ui --port 8000 [--open] [--allow-thinking] [--allow-remote]` |
+| Run MCP server | `.\.venv\Scripts\virtual-ca.exe mcp [--port 8001] [--allow-remote]` (default `http://127.0.0.1:8001/mcp`) |
 | Run all tests | `.\.venv\Scripts\python.exe -m pytest` |
 | Unit tests (offline) | `.\.venv\Scripts\python.exe -m pytest tests/unit` |
 | Tests with coverage | `.\.venv\Scripts\python.exe -m pytest --cov --cov-report=term-missing` |
@@ -322,7 +360,7 @@ only network dependency.
 | Learn an info pack (same `pack_id` replaces) | `.\.venv\Scripts\virtual-ca.exe pack learn <pack-dir-or-zip> [--dry-run] [--report PATH]` |
 | Inspect info packs | `.\.venv\Scripts\virtual-ca.exe pack list [--track mandatory\|developmental]` / `pack show <pack_id>` |
 | Hard reset info packs | `.\.venv\Scripts\virtual-ca.exe pack reset --yes` (or `--track ...`, `--dry-run`) |
-| Live integration check | `.\.venv\Scripts\python.exe scripts\integration_check.py` (optional `--real-bundle`) |
+| Live integration check | `.\.venv\Scripts\python.exe scripts\integration_check.py` (optional `--real-bundle`, `--skip-mcp`) |
 | Pre-commit (optional) | `.\.venv\Scripts\pre-commit.exe install` then `run --all-files` |
 | CLI version | `.\.venv\Scripts\virtual-ca.exe --version` |
 
@@ -332,12 +370,13 @@ only network dependency.
 virtual-ca/
 ├── LICENSE.md               # MIT License (https://opensource.org/license/mit)
 ├── ARCHITECTURE.md          # authoritative v3.2 design contract (do not silently diverge)
-├── PLAN.md                  # draft plan: mandatory/developmental Information Packs (pre-implementation)
+├── PLAN.md                  # implementation record: optional MCP server (Streamable HTTP)
 ├── AGENTS.md                # this file — contributor guide + progress log
-├── README.md                # user guide only (install/config/run Learning & Serving agents + UI)
+├── README.md                # user guide only (install/config/run Learning & Serving agents + UI/MCP)
 ├── BENCHMARK.md             # tests, golden eval, real-bundle benchmarks & why it performs well
 ├── docs/                    # detailed user guides linked from README.md:
-│                            # CONFIGURATION.md, LEARNING.md, SERVING.md, WEB_UI.md, KB_TRANSFER.md
+│                            # CONFIGURATION.md, LEARNING.md, SERVING.md, WEB_UI.md, MCP.md,
+│                            # KB_TRANSFER.md
 ├── pyproject.toml           # packaging + ruff/mypy/pytest/coverage settings
 ├── .env.example             # documented env vars; copy to .env
 ├── .gitignore               # ignores .env, .venv, .local_kb, .archive, raw data under data/examples/ (tracks layout READMEs + .gitkeep)
@@ -349,8 +388,8 @@ virtual-ca/
 ├── data/examples/           # tracked layout docs/placeholders + synthetic info pack fixtures; raw bundles git-ignored
 │                            # income-tax-bare-2025-india/{act,rules}/README.md + proprietary/.gitkeep
 │                            # packs/ — 7 illustrative mandatory/developmental packs (6 pack_ids) + README.md
-├── scripts/                 # integration_check.py (live gateway + optional real bundle),
-│                            # learn_reference_bundle.py, probe_reference_bundle.py
+├── scripts/                 # integration_check.py (live gateway + optional real bundle + optional
+│                            # MCP SDK smoke), learn_reference_bundle.py, probe_reference_bundle.py
 ├── src/virtual_ca/
 │   ├── __init__.py          # `__version__`
 │   ├── py.typed
@@ -359,13 +398,16 @@ virtual-ca/
 │   │                        # pack validate|learn|list|show|remove|reset;
 │   │                        # query/ask/chat/stats; review [--json]; export-kb/import-kb;
 │   │                        # ui [--host/--port/--open/--allow-thinking/--allow-remote];
-│   │                        # version
+│   │                        # mcp [--host/--port/--allow-remote]; version
 │   ├── app.py               # VirtualCA facade (.learn/.query/.ask/.ask_stream/.session/
-│   │                        # .reset_session/.stats/.export_kb/.import_kb; pack methods
-│   │                        # .validate_pack/.learn_pack/.list_packs/.get_pack/
-│   │                        # .remove_pack/.reset_packs/.close)
+│   │                        # .get_session/.list_documents/.hybrid_search/.get_chunk/
+│   │                        # .section_neighborhood/.resolve_mapping/.reset_session/.stats/
+│   │                        # .export_kb/.import_kb; pack methods .validate_pack/.learn_pack/
+│   │                        # .list_packs/.get_pack/.remove_pack/.reset_packs/.close)
 │   ├── config.py            # pydantic-settings, all envs incl. WEB_HOST/WEB_PORT/
-│   │                        # WEB_ALLOW_THINKING (local-only storage)
+│   │                        # WEB_ALLOW_THINKING + MCP_HOST/MCP_PORT/MCP_ALLOWED_HOSTS/
+│   │                        # MCP_ALLOWED_ORIGINS (local-only storage)
+│   ├── net.py               # shared is_loopback_host helper (web + MCP; stdlib-only)
 │   ├── models.py            # SourceDocument/Table, Chunk, Graph, Applicability, MemoryNote,
 │   │                        # Query/Answer/Verification, STM, registry/ledger
 │   ├── clients/             # embeddings.py, llm.py (incl. SSE streaming + LLMDelta),
@@ -382,11 +424,19 @@ virtual-ca/
 │   │                        # models.py, paths.py, loader.py, unitizer.py, builder.py,
 │   │                        # agent.py (validate/learn/replace/remove/reset)
 │   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py,
-│   │                        # verifier.py, context.py, agent.py, events.py (AgentEvent)
-│   ├── web/                 # __init__.py (UiOptions/loopback), schemas.py, streaming.py (SSE),
+│   │                        # verifier.py, context.py, agent.py, events.py (AgentEvent),
+│   │                        # validation.py (shared request validators/limits)
+│   ├── web/                 # __init__.py (UiOptions/loopback re-export), schemas.py, streaming.py (SSE),
 │   │                        # server.py (FastAPI app/routes/SSE bridge/middleware),
 │   │                        # runner.py (uvicorn/browser open), static/{index.html,styles.css,
 │   │                        # app.js,favicon.svg} (zero-build frontend, no CDN)
+│   ├── mcp/                 # optional MCP Streamable HTTP server ([mcp] extra; Serving-only):
+│   │                        # __init__.py (McpOptions/constants, stdlib-only), prompts.py
+│   │                        # (server instructions/guide/3 static templates), tools.py (10
+│   │                        # strict tools/payload builders/session locks), resources.py
+│   │                        # (5 static + 3 template resources), server.py (MCPServer +
+│   │                        # Starlette app/transport security/guard middleware/lifespan),
+│   │                        # runner.py (uvicorn/banner/lifecycle)
 │   └── storage/             # protocols.py, factory.py (local-only in v3.2)
 │       └── local/           # chroma.py, networkx.py (atomic graph.json), sqlite_db.py, fts.py,
 │                            # packs.py (info_packs registry), registry.py, ledger.py,
@@ -401,12 +451,15 @@ virtual-ca/
     │                        # proposal gates/agent/chunks/enrichment/helpers/committer), storage
     │                        # phase-2 merge/stub + transfer/export-import tests, serving
     │                        # (analyzer/rrf/context/retrieval/tools/stm/verifier/agent/streaming
-    │                        # agent/cli/app), packs (loader/builder/agent + serving pack
-    │                        # tests), web (server/streaming/runner), cli (learn/review/
-    │                        # export-kb/import-kb, test_cli_packs, test_cli_ui), integration script
-    ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1) + skipped-if-absent
-    │                        # reference-bundle regression (proprietary bundle + gov act + gov rules;
-    │                        # loader + deterministic learn + auto dry-run limited + eval)
+    │                        # agent/cli/app + test_mcp_facade), packs (loader/builder/agent +
+    │                        # serving pack tests), web (server/streaming/runner), mcp (tools/
+    │                        # resources_prompts/server/runner), cli (learn/review/export-kb/
+    │                        # import-kb, test_cli_packs, test_cli_ui, test_cli_mcp), integration
+    │                        # script
+    ├── integration/         # env-gated live smoke (VIRTUAL_CA_LIVE=1; incl. test_live_mcp.py)
+    │                        # + skipped-if-absent reference-bundle regression (proprietary
+    │                        # bundle + gov act + gov rules; loader + deterministic learn + auto
+    │                        # dry-run limited + eval)
     ├── fixtures/            # tracked synthetic Docling/wrapped/Markdown fixtures + metadata.json
     │                        # + mapping-glitch/hierarchy/bare-act/rules fixtures
     └── eval/                # golden retrieval eval (34 synthetic + 27 reference + 13 gov
@@ -448,6 +501,13 @@ virtual-ca/
   `THINKING_BUDGET_PRESETS=(65536, 98304, 131072, 196608, 262144)` with default `65536`
   (`DEFAULT_THINKING_BUDGET_TOKENS`); all presets are validated by `ChatRequest` and mapped to
   the gateway `reasoning_budget_tokens` field.
+- MCP server: `MCP_HOST=127.0.0.1`, `MCP_PORT=8001`, optional comma-separated
+  `MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS` for non-loopback binds; `--host`, `--port`,
+  `--allow-remote` override defaults. Non-loopback binds require `--allow-remote` (no
+  authentication). MCP dependencies live only in the optional `[mcp]` extra (`mcp>=2.3,<3`);
+  `virtual_ca/mcp/__init__.py` is stdlib-only and `virtual-ca mcp` imports the runner lazily.
+  Fixed MCP constants: `/mcp` path, 262,144-byte body limit, 1,600-char tool block cap; no
+  thinking/reasoning is ever exposed over MCP.
 
 ## Design invariants (from ARCHITECTURE.md v3.2 — do not violate)
 
@@ -587,10 +647,32 @@ virtual-ca/
   stats, sessions, toggles, text size, model/token readouts, thinking budgets) -
   learning/export/import/review mutations remain CLI-only.
 - **Delivery scope:** deterministic core + validated Learning Agent + Serving Agent/STM deliver
-  `learn --llm auto` + `chat` end-to-end on `ITA_2025`, plus optional all-local browser UI
-  (`virtual-ca ui`) with streaming/thinking/trace toggles. `structure_repair_v1` is deferred
-  until local golden eval reaches **Hit@8 ≥ 0.90**. Storage stays all-local embedded (no
-  Postgres/AGE/pgvector).
+  `learn --llm auto` + `chat` end-to-end on `ITA_2025`, plus optional all-local transports:
+  browser UI (`virtual-ca ui`) with streaming/thinking/trace toggles and MCP Streamable HTTP
+  server (`virtual-ca mcp`). `structure_repair_v1` is deferred until local golden eval reaches
+  **Hit@8 ≥ 0.90**. Storage stays all-local embedded (no Postgres/AGE/pgvector).
+- **MCP server (optional `[mcp]` extra, ARCHITECTURE §5.5):** additive stateless JSON Streamable
+  HTTP transport at `/mcp` (default `127.0.0.1:8001`) over the same `VirtualCA`, retrieval,
+  verification and STM; single process, one serving transport per `LOCAL_KB_DIR` (`ui` and `mcp`
+  must not run simultaneously against the same KB). Serving-only/read-only KB scope: exactly 10
+  tools (`ask`, `query_context`, `hybrid_search`, `get_chunk`, `get_section_neighborhood`,
+  `resolve_mapping`, `create_session`, `get_session`, `reset_session`, `get_stats`), 8 resources
+  (5 static + `packs/{pack_id}`, `sessions/{session_id}`, `chunks/{uid}` templates), 3 static
+  client prompt templates; no learn/pack/review/export/import or other KB writes. `ask` is the
+  only tool calling the internal LLM (exact LLM-disabled `ToolError`, optional
+  `thinking_budget_tokens` preset cap forwarded as `reasoning_budget_tokens`); model
+  `reasoning_content`/thinking diagnostics are **never** exposed over MCP. Per-session asyncio
+  turn locks reject concurrent `ask`/`reset_session` with `session is already processing a turn`;
+  domain sessions stay in STM SQLite keyed by explicit `session_id`. Tool args are strict
+  (`extra="forbid"`), tool blocks cap `content` at 1,600 chars with `content_truncated` and carry
+  provenance + pack fields, full hydrated text only via `virtualca://chunks/{uid}`. No new
+  internal prompts or pipeline stages (internal inventory stays 6; MCP prompt templates never
+  call the gateway). Loopback by default; non-loopback requires `--allow-remote` (no auth); SDK
+  DNS-rebinding allowlist (`MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS` optional for remote binds;
+  wildcard remote bind without allowlist disables the SDK check with a warning); no CORS; 256
+  KiB body limit (`413`); strict response headers; generic JSON-RPC-shaped `500`; no secrets,
+  `source_path`, hashes or reasoning in responses/capabilities/errors. Missing `[mcp]` extra
+  prints an install hint and leaves base/`[web]` installs working.
 - **Information Packs (mandatory/developmental, ARCHITECTURE §3.5):** separate deterministic
   generic path (`virtual-ca pack ...`, `VirtualCA.*_pack`, `PackAgent`). Identity/replacement is
   scoped by `pack_id` with no effective dates; same fingerprint is a no-op and a different
@@ -652,6 +734,14 @@ virtual-ca/
   5-level text-size + budget-preset markup; CLI `ui` parser/gates/lazy-extra hint and runner
   loopback/browser-open/bind-error paths. Frontend has no Node test toolchain; verify with
   static audit + `node --check` on a temp `.mjs` copy + manual browser smoke.
+- MCP tests must cover: SDK client round-trip (`initialize`, tool annotations + strict schemas,
+  resources/templates/prompts, all 10 tools incl. `ask` with/without session, session CRUD/locks,
+  LLM-disabled exact error, content cap/`content_truncated`/full chunk resource, sanitized pack
+  documents, no reasoning); transport security (loopback allowlist, `--allow-remote` gate +
+  warning, extra allowlists, wildcard warning, 421 Host/403 Origin/413 body/security headers/
+  stateless JSON), guard middleware generic 500, CLI `mcp` parser/gates/lazy hint, runner banner/
+  bind failure/shutdown, read-only facade helpers. Use loopback `Host` headers (SDK DNS-rebinding
+  protection rejects test hosts without port).
 - Mark external-service tests `@pytest.mark.integration`; live gateway calls also
   `@pytest.mark.live`.
 - Required coverage areas: bundle loader variants, table classification/multi-page stitching,
@@ -1606,6 +1696,55 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     --check` clean; strict `mypy` clean (65 source files). Examples used in tests come from
     `data/examples/packs/`.
 
+- **2026-12-21 - Mermaid system architecture diagram in ARCHITECTURE.md**
+  - Added an `Architecture diagram` subsection to `ARCHITECTURE.md` §1 with a GitHub-flavored
+    Mermaid flowchart covering statutory learning, generic Information Pack learning, all-local
+    embedded LTM (`ChromaDB`, NetworkX `graph.json`, SQLite `fts.db`/`sessions.db`), the Serving
+    Agent tool/retrieval/verification/repair loop, session STM (`session_updater_v1`), transport
+    interfaces (CLI, Python facade, optional web UI/SSE), KB export/import, and the external
+    embeddings/LLM gateway. Diagram syntax validated with the Mermaid parser.
+
+- **2026-12-21 - Optional MCP server (Streamable HTTP)**
+  - **Dependencies/config:** `[mcp]` extra (`mcp>=2.3,<3`, official MCP Python SDK v2 `MCPServer`;
+    mypy override; sdist includes `PLAN.md`), CI installs `".[dev,web,mcp]"`; config adds
+    `MCP_HOST=127.0.0.1`, `MCP_PORT=8001`, `MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`
+    (`.env.example` updated); shared `net.py` (`is_loopback_host`, re-exported from `web/__init__.py`)
+    and `serving/validation.py` (request limits/validators shared by web schemas + MCP tools).
+  - **Facade/agent helpers (additive, read-only):** `ServingAgent`/`VirtualCA` gained
+    `hybrid_search`, `get_chunk`, `section_neighborhood`, `resolve_mapping`; `VirtualCA.get_session`
+    (non-creating) and `VirtualCA.list_documents`. Existing query/ask/streaming behavior unchanged.
+  - **MCP package (`src/virtual_ca/mcp/`):** `__init__.py` (`McpOptions`/constants, stdlib-only),
+    `prompts.py` (`SERVER_INSTRUCTIONS`, `GUIDE_MARKDOWN`, 3 static prompt templates),
+    `tools.py` (10 strict Serving-only tools with `ToolAnnotations`, `extra="forbid"` schema
+    patching, `content_truncated` 1,600-char block cap, pack/provenance fields, exact LLM-disabled
+    error, per-session `asyncio` locks, sanitized `ToolError`s, no reasoning), `resources.py`
+    (5 static resources + 3 templates; pack detail strips hash/path keys), `server.py`
+    (`MCPServer` + Starlette app, stateless JSON Streamable HTTP at `/mcp`, `GET /` index,
+    262,144-byte body limit, explicit `TransportSecuritySettings`, `McpGuardMiddleware` generic
+    JSON-RPC-shaped 500, lifespan close), `runner.py` (uvicorn runner/banner/`KeyboardInterrupt`→0/
+    bind failure→1, closes `VirtualCA`).
+  - **CLI:** `virtual-ca mcp [--host] [--port] [--allow-remote]`; blank host/non-loopback without
+    `--allow-remote` exit 2; lazy import with exact `pip install -e ".[mcp]"` hint on missing extra.
+  - **Tests:** `tests/unit/mcp/{helpers,conftest,test_tools,test_resources_prompts,test_server,
+    test_runner}.py`, `tests/unit/test_cli_mcp.py`, `tests/unit/serving/test_mcp_facade.py`,
+    config MCP tests in `tests/unit/test_config.py`, `tests/integration/test_live_mcp.py`
+    (`VIRTUAL_CA_LIVE=1`-gated). `scripts/integration_check.py` adds an optional MCP SDK-client
+    smoke step (`--skip-mcp`; skipped when `[mcp]` is missing) with offline tests in
+    `tests/unit/test_integration_script.py`.
+  - **Docs:** new `docs/MCP.md`; `README.md` overview/install/MCP section; `ARCHITECTURE.md` §5.5,
+    diagram, invariant #12, §6.2/§7/§8/§9/§10; `AGENTS.md`; `docs/CONFIGURATION.md`,
+    `docs/SERVING.md`, `docs/WEB_UI.md`; `BENCHMARK.md`; `data/examples` pack README links updated;
+    `PLAN.md` marked implemented with results.
+  - **Verification:** **682 passed, 3 live-skipped** (685 collected; live-gateway tests gated on
+    `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP); `ruff check .` clean; `ruff format --check .`
+    196 files formatted; strict `mypy` clean (73 source files); coverage **90%** (11,005
+    statements, 789 missed; 3,938 branches, 534 partial); golden eval
+    `tests.eval.runner --reference --report tests/eval/eval_report.json` **all 17 gates pass**;
+    wheel contains 6 `virtual_ca/mcp/*` modules + `[mcp]` extra metadata; live
+    `scripts/integration_check.py` PASS including `mcp_smoke` (initialized `virtual-ca 0.1.0`,
+    10 tools, query 11 blocks, verified `ask` with 9 citations, session persisted 2 turns and
+    reset); live `tests/integration/test_live_mcp.py` passed.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1626,3 +1765,4 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] Web UI refinements - five-level persisted text size (XS/S/M/L/XL, default M), model name + token usage readouts (`llm_model`, per-memo totals, Trace usage grid, `trace.usage`/`trace.model`), thinking-budget presets 64K/96K/128K/192K/MAX 262,144 wired UI -> API -> agent -> gateway `reasoning_budget_tokens` with context-window-safe `max_tokens`; tests/docs/local HTTP + headless Chrome smoke; manual browser click-through remains a human checklist item
 - [x] Response actions & thinking copy - Copy/Download buttons on finalized Ask/Query/restored responses (raw Markdown answer or retrieval digest, `.md` download, clipboard fallback, hidden while streaming/stopped/error) and icon-only Copy button on Thinking blocks (raw latest reasoning text, disabled until text); CSP-safe DOM/SVG, tests, DOM harness, docs
 - [x] Information Packs (mandatory/developmental) - plan + 7 example fixtures (`PLAN.md`, `data/examples/packs/`), generic pack pipeline (`packs/`), `pack` CLI, `info_packs` registry (schema v2), replacement/rollback, remove/hard reset/session pruning, serving authority/expansion/verifier integration, KB transfer, docs + tests (579 passed, 2 live-skipped)
+- [x] MCP server (Streamable HTTP) - optional `[mcp]` extra, `virtual-ca mcp` CLI, stateless JSON `/mcp` app with SDK DNS-rebinding allowlist + `--allow-remote` gate, 10 Serving-only strict tools (incl. grounded `ask`, sessions, stats), 8 resources (incl. full `chunks/{uid}`), 3 static prompt templates, no reasoning exposure, shared validation helpers, docs (`docs/MCP.md` + ARCHITECTURE §5.5/README/AGENTS/BENCHMARK), integration MCP smoke + live test, full verification

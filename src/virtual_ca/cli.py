@@ -13,6 +13,7 @@ Subcommands:
 - ``export-kb`` — export the local KB as a portable directory or ``.zip``.
 - ``import-kb`` — validate and atomically import an exported KB package.
 - ``ui`` — serve the optional local web UI on a chosen host/port.
+- ``mcp`` — serve the optional MCP Streamable HTTP endpoint (default port 8001).
 - ``version``.
 """
 
@@ -33,7 +34,9 @@ from virtual_ca.clients.embeddings import EmbeddingsClient
 from virtual_ca.clients.llm import LLMClient, LLMError
 from virtual_ca.config import Settings, get_settings
 from virtual_ca.learning.agent import LearningAgent
+from virtual_ca.mcp import McpOptions
 from virtual_ca.models import Answer, ContextBlock, InfoPackRecord, QueryResult
+from virtual_ca.net import is_loopback_host
 from virtual_ca.packs.agent import PackAgent
 from virtual_ca.packs.models import (
     PackLoadError,
@@ -50,7 +53,7 @@ from virtual_ca.storage.local.transfer import (
     export_kb,
     import_kb,
 )
-from virtual_ca.web import UiOptions, is_loopback_host
+from virtual_ca.web import UiOptions
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +122,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_import_kb_command(args, get_settings())
     if args.command == "ui":
         return run_ui_command(args, get_settings())
+    if args.command == "mcp":
+        return run_mcp_command(args, get_settings())
     parser.print_help(sys.stderr)
     return 2
 
@@ -314,6 +319,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="allow ephemeral model reasoning diagnostics in the UI (or set WEB_ALLOW_THINKING=true)",
     )
     ui.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow binding to a non-loopback host (no authentication is provided)",
+    )
+
+    mcp = subparsers.add_parser(
+        "mcp", help="serve the MCP Streamable HTTP endpoint (requires the [mcp] extra)"
+    )
+    mcp.add_argument(
+        "--host",
+        default=None,
+        help="bind address (default: MCP_HOST, i.e. 127.0.0.1; non-loopback needs --allow-remote)",
+    )
+    mcp.add_argument(
+        "--port",
+        type=_ui_port,
+        default=None,
+        help="port to listen on (default: MCP_PORT, i.e. 8001)",
+    )
+    mcp.add_argument(
         "--allow-remote",
         action="store_true",
         help="allow binding to a non-loopback host (no authentication is provided)",
@@ -943,6 +968,51 @@ def run_ui_command(
             err_stream.write(
                 "virtual-ca ui: error: web UI dependencies are not installed "
                 f'({exc}). Install them with: pip install -e ".[web]"\n'
+            )
+            return 2
+        runner = imported_runner
+    try:
+        return int(runner(settings, options))
+    except KeyboardInterrupt:  # pragma: no cover - interactive Ctrl+C
+        return 0
+
+
+def run_mcp_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    server_runner: Callable[[Settings, McpOptions], int] | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Validate ``mcp`` options and start the MCP server (lazy extra import)."""
+    err_stream = err if err is not None else sys.stderr
+    host = (getattr(args, "host", None) or settings.mcp_host or "").strip()
+    port = getattr(args, "port", None)
+    if port is None:
+        port = settings.mcp_port
+    if not host:
+        err_stream.write("virtual-ca mcp: error: host must not be empty\n")
+        return 2
+    options = McpOptions(
+        host=host,
+        port=int(port),
+        allow_remote=bool(getattr(args, "allow_remote", False)),
+    )
+    if not is_loopback_host(options.host) and not options.allow_remote:
+        err_stream.write(
+            f"virtual-ca mcp: error: refusing to bind non-loopback host {options.host!r} "
+            "without --allow-remote (the MCP server has no authentication)\n"
+        )
+        return 2
+    runner: Callable[[Settings, McpOptions], int] | None = server_runner
+    if runner is None:
+        try:
+            from virtual_ca.mcp.runner import run_mcp_server as imported_runner
+        except ImportError as exc:
+            err_stream.write(
+                "virtual-ca mcp: error: MCP dependencies are not installed "
+                f'({exc}). Install them with: pip install -e ".[mcp]"\n'
             )
             return 2
         runner = imported_runner

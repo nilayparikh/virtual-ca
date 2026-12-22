@@ -8,8 +8,9 @@ imported lazily by the CLI.
 
 from __future__ import annotations
 
-import ipaddress
 from dataclasses import dataclass
+
+from virtual_ca.net import is_loopback_host
 
 
 @dataclass(frozen=True)
@@ -21,17 +22,6 @@ class UiOptions:
     open_browser: bool = False
     allow_remote: bool = False
     allow_thinking: bool = False
-
-
-def is_loopback_host(host: str) -> bool:
-    """Return True for loopback hosts (``localhost``, ``127.0.0.0/8``, ``::1``)."""
-    normalized = host.strip().strip("[]").lower()
-    if normalized == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(normalized).is_loopback
-    except ValueError:
-        return False
 
 
 __all__ = ["UiOptions", "is_loopback_host"]

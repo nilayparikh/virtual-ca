@@ -11,9 +11,9 @@
 > `README.md` and `LICENSE.md` for the full notice.
 
 > **Status:** Authoritative design contract for Virtual CA v3.2 — offline post-Docling bundles,
-> dual-loop Learning + Serving agents, all-local embedded storage, and the optional local web
-> UI/streaming layer (§5.4). LLM reasoning: `qwen3.8-flash-next`; embeddings:
-> `qwen3-embedding-4b`.
+> dual-loop Learning + Serving agents, all-local embedded storage, the optional local web
+> UI/streaming layer (§5.4), and the optional MCP Streamable HTTP server (§5.5). LLM reasoning:
+> `qwen3.8-flash-next`; embeddings: `qwen3-embedding-4b`.
 
 ---
 
@@ -31,6 +31,147 @@ database server, Docker, or separate serving process.
 |---|---|---|
 | **Learning Agent** (offline batch) | Load/classify/understand offline bundles; deterministically extract statutory structure; use LLM for table classification, contextual enrichment, semantic linking and summaries; validate every proposal against source evidence; commit memory. | Graph vertices/edges, contextualized chunks, table facts, memory notes, concept links, embeddings, ledger |
 | **Serving Agent** (interactive) | Combine LTM with session STM; deterministic prep + 1–2-call tool-using LLM loop; deterministic self-verification; cite or refuse. | Provenance-rich context blocks (`query`) or cited answer + verification (`ask`/`chat`) |
+
+### Architecture diagram
+
+The diagram shows both learning paths (statutory and generic Information Packs), the all-local
+embedded LTM/STM stores, the Serving Agent retrieval and verification loop, and the transport
+interfaces. Solid arrows are primary data/control flow; dashed arrows are auxiliary or optional
+flows (cache/registry reads, embedding degradation, streaming events, snapshot/restore, reset
+pruning).
+
+```mermaid
+flowchart TB
+    subgraph INPUTS["Offline inputs (no Docling service)"]
+        SB["Statutory document bundles<br/>DoclingDocument JSON / wrapped / Markdown<br/>+ optional metadata.json"]
+        IP["Information Packs (directory or .zip)<br/>pack.json + per-document Docling JSON<br/>+ optional annotations.json"]
+    end
+
+    subgraph LEARNING["Learning Agent — statutory (offline batch)"]
+        direction LR
+        L1["SourceBundleLoader<br/>SHA-256 fingerprint + normalization"]
+        L2["Deterministic core<br/>tables + mappings + segmentation<br/>+ extractors + chunk drafts"]
+        L3["LLM enrichment (3 prompts)<br/>table_classifier_v1 · table_facts_v1<br/>section_enricher_v1"]
+        L4["Validation gate<br/>schema + whitelist + UID resolution<br/>+ evidence quote + numeric grounding"]
+        L5["MemoryCommitter<br/>2,560-dim contextual embeddings<br/>+ graph + FTS commit"]
+        L1 --> L2
+        L2 --> L3
+        L3 --> L4
+        L4 --> L5
+    end
+
+    subgraph PACKS["PackAgent — mandatory / developmental (generic deterministic path, no LLM)"]
+        direction LR
+        P1["Safe dir/zip loader<br/>strict pack.json + fingerprint"]
+        P2["Generic Docling unitizer<br/>headings + text + tables"]
+        P3["Grounding checks<br/>statutory anchors + quotes + facts"]
+        P4["PackAgent<br/>stage · replace by pack_id · rollback<br/>remove · per-track/full reset"]
+        P1 --> P2
+        P2 --> P3
+        P3 --> P4
+    end
+
+    subgraph LTM["Long-Term Memory — all-local embedded (LOCAL_KB_DIR)"]
+        direction LR
+        CH[("ChromaDB<br/>statutory_chunks collection<br/>2,560-dim vectors")]
+        NX[("NetworkX MultiDiGraph<br/>atomic graph.json<br/>statutory + concept + pack graph")]
+        FTS[("SQLite fts.db<br/>FTS5 + canonical chunks + documents<br/>learning ledger + review_queue<br/>info_packs + llm_cache")]
+        SES[("SQLite sessions.db<br/>session-scoped STM")]
+    end
+
+    subgraph SERVING["Serving Agent — interactive (1–2 LLM calls typical)"]
+        direction TB
+        S1["Deterministic prep<br/>citation extraction + STM prompt context"]
+        R["RetrievalEngine<br/>vector + FTS5 + RRF (k=60)<br/>soft applicability boost + 1-hop expansion<br/>SUPPLEMENTS + Small-to-Big hydration<br/>+ authority ordering"]
+        TOOLS["Tool layer<br/>resolve_mapping · get_section_neighborhood<br/>hybrid_search · get_chunk"]
+        S2["serving_agent_system_v1<br/>planning + tool choice + grounded drafting<br/>tool loop ≤ 4 continuations"]
+        VER["Deterministic verifier (no LLM)<br/>strict [uid] + plain-text mentions<br/>mapping flags + stub disclosure<br/>pack attribution + groundedness"]
+        REPAIR["answer_repair_v1<br/>only on hard failure (once)"]
+        OUT["Answer<br/>+ citations + VerificationReport<br/>+ trace / usage"]
+        QOUT["QueryResult<br/>context blocks + trace (no LLM)"]
+        S1 --> R
+        R -->|"initial context blocks"| S2
+        S2 -->|"tool calls"| TOOLS
+        TOOLS -->|"execute"| R
+        R -->|"compact [uid] tool blocks"| S2
+        R --> QOUT
+        S2 -->|"final draft"| VER
+        R -->|"all retrieved + hydrated blocks"| VER
+        VER -->|"hard failure"| REPAIR
+        REPAIR -->|"repaired draft"| VER
+        VER --> OUT
+    end
+
+    subgraph STM["Short-Term Memory — session-scoped"]
+        direction TB
+        STATE["Session state<br/>taxpayer profile + active legal context<br/>+ conversation buffer + rolling summary"]
+        UPD["session_updater_v1<br/>post-turn slot deltas + rolling summary"]
+        STATE -->|"prompt context"| S1
+        OUT -->|"answer + citations"| UPD
+        UPD -->|"validated profile / summary deltas"| STATE
+    end
+
+    subgraph INTERFACES["Interfaces"]
+        direction LR
+        CLI["virtual-ca CLI<br/>learn · pack · query · ask · chat<br/>stats · review · export-kb · import-kb"]
+        LIB["Python library<br/>VirtualCA facade"]
+        WEB["Optional local web UI<br/>FastAPI + SSE (Serving-only)<br/>no new prompts or stages"]
+        MCP["Optional MCP server<br/>Streamable HTTP, stateless JSON<br/>Serving-only, no reasoning"]
+        XFER["KB export / import<br/>directory or .zip"]
+    end
+
+    GW["External gateway — only network dependency<br/>qwen3-embedding-4b embeddings<br/>qwen3.8-flash-next LLM"]
+
+    SB --> L1
+    IP --> P1
+    FTS -.->|"registry signature: skip unchanged"| L1
+
+    L3 <-->|"LLM calls (cached in fts.db)"| GW
+    L5 -->|"document embeddings"| GW
+    L5 -->|"vectors"| CH
+    L5 -->|"nodes + edges"| NX
+    L5 -->|"chunks + registry + ledger"| FTS
+
+    P4 -.->|"pack embeddings (degrade to FTS-only)"| GW
+    P4 -->|"pack vectors"| CH
+    P4 -->|"InfoPack / InfoUnit / SUPPLEMENTS"| NX
+    P4 -->|"info_unit chunks + info_packs"| FTS
+
+    CH -->|"vector search"| R
+    FTS -->|"BM25 + chunk hydration"| R
+    NX -->|"expansion + mapping + hydration"| R
+
+    S2 <-->|"chat completions / tool calls / stream"| GW
+    REPAIR <-->|"repair completion"| GW
+    UPD <-->|"post-turn update"| GW
+
+    SES <-->|"load / persist"| STATE
+    P4 -.->|"remove / reset prunes stale pack UIDs"| STATE
+
+    CLI --> L1
+    CLI --> P1
+    CLI --> S1
+    CLI --> XFER
+    LIB --> L1
+    LIB --> P1
+    LIB --> S1
+    LIB --> XFER
+    WEB -->|"chat/query + session CRUD + stats"| S1
+    OUT -.->|"ask_stream SSE events"| WEB
+    QOUT -.->|"query SSE events"| WEB
+    MCP -->|"10 tools: retrieval · ask · sessions · stats"| S1
+    OUT -.->|"verified Answer (ask tool)"| MCP
+    QOUT -.->|"context blocks (query_context)"| MCP
+    MCP -.->|"read-only session resources"| STATE
+
+    XFER <-->|"snapshot / restore"| CH
+    XFER <-->|"snapshot / restore"| NX
+    XFER <-->|"snapshot / restore"| FTS
+    XFER <-->|"optional sessions"| SES
+
+    classDef external stroke-dasharray: 5 5
+    class GW external
+```
 
 ### Design principles (non-negotiable)
 
@@ -62,6 +203,13 @@ database server, Docker, or separate serving process.
     channel only: it never enters `Answer`, traces, citations, STM/session state, logs, errors, or
     KB exports. The optional local web UI is a presentation layer with no new prompts or pipeline
     stages.
+12. **MCP is Serving-only and never exposes reasoning** — the optional MCP server (`virtual-ca
+    mcp`, §5.5) is an additive stateless JSON Streamable HTTP transport over the same `VirtualCA`.
+    It exposes only read-only retrieval, grounded `ask`, STM session management and stats; it adds
+    no internal prompts or pipeline stages (the 6 internal gateway prompts stay unchanged; the 3
+    MCP prompts are static client-side templates) and never returns `reasoning_content` or
+    thinking diagnostics. The embedded KB stays single-process: run only one serving transport
+    (`ui` or `mcp`) per `LOCAL_KB_DIR`.
 
 ---
 
@@ -615,6 +763,108 @@ working; `ui` imports the web runner lazily and prints an install hint.
   Diagnostics are live-only - reload restores STM turns/profile/summary through
   `/api/sessions/{id}`, not past thinking/trace.
 
+### 5.5 MCP server (Streamable HTTP, additive transport layer)
+
+`virtual-ca mcp` exposes the Serving Agent to external MCP hosts over **MCP Streamable HTTP** on
+`http://127.0.0.1:8001/mcp` by default. It is the MCP counterpart of `virtual-ca ui`: an optional
+`[mcp]` extra (`mcp>=2.3,<3`, official MCP Python SDK v2 `MCPServer` API) layered over the same
+single-process `VirtualCA`, retrieval engine, Serving loop, deterministic verifier and STM. The
+base install (and a `[web]`-only install) keeps working: `virtual-ca mcp` imports
+`virtual_ca.mcp.runner` lazily and prints an install hint when the extra is missing, and
+`virtual_ca/mcp/__init__.py` imports only the standard library. No new internal gateway prompts
+or pipeline stages are added.
+
+**Transport and sessions**
+
+- Streamable HTTP at `/mcp` (a tiny `GET /` index returns `{"name","version","endpoint"}`), one
+  uvicorn worker, **stateless** (`stateless_http=True`) with **JSON responses**
+  (`json_response=True`): no `Mcp-Session-Id` tracking, no GET event stream, no resumability,
+  no server-initiated sampling/elicitation/roots, no answer streaming. Request body capped at
+  262,144 bytes (256 KiB, `413` before parsing).
+- Conversation memory is domain state in the existing STM SQLite store keyed by the explicit
+  `session_id` tool argument, independent of the transport. Per-session `asyncio` turn locks
+  reject concurrent `ask` calls for the same `session_id` (`ToolError("session is already
+  processing a turn")`); `reset_session` refuses a busy session with the same message; different
+  sessions and session-less calls run concurrently. Sessions expire per `STM_TTL_HOURS`.
+- `ask` is the only tool that calls the internal answer LLM (same `ServingAgent` hot path as
+  CLI/web, including the optional `thinking_budget_tokens` preset cap forwarded as
+  `reasoning_budget_tokens`). With `LLM_ENABLED=false`, `ask` returns the exact tool error
+  `LLM is disabled (LLM_ENABLED=false); use query_context, hybrid_search, get_chunk or
+  resolve_mapping (no server LLM required).` Deterministic tools never call the internal answer
+  LLM; `query_context`/`hybrid_search` may call the embedding gateway with the existing FTS
+  fallback.
+- Model `reasoning_content`/thinking diagnostics are **never** exposed over MCP (no toggle, no
+  fields, no events, not in errors/stats/capabilities/resources).
+
+**Tools (10, strict arguments, one compact JSON object result)**
+
+| Tool | Internal LLM? | STM write? | Behavior |
+|---|---|---|---|
+| `ask` | Yes | Only with `session_id` | Verified grounded answer + `citations` + compact `sources` + `verification` + `warnings` + `usage`/`model`/`llm_calls`/`session_updated`/`stm_delta`; optional `include_trace` (no reasoning). |
+| `query_context` | No | No (read-only session seed) | Deterministic authority-ordered hydrated blocks (same as web Query / CLI `query`), optional `include_trace`. |
+| `hybrid_search` | No | No | Vector + FTS5 lookup with deterministic hard filters (`statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`); no expansion/hydration. |
+| `get_chunk` | No | No | One UID plus Small-to-Big hydrated parent/sibling blocks. |
+| `get_section_neighborhood` | No | No | Related rules/forms/xrefs/notes/mappings/supplements via `include` and `hops` 1–2. |
+| `resolve_mapping` | No | No | Deterministic new↔old mapping lookup (direction/status/stubs/blocks). |
+| `create_session` | No | Creates | Fresh STM session ID + state. |
+| `get_session` | No | No | Read-only lookup (`found=false` without creating). |
+| `reset_session` | No | Deletes | Idempotent session clear; busy sessions refused. |
+| `get_stats` | No | No | KB stats + pack summaries + LLM gate/model + transport mode + limits. |
+
+- Shared limits/validation reuse `serving/validation.py`: `question`/`query` 1–8,000 non-blank
+  chars; `session_id` `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; `statute_code` normalized
+  `[A-Z0-9][A-Z0-9_-]{0,31}`; `top_k` 1–50 (default from `DEFAULT_QUERY_TOP_K`, 8);
+  `thinking_budget_tokens` presets `{65536, 98304, 131072, 196608, 262144}` (default 65536);
+  `uid`/`section` ≤128 chars; `include`/`filters` enum/strict-key only. Unknown argument keys
+  are rejected (`extra="forbid"` schema patched into the SDK tool metadata).
+- MCP blocks reuse the compact Serving tool payload (`compact_block`) and add
+  `content_truncated: bool`; block `content` is capped at 1,600 characters. Full untruncated
+  hydrated text is available through the `virtualca://chunks/{uid}` resource. Every MCP block
+  carries provenance plus pack fields (`track`, `pack_id`, `revision`, `issuer`, `unit_kind`,
+  `fact_key`, `anchors`) even for statutory blocks.
+- Anticipated failures map to sanitized `ToolError` messages; validation failures surface as
+  SDK/Pydantic tool errors (`isError=true`).
+
+**Resources (8)**
+
+| URI | Content |
+|---|---|
+| `virtualca://guide` | `text/markdown` usage guide (workflow, citation rules, stub/mapping/pack semantics, sessions, limits, disclaimer). |
+| `virtualca://capabilities` | Version, LLM gate/model, transport mode, limits/defaults, exposed tool/resource/prompt names (no secrets). |
+| `virtualca://stats` | Same statistics object as `VirtualCA.stats()`. |
+| `virtualca://documents` | Learned document summaries (no local paths or hashes). |
+| `virtualca://packs` | Learned pack summaries. |
+| `virtualca://packs/{pack_id}` | One pack summary + `summary`, `statute_codes`, sanitized `documents`, `learn_run_id`. |
+| `virtualca://sessions/{session_id}` | Read-only STM `SessionState`; never auto-creates. |
+| `virtualca://chunks/{uid}` | Full untruncated hydrated blocks for one UID. |
+
+**Prompts (3, static client templates)**
+
+`grounded_answer`, `research_question`, `compare_section_mapping` are MCP `prompts/*` templates
+that return message text only: they call no server LLM/tools and are **not** part of the six
+internal gateway prompts. The `initialize` response carries server instructions describing the
+tools, workflows and safety rules.
+
+**Security and scope**
+
+- Loopback bind by default (`MCP_HOST=127.0.0.1`, `MCP_PORT=8001`); non-loopback binds require
+  `--allow-remote` (CLI exit 2 otherwise) and print a warning because there is **no
+  authentication**. No CORS, TLS termination or OAuth.
+- Explicit SDK DNS-rebinding protection (`TransportSecuritySettings`): loopback defaults allow
+  hosts `127.0.0.1`, `localhost`, `[::1]` (with optional `:*` ports) and their `http://` origins.
+  Non-loopback binds add the concrete bind host plus optional comma-separated
+  `MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS`. A wildcard remote bind (`0.0.0.0`/`::`) without an
+  explicit allowlist disables the SDK Host/Origin check and prints a prominent warning (trusted
+  networks only).
+- Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. Unexpected ASGI exceptions are
+  logged and return a generic JSON-RPC-shaped `500` (or are logged without re-raising if the
+  response already started); secrets, env values, `source_path`, hashes and reasoning never
+  appear in responses, errors or capabilities.
+- Scope is Serving-only and read-only for the KB: retrieval, `ask`, STM session create/read/reset
+  and stats. Learning, pack mutations, review resolution, KB export/import and other KB writes
+  are not exposed. Run only one serving transport (`ui` or `mcp`) per `LOCAL_KB_DIR`.
+
 ---
 
 ## 6. External Services & Prompt Inventory
@@ -652,7 +902,10 @@ working; `ui` imports the web runner lazily and prints an install hint.
 Deferred: `structure_repair_v1`, FAQ/concept-note generation. The streaming API and local web UI
 add **no prompts and no pipeline stages** — they reuse the same six prompts and Serving loop.
 Information Pack learning (§3.5) is deterministic and adds no prompt; the six serving/learning
-prompts above remain the total inventory.
+prompts above remain the total inventory. The MCP server (§5.5) also adds no internal prompt or
+pipeline stage: its three MCP prompts (`grounded_answer`, `research_question`,
+`compare_section_mapping`) are static client-side templates returned by `prompts/get` that never
+call the gateway, so the internal inventory stays at six.
 
 ---
 
@@ -670,6 +923,7 @@ All via pydantic-settings; `.env` git-ignored; no hardcoded URLs/keys; no `DOCLI
 | STM | `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`, `STM_TTL_HOURS=72` |
 | Retrieval/Serving | `VECTOR_TOP_N=30`, `FTS_TOP_N=30`, `RRF_K=60`, `GRAPH_MAX_HOPS=2`, `EXPANSION_TOP_K=5`, `DEFAULT_QUERY_TOP_K=8`, `CONTEXT_MAX_CHARS=24000`, `SERVING_MAX_TOOL_CALLS=4` |
 | Web UI (optional `[web]` extra) | `WEB_HOST=127.0.0.1`, `WEB_PORT=8000`, `WEB_ALLOW_THINKING=false` |
+| MCP server (optional `[mcp]` extra) | `MCP_HOST=127.0.0.1`, `MCP_PORT=8001`, `MCP_ALLOWED_HOSTS` (blank), `MCP_ALLOWED_ORIGINS` (blank) |
 | Logging | `LOG_LEVEL=INFO` |
 
 ---
@@ -693,16 +947,22 @@ virtual-ca pack show <pack_id> [--json]
 virtual-ca pack remove <pack_id> [--yes] [--dry-run] [--json]
 virtual-ca pack reset [--track mandatory|developmental] [--yes] [--dry-run] [--json]
 virtual-ca ui [--host HOST] [--port PORT] [--open] [--allow-thinking] [--allow-remote]
+virtual-ca mcp [--host HOST] [--port PORT] [--allow-remote]
 ```
 
 Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.ask_stream()`, `.session()`,
 `.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()`, `.validate_pack()`,
-`.learn_pack()`, `.list_packs()`, `.get_pack()`, `.remove_pack()`, `.reset_packs()`;
+`.learn_pack()`, `.list_packs()`, `.get_pack()`, `.remove_pack()`, `.reset_packs()`, plus the
+read-only Serving helpers `.get_session()`, `.list_documents()`, `.hybrid_search()`,
+`.get_chunk()`, `.section_neighborhood()` and `.resolve_mapping()` used by the MCP tools;
 `.ask()`/`.ask_stream()` accept optional `thinking_budget_tokens` (forwarded to the gateway as
 `reasoning_budget_tokens`); direct `LearningAgent`, `ServingAgent`, `PackAgent` for tests.
 `--json` = Pydantic-serialized responses.
 `ui` requires the optional `[web]` extra and serves the static browser app; non-loopback hosts
-need `--allow-remote`.
+need `--allow-remote`. `mcp` requires the optional `[mcp]` extra (`mcp>=2.3,<3`) and serves MCP
+Streamable HTTP at `/mcp` (default `http://127.0.0.1:8001/mcp`); non-loopback hosts need
+`--allow-remote`; `create_mcp_app`/`create_mcp_server` are importable from `virtual_ca.mcp.server`
+for embedding/tests.
 
 ---
 
@@ -731,6 +991,17 @@ need `--allow-remote`.
   `ServingAgent` budget forwarding, token-usage totals and validation; CLI `ui`
   parser/gates/lazy-extra hint/runner wiring; runner loopback gate, browser-open thread and
   bind-failure paths.
+- **MCP server tests:** SDK client round-trip over in-process ASGI and real loopback uvicorn
+  (`initialize`, `tools/list` annotations + strict schemas, `resources/list|templates|read`,
+  `prompts/list|get`); all 10 tools incl. `ask` with/without session, `query_context`,
+  `hybrid_search` filters, hydrated `get_chunk`, neighborhood, mapping direction/status, session
+  create/get/reset/busy locks, `get_stats`; LLM-disabled exact error; content cap +
+  `content_truncated` + full chunk resource; resources (guide/capabilities/stats/documents/packs/
+  pack detail sanitized/session/chunk) and static prompts; transport security (loopback
+  Host/Origin allowlists, `--allow-remote` gate + warning, extra allowlists, wildcard warning),
+  421 Host / 403 Origin / 413 body / index / security headers / stateless JSON; guard middleware
+  generic 500 + already-started responses; CLI `mcp` parser/gates/lazy-extra hint; runner banner,
+  bind failure, shutdown close; `VirtualCA` read-only helper facade tests.
 - **Reference bundle regression (local, skipped if absent):** 910 pages, 303 tables, 29 mapping
   tables, 43 degraded, 536/536 sections or reported misses, glitch repairs, section 2/3 boundaries.
 - **Golden eval (`tests/eval/`):** 34 synthetic queries + 27 reference-bundle
@@ -743,8 +1014,12 @@ need `--allow-remote`.
 - **Live integration (`scripts/integration_check.py`):** `/models` + `qwen3.8-flash-next`
   chat + JSON + forced tool-call + streaming smoke; embeddings 2,560 dims; mini auto-learn on the
   hierarchy fixture → query + streamed `ask_stream` with live LLM (draft matches verified answer,
-  verification + citation resolution + session) → stats; optional real bundle learn via
-  `--real-bundle`; non-zero exit on failure; keys never printed (redacted errors).
+  verification + citation resolution + session) → stats; MCP Streamable HTTP smoke on an
+  ephemeral loopback port via the official SDK client (skipped when `[mcp]` is absent or
+  `--skip-mcp`): `tools/list`, `get_stats`, `query_context`, verified `ask` + STM session
+  persistence/reset, capabilities resource; optional real bundle learn via `--real-bundle`;
+  non-zero exit on failure; keys never printed (redacted errors). A separate live MCP smoke test
+  (`tests/integration/test_live_mcp.py`) is gated on `VIRTUAL_CA_LIVE=1`.
 
 ---
 
@@ -773,10 +1048,16 @@ All components described in this document are implemented and verified:
   presets 64K/96K/128K/192K/MAX 262,144 with context-window-safe `max_tokens`,
   `ServingAgent.ask_stream`, `VirtualCA.ask_stream`, streaming `LLMClient.chat`, CLI/live
   integration checks).
+- MCP server (`virtual-ca mcp`, optional `[mcp]` extra, official MCP Python SDK v2 `MCPServer`,
+  Streamable HTTP stateless JSON at `/mcp`, 10 Serving-only tools, 8 resources, 3 static prompt
+  templates, strict argument schemas, 1,600-char block cap + full chunk resource, per-session
+  turn locks, DNS-rebinding allowlist + `--allow-remote` gate, shared validation helpers,
+  integration smoke and live test).
 
 Storage remains all-local embedded (ChromaDB + NetworkX + SQLite); there is no
-Postgres/AGE/pgvector or external database/serving daemon. The optional `virtual-ca ui` process
-is the only additional in-package process and runs in-process against the same embedded KB.
+Postgres/AGE/pgvector or external database/serving daemon. The optional `virtual-ca ui` and
+`virtual-ca mcp` commands are additive in-package transports that run in-process against the same
+embedded KB (one serving process at a time per `LOCAL_KB_DIR`).
 
 ---
 

@@ -11,6 +11,7 @@ from types import ModuleType
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.unit.serving.helpers import make_lexical_embeddings, make_settings
 from virtual_ca.clients.llm import LLMClient
@@ -275,6 +276,15 @@ async def test_integration_check_passes_with_mocked_gateway(tmp_path: Path) -> N
     assert mini.metrics["stats"]["documents"] >= 1
     assert mini.metrics["stats"]["chunks"] >= 1
     assert mini.metrics["session_turns"] >= 2
+    mcp_step = by_name["mcp_smoke"]
+    assert mcp_step.status == "passed", mcp_step.detail
+    assert len(mcp_step.metrics["tools"]) == 10
+    assert mcp_step.metrics["query_block_count"] >= 1
+    assert mcp_step.metrics["answer_verification_passed"] is True
+    assert mcp_step.metrics["citations"] == ["ITA_2025:SEC:15"]
+    assert mcp_step.metrics["session_turns"] >= 2
+    assert mcp_step.metrics["session_deleted"] is True
+    assert mcp_step.metrics["resource_tools"] == 10
     assert by_name["real_bundle"].status == "skipped"
 
     text = SCRIPT.format_report(report)
@@ -335,6 +345,45 @@ async def test_integration_redaction_and_models_failure() -> None:
     assert step.status == "failed"
     assert "HTTP 401" in step.detail
     assert "super-secret-gateway-key" not in step.detail
+
+
+async def test_integration_check_skip_mcp_flag_and_missing_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = make_settings(embedding_dim=8)
+    llm = _fake_llm(settings)
+    embeddings = make_lexical_embeddings(settings)
+    http = _fake_models_http(settings)
+    try:
+        report = await SCRIPT.run_integration_check(
+            settings,
+            llm=llm,
+            embeddings=embeddings,
+            http_client=http,
+            fixture=FIXTURE,
+            mini_learn_mode="off",
+            skip_mcp=True,
+            work_dir=tmp_path / "skip",
+        )
+        assert report.passed is True
+        mcp_step = next(step for step in report.steps if step.name == "mcp_smoke")
+        assert mcp_step.status == "skipped"
+        assert "--skip-mcp" in mcp_step.detail
+
+        monkeypatch.setattr(SCRIPT, "_mcp_available", lambda: False)
+        missing = await SCRIPT.check_mcp_smoke(
+            settings,
+            llm,
+            embeddings,
+            fixture=FIXTURE,
+            work_dir=tmp_path / "missing-extra",
+        )
+        assert missing.status == "skipped"
+        assert "MCP dependencies are not installed" in missing.detail
+    finally:
+        await llm.close()
+        await embeddings.close()
+        await http.aclose()
 
 
 async def test_integration_mini_pipeline_fails_when_fixture_missing(tmp_path: Path) -> None:

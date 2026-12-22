@@ -1,6 +1,6 @@
 # BENCHMARK.md — Tests, Golden Evaluation & Real-Bundle Benchmarks
 
-Measured locally on Windows (Python 3.10.11, repo `.venv`) on 2026-12-19; live `.local_kb`
+Measured locally on Windows (Python 3.10.11, repo `.venv`) on 2026-12-21; live `.local_kb`
 learning completed 2026-12-19. All metrics below
 are reproducible from this checkout; commands are listed with each section. The reference
 eval is optional (it runs only when the git-ignored bundles under `data/examples/` are present)
@@ -21,21 +21,23 @@ model-independent lower bound for the live 2,560-dim `qwen3-embedding-4b` embedd
 .\.venv\Scripts\python.exe -m tests.eval.runner --reference --report tests/eval/eval_report.json
 
 # Optional live gateway smoke (set VIRTUAL_CA_LIVE=1; needs .env credentials)
-.\.venv\Scripts\python.exe -m pytest tests/integration/test_live_clients.py
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_live_clients.py tests/integration/test_live_mcp.py
+.\.venv\Scripts\python.exe scripts\integration_check.py
 ```
 
 ## 1. Test suite and static checks
 
 | Check | Result |
 |---|---|
-| `pytest` (unit + integration + eval tests) | **579 passed, 2 skipped** (581 collected; the 2 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`) |
+| `pytest` (unit + integration + eval tests) | **682 passed, 3 skipped** (685 collected; the 3 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP) |
 | `ruff check .` | All checks passed |
-| `ruff format --check .` | 177 files already formatted |
-| `mypy` (strict, `src/`) | Success: no issues in 65 source files |
-| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (8,991 statements, 640 missed; 3,326 branches, 435 partial; branch coverage enabled) |
+| `ruff format --check .` | 196 files already formatted |
+| `mypy` (strict, `src/`) | Success: no issues in 73 source files |
+| Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (11,005 statements, 789 missed; 3,938 branches, 534 partial; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
-| Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; keys redacted |
+| Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; MCP Streamable HTTP smoke (official SDK client, ephemeral loopback port) passed: 10 tools, query 11 blocks, verified `ask` with 9 citations, STM session persisted (2 turns) and reset, capabilities resource; keys redacted |
 | Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, thinking-budget selector + presets and five-level text-size control in served assets and headless Chrome DOM/screenshot |
+| MCP server smoke (`virtual-ca mcp` + official SDK client) | Stateless JSON `/mcp` initialize + `tools/list` (10 annotated tools), resources list/templates/read (8 resources), prompts list/get (3 templates), strict-arg rejection, content cap/`content_truncated` + full chunk resource, DNS-rebinding Host/Origin allowlists (421/403), 413 body limit, security headers, generic 500; live MCP test (`tests/integration/test_live_mcp.py`) passed with `VIRTUAL_CA_LIVE=1` |
 
 Additional coverage includes Docling marker restoration, dynamic embedding request budgeting,
 bare-act/rules/forms/ordinal-schedule segmentation, nested clause UIDs, Rule/Form graph extraction
@@ -58,6 +60,15 @@ generic Docling unitization + tables, annotation quote/anchor/fact-grounding val
 replacement with rollback, embedding degradation, per-track/full hard reset with orphan sweep and
 session-memory pruning, KB export/import round-trip, serving authority/rendering/tools/verifier,
 and all `pack` CLI flows (using the seven fixtures in `data/examples/packs/`).
+The optional MCP server adds tests for the 10 strict tools (annotations, `extra="forbid"`
+schemas, `ask` with/without session, `query_context`, filters, hydrated chunks, neighborhood,
+mapping, session locks, `get_stats`, LLM-disabled exact error, content cap + full chunk resource),
+8 resources (sanitized pack/documents/session/chunk), 3 static prompts, transport security
+(loopback allowlists, `--allow-remote` gate/warning, extra allowlists, wildcard warning, 421
+Host / 403 Origin / 413 body / headers / stateless JSON), guard middleware generic 500, CLI
+`mcp` parser/gates/lazy-extra hint, runner banner/bind-failure/shutdown, read-only facade
+helpers, integration MCP smoke (`scripts/integration_check.py`) and the `VIRTUAL_CA_LIVE=1`
+live MCP test.
 
 ## 2. Golden evaluation (`tests/eval/eval_report.json`)
 

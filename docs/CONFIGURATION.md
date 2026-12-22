@@ -25,6 +25,10 @@ Set the endpoints to your own OpenAI-compatible gateway:
 | `STM_DB_PATH` / `STM_TTL_HOURS` | `./.local_kb/sessions.db` / `72` | SQLite session store / expiry |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8000` | Default bind address and port for `virtual-ca ui` |
 | `WEB_ALLOW_THINKING` | `false` | Server gate for ephemeral model-thinking diagnostics in the UI (`--allow-thinking` overrides) |
+| `MCP_HOST` / `MCP_PORT` | `127.0.0.1` / `8001` | Default bind address and port for `virtual-ca mcp` (`--host`/`--port` override) |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | _(blank)_ | Optional comma-separated extra `Host`/`Origin` allowlist entries for non-loopback MCP binds |
 
 > Replace the placeholder URLs with your actual gateway endpoint. Storage is always the local
 > embedded stack; there is no `STORAGE_BACKEND`, `DATABASE_URL`, or `POSTGRES_*` configuration.
+> The MCP server is Serving-only and never exposes model thinking/reasoning; see
+> [MCP.md](MCP.md) for its transport security and allowlist rules.

@@ -128,6 +128,26 @@ class TestValidation:
             with pytest.raises(ValidationError):
                 _settings(**bad)
 
+    def test_mcp_settings_defaults_and_bounds(self) -> None:
+        settings = _settings()
+        assert settings.mcp_host == "127.0.0.1"
+        assert settings.mcp_port == 8001
+        assert settings.mcp_allowed_hosts == ""
+        assert settings.mcp_allowed_origins == ""
+        custom = _settings(
+            mcp_host="0.0.0.0",
+            mcp_port=8765,
+            mcp_allowed_hosts="kb.internal",
+            mcp_allowed_origins="https://kb.internal",
+        )
+        assert custom.mcp_host == "0.0.0.0"
+        assert custom.mcp_port == 8765
+        assert custom.mcp_allowed_hosts == "kb.internal"
+        assert custom.mcp_allowed_origins == "https://kb.internal"
+        for bad in ({"mcp_port": 0}, {"mcp_port": 65536}, {"mcp_host": ""}):
+            with pytest.raises(ValidationError):
+                _settings(**bad)
+
 
 class TestPathHelpers:
     def test_derived_paths(self) -> None:

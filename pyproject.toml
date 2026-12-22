@@ -34,6 +34,9 @@ web = [
   "fastapi>=0.115,<1",
   "uvicorn>=0.30,<1",
 ]
+mcp = [
+  "mcp>=2.3,<3",
+]
 dev = [
   "mypy>=1.11,<2",
   "pre-commit>=3.7,<5",
@@ -109,5 +112,5 @@ warn_unused_ignores = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["chromadb.*", "networkx.*", "fastapi.*", "starlette.*", "uvicorn.*"]
+module = ["chromadb.*", "networkx.*", "fastapi.*", "starlette.*", "uvicorn.*", "mcp.*"]
 ignore_missing_imports = true

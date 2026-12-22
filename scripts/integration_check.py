@@ -7,7 +7,11 @@ Steps:
 3. Mini offline learn on the trimmed hierarchy fixture (live embeddings + LLM)
    → ``query`` and streamed ``ask`` with the live LLM → every ``[uid]`` citation
    resolves to a retrieved context block and deterministic verification passes.
-4. Optional full reference-bundle learn report + ``stats``
+4. MCP Streamable HTTP smoke (optional-gated on the ``[mcp]`` extra): start the
+   app on an ephemeral loopback port, initialize via the official SDK client,
+   verify ``tools/list``, ``get_stats``, ``query_context``, a grounded ``ask``
+   with session follow-up, and a resource read.
+5. Optional full reference-bundle learn report + ``stats``
    (``--real-bundle [PATH]``; expensive — loads/embeds the real 910-page bundle).
 
 Exit code is non-zero when any required step fails. API keys are never printed
@@ -15,17 +19,20 @@ and error messages are redacted. Usage::
 
     .\\.venv\\Scripts\\python.exe scripts\\integration_check.py
     .\\.venv\\Scripts\\python.exe scripts\\integration_check.py --real-bundle --real-bundle-mode off
+    .\\.venv\\Scripts\\python.exe scripts\\integration_check.py --skip-mcp
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -581,6 +588,311 @@ async def check_mini_pipeline(
         storage.close()
 
 
+def _mcp_available() -> bool:
+    """Return True when the optional ``[mcp]`` extra dependencies import."""
+    try:
+        for module in ("mcp", "starlette", "httpx2", "uvicorn"):
+            importlib.import_module(module)
+    except ImportError:
+        return False
+    return True
+
+
+async def check_mcp_smoke(
+    settings: Settings,
+    llm: LLMClient,
+    embeddings: EmbeddingsClient,
+    *,
+    fixture: Path,
+    work_dir: Path,
+) -> StepResult:
+    """MCP Streamable HTTP smoke over an ephemeral loopback port (SDK client)."""
+    metrics: dict[str, Any] = {}
+    if not _mcp_available():
+        return StepResult(
+            "mcp_smoke",
+            "skipped",
+            "optional step skipped: MCP dependencies are not installed (install .[mcp])",
+        )
+    if not await asyncio.to_thread(fixture.is_file):
+        return StepResult("mcp_smoke", "failed", f"fixture not found: {fixture}")
+    try:
+        import httpx2
+        import uvicorn
+        from mcp.client.session import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        from virtual_ca.app import VirtualCA
+        from virtual_ca.mcp.server import create_mcp_app
+        from virtual_ca.mcp.tools import TOOL_NAMES
+    except ImportError as exc:
+        return StepResult(
+            "mcp_smoke", "skipped", f"optional step skipped: MCP dependencies unavailable ({exc})"
+        )
+
+    storage = _make_storage(work_dir / "mcp_kb", settings, "mcp")
+    server: Any = None
+    server_task: asyncio.Task[Any] | None = None
+    virtual_ca: Any = None
+    try:
+        learner = LearningAgent(storage, settings=settings, llm=None, embeddings=embeddings)
+        reports = await learner.learn_bundle(
+            fixture,
+            statute_override="ITA_2025",
+            mode="off",
+            run_id="integration-mcp",
+        )
+        if not reports or reports[0].status != "completed":
+            status = reports[0].status if reports else "missing report"
+            return StepResult("mcp_smoke", "failed", f"mini learn status {status!r}", metrics)
+        if reports[0].counts.get("chunks", 0) <= 0:
+            return StepResult("mcp_smoke", "failed", "mini learn committed no chunks", metrics)
+
+        virtual_ca = VirtualCA(settings, storage=storage, llm=llm, embeddings=embeddings)
+        app = create_mcp_app(virtual_ca, settings=settings, host="127.0.0.1")
+        config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=0,
+            log_level="warning",
+            access_log=False,
+            timeout_graceful_shutdown=1,
+        )
+        server = uvicorn.Server(config)
+        server_task = asyncio.create_task(server.serve())
+        deadline = time.monotonic() + 10.0
+        while not server.started:
+            if server_task.done():
+                server_task.result()
+                raise RuntimeError("MCP server exited before startup")
+            if time.monotonic() > deadline:
+                raise TimeoutError("MCP server did not start within 10 seconds")
+            await asyncio.sleep(0.05)
+        sockets = server.servers[0].sockets
+        port = int(sockets[0].getsockname()[1])
+        base_url = f"http://127.0.0.1:{port}"
+        metrics["port"] = port
+
+        async with (
+            httpx2.AsyncClient(base_url=base_url, timeout=120.0) as http_client,
+            streamable_http_client(f"{base_url}/mcp", http_client=http_client) as streams,
+        ):
+            if len(streams) != 2:
+                return StepResult(
+                    "mcp_smoke", "failed", "MCP client did not open two streams", metrics
+                )
+            async with ClientSession(streams[0], streams[1]) as session:
+                init = await session.initialize()
+                metrics["server_name"] = init.server_info.name
+                metrics["server_version"] = init.server_info.version
+
+                tools_result = await session.list_tools()
+                tool_names = [tool.name for tool in tools_result.tools]
+                metrics["tools"] = tool_names
+                if tool_names != list(TOOL_NAMES):
+                    return StepResult(
+                        "mcp_smoke", "failed", f"unexpected tool list: {tool_names}", metrics
+                    )
+
+                stats_result = await session.call_tool("get_stats", {})
+                if stats_result.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"get_stats tool error: {stats_result.content[0].text}",
+                        metrics,
+                    )
+                stats_payload = stats_result.structured_content
+                if not isinstance(stats_payload, dict):
+                    return StepResult(
+                        "mcp_smoke", "failed", "get_stats returned no structured content", metrics
+                    )
+                kb_stats = stats_payload.get("stats")
+                if not isinstance(kb_stats, dict):
+                    kb_stats = {}
+                metrics["stats"] = {
+                    "documents": kb_stats.get("documents", 0),
+                    "chunks": kb_stats.get("chunks", 0),
+                }
+                if kb_stats.get("documents", 0) < 1 or kb_stats.get("chunks", 0) < 1:
+                    return StepResult(
+                        "mcp_smoke", "failed", "get_stats reports no documents/chunks", metrics
+                    )
+
+                created = await session.call_tool("create_session", {})
+                if created.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"create_session tool error: {created.content[0].text}",
+                        metrics,
+                    )
+                created_payload = created.structured_content or {}
+                session_id = str(created_payload.get("session_id", ""))
+                metrics["session_id"] = session_id
+
+                query_result = await session.call_tool(
+                    "query_context",
+                    {"question": "What does section 15 say about salaries?", "top_k": 8},
+                )
+                if query_result.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"query_context tool error: {query_result.content[0].text}",
+                        metrics,
+                    )
+                query_payload = query_result.structured_content or {}
+                query_blocks = query_payload.get("blocks") or []
+                query_uids = [
+                    str(block.get("uid")) for block in query_blocks if isinstance(block, dict)
+                ]
+                metrics["query_block_count"] = len(query_blocks)
+                if "ITA_2025:SEC:15" not in query_uids:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        "query_context did not include ITA_2025:SEC:15",
+                        metrics,
+                    )
+
+                ask_result = await session.call_tool(
+                    "ask",
+                    {
+                        "question": (
+                            "I am an individual under the new regime for AY 2026-27. "
+                            "What does section 15 say about salaries? Cite the UID."
+                        ),
+                        "session_id": session_id,
+                    },
+                )
+                if ask_result.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"ask tool error: {ask_result.content[0].text}",
+                        metrics,
+                    )
+                ask_payload = ask_result.structured_content
+                if not isinstance(ask_payload, dict):
+                    return StepResult(
+                        "mcp_smoke", "failed", "ask returned no structured content", metrics
+                    )
+                verification = ask_payload.get("verification")
+                if not isinstance(verification, dict):
+                    verification = {}
+                citations = ask_payload.get("citations")
+                if not isinstance(citations, list):
+                    citations = []
+                metrics["answer_verification_passed"] = bool(verification.get("passed"))
+                metrics["citations"] = citations
+                metrics["answer_chars"] = len(str(ask_payload.get("answer", "")))
+                if not verification.get("passed"):
+                    codes = [
+                        str(entry.get("code"))
+                        for entry in verification.get("hard_failures", [])
+                        if isinstance(entry, dict)
+                    ]
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"ask verification failed: {', '.join(codes)}",
+                        metrics,
+                    )
+                if not citations:
+                    return StepResult(
+                        "mcp_smoke", "failed", "ask returned no [uid] citations", metrics
+                    )
+                if not str(ask_payload.get("answer", "")).strip():
+                    return StepResult("mcp_smoke", "failed", "ask answer was empty", metrics)
+                serialized = json.dumps(ask_payload)
+                if "reasoning_content" in serialized.lower():
+                    return StepResult(
+                        "mcp_smoke", "failed", "ask payload leaked reasoning_content", metrics
+                    )
+                if ask_payload.get("session_updated") is not True:
+                    return StepResult(
+                        "mcp_smoke", "failed", "ask did not persist the STM session", metrics
+                    )
+
+                fetched = await session.call_tool("get_session", {"session_id": session_id})
+                if fetched.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"get_session tool error: {fetched.content[0].text}",
+                        metrics,
+                    )
+                fetched_payload = fetched.structured_content or {}
+                session_state = fetched_payload.get("session")
+                turns = session_state.get("turns") if isinstance(session_state, dict) else None
+                if fetched_payload.get("found") is not True or not isinstance(turns, list):
+                    return StepResult(
+                        "mcp_smoke", "failed", "get_session did not find the STM session", metrics
+                    )
+                metrics["session_turns"] = len(turns)
+                if len(turns) < 2:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"expected >= 2 session turns, got {len(turns)}",
+                        metrics,
+                    )
+
+                reset = await session.call_tool("reset_session", {"session_id": session_id})
+                if reset.is_error:
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        f"reset_session tool error: {reset.content[0].text}",
+                        metrics,
+                    )
+                reset_payload = reset.structured_content or {}
+                metrics["session_deleted"] = bool(reset_payload.get("deleted"))
+
+                resource = await session.read_resource("virtualca://capabilities")
+                if len(resource.contents) != 1:
+                    return StepResult(
+                        "mcp_smoke", "failed", "capabilities resource read failed", metrics
+                    )
+                capabilities = json.loads(resource.contents[0].text)
+                metrics["resource_tools"] = len(capabilities.get("tools", []))
+                if capabilities.get("tools") != list(TOOL_NAMES):
+                    return StepResult(
+                        "mcp_smoke",
+                        "failed",
+                        "capabilities resource tool list mismatch",
+                        metrics,
+                    )
+
+        return StepResult(
+            "mcp_smoke",
+            "passed",
+            (
+                f"initialized {metrics.get('server_name')} {metrics.get('server_version')}; "
+                f"{len(metrics.get('tools', []))} tools; query {metrics.get('query_block_count')} "
+                f"blocks; ask verified with {len(metrics.get('citations', []))} citation(s); "
+                f"session persisted ({metrics.get('session_turns')} turns) and reset"
+            ),
+            metrics,
+        )
+    except Exception as exc:
+        return StepResult("mcp_smoke", "failed", _safe_exception(exc, settings), metrics)
+    finally:
+        if server is not None:
+            server.should_exit = True
+        if server_task is not None:
+            try:
+                await asyncio.wait_for(server_task, timeout=5.0)
+            except (Exception, asyncio.CancelledError):
+                server_task.cancel()
+                with suppress(Exception, asyncio.CancelledError):
+                    await server_task
+        if virtual_ca is not None:
+            await virtual_ca.close()
+        storage.close()
+
+
 async def check_real_bundle(
     settings: Settings,
     llm: LLMClient,
@@ -665,6 +977,7 @@ async def run_integration_check(
     real_bundle: Path | None = None,
     real_bundle_mode: str = "off",
     mini_learn_mode: str = "auto",
+    skip_mcp: bool = False,
     work_dir: Path | None = None,
 ) -> IntegrationReport:
     """Run all required + optional live integration checks."""
@@ -701,6 +1014,24 @@ async def run_integration_check(
                 learn_mode=mini_learn_mode,
             )
         )
+        if skip_mcp:
+            steps.append(
+                StepResult(
+                    "mcp_smoke",
+                    "skipped",
+                    "optional step skipped (--skip-mcp)",
+                )
+            )
+        else:
+            steps.append(
+                await check_mcp_smoke(
+                    settings,
+                    llm_client,
+                    embeddings_client,
+                    fixture=fixture if fixture is not None else DEFAULT_FIXTURE,
+                    work_dir=effective_work_dir,
+                )
+            )
         if real_bundle is None:
             steps.append(
                 StepResult(
@@ -776,6 +1107,11 @@ def main(argv: list[str] | None = None) -> int:
         help="LLM mode for the optional real-bundle learn (default off)",
     )
     parser.add_argument(
+        "--skip-mcp",
+        action="store_true",
+        help="skip the optional MCP Streamable HTTP smoke step",
+    )
+    parser.add_argument(
         "--work-dir",
         type=Path,
         default=None,
@@ -792,6 +1128,7 @@ def main(argv: list[str] | None = None) -> int:
             real_bundle=Path(args.real_bundle) if args.real_bundle else None,
             real_bundle_mode=args.real_bundle_mode,
             mini_learn_mode=args.mini_learn_mode,
+            skip_mcp=args.skip_mcp,
             work_dir=args.work_dir,
         )
     )

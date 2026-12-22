@@ -1,11 +1,13 @@
 # Illustrative Information Packs
 
 Tracked, synthetic test packs for the mandatory and developmental learning tracks described in
-[`PLAN.md`](../../../PLAN.md). **These are illustrative fixtures, not legal or tax advice.** Values,
-thresholds, procedures and dates inside them are deliberately simplified for testing.
+[`ARCHITECTURE.md §3.5`](../../../ARCHITECTURE.md#35-supplementary-information-packs-mandatory--developmental)
+and [`docs/LEARNING.md`](../../../docs/LEARNING.md#mandatory-and-developmental-information-packs).
+**These are illustrative fixtures, not legal or tax advice.** Values, thresholds, procedures and
+dates inside them are deliberately simplified for testing.
 
 The statutory anchors (`ITA_2025:*`, `ITR_2026:*`) are real UIDs from the current local statutory
-KB, so the packs can be linked and learned against that KB once the pack feature is implemented.
+KB, so the packs can be linked and learned against that KB.
 
 ## Pack layout
 

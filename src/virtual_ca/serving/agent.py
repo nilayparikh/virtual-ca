@@ -31,15 +31,17 @@ from virtual_ca.config import Settings
 from virtual_ca.models import (
     Answer,
     ContextBlock,
+    HardFilters,
     QueryResult,
     SessionState,
+    TaxpayerProfile,
     TokenUsage,
     VerificationReport,
 )
 from virtual_ca.prompts import get_prompt
 from virtual_ca.serving.context import render_context
 from virtual_ca.serving.events import AgentEvent, AgentEventSink
-from virtual_ca.serving.retrieval import RetrievalEngine, RetrievalResult
+from virtual_ca.serving.retrieval import MappingResolution, RetrievalEngine, RetrievalResult
 from virtual_ca.serving.stm import (
     SessionUpdaterResponse,
     STMService,
@@ -88,6 +90,39 @@ class ServingAgent:
             self._llm = LLMClient(self._settings, cache=self._storage.llm_cache)
             self._owns_llm = True
         return self._llm
+
+    # ------------------------------------------------- deterministic retrieval
+
+    async def hybrid_search(
+        self,
+        query: str,
+        *,
+        top_k: int | None = None,
+        filters: HardFilters | None = None,
+        profile: TaxpayerProfile | None = None,
+    ) -> tuple[list[ContextBlock], dict[str, Any]]:
+        """Direct hybrid search (no LLM): context blocks + retrieval trace."""
+        return await self._retriever.hybrid_search(
+            query, top_k=top_k, filters=filters, profile=profile
+        )
+
+    def get_chunk(self, uid: str) -> list[ContextBlock]:
+        """Fetch one chunk UID with Small-to-Big hydration."""
+        return self._retriever.get_chunk(uid)
+
+    def section_neighborhood(
+        self,
+        uid: str,
+        *,
+        hops: int = 1,
+        include: list[str] | None = None,
+    ) -> tuple[list[ContextBlock], dict[str, list[dict[str, Any]]]]:
+        """Hydrated neighborhood blocks plus relation payloads."""
+        return self._retriever.section_neighborhood(uid, hops=hops, include=include)
+
+    def resolve_mapping(self, section: str, from_act: str, to_act: str) -> MappingResolution:
+        """Deterministic bidirectional mapping lookup via ``MAPS_FROM``."""
+        return self._retriever.resolve_mapping(section, from_act, to_act)
 
     # ----------------------------------------------------------------- query
 

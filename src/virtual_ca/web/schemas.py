@@ -2,26 +2,17 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from virtual_ca.config import THINKING_BUDGET_PRESETS
-
-MAX_MESSAGE_CHARS = 8000
-MAX_TOP_K = 50
-
-_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-_STATUTE_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,31}$")
-
-
-def validate_session_id(value: str) -> str:
-    """Validate and return a session id, raising ``ValueError`` when invalid."""
-    normalized = value.strip()
-    if not _SESSION_ID_RE.fullmatch(normalized):
-        raise ValueError("session_id must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-    return normalized
+from virtual_ca.serving.validation import MAX_MESSAGE_CHARS as MAX_MESSAGE_CHARS
+from virtual_ca.serving.validation import MAX_TOP_K as MAX_TOP_K
+from virtual_ca.serving.validation import (
+    normalize_statute_code,
+    validate_thinking_budget,
+)
+from virtual_ca.serving.validation import validate_session_id as validate_session_id
 
 
 class ChatRequest(BaseModel):
@@ -55,24 +46,12 @@ class ChatRequest(BaseModel):
     @field_validator("statute_code")
     @classmethod
     def _validate_statute_code(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.strip().upper()
-        if not normalized:
-            return None
-        if not _STATUTE_CODE_RE.fullmatch(normalized):
-            raise ValueError("statute_code must be a short code such as ITA_2025")
-        return normalized
+        return normalize_statute_code(value)
 
     @field_validator("thinking_budget_tokens")
     @classmethod
     def _validate_thinking_budget(cls, value: int | None) -> int | None:
-        if value is None:
-            return None
-        if value not in THINKING_BUDGET_PRESETS:
-            allowed = ", ".join(str(preset) for preset in THINKING_BUDGET_PRESETS)
-            raise ValueError(f"thinking_budget_tokens must be one of: {allowed}")
-        return value
+        return validate_thinking_budget(value)
 
 
 class SessionResponse(BaseModel):

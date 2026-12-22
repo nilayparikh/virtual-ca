@@ -118,6 +118,12 @@ class Settings(BaseSettings):
     web_port: int = Field(default=8000, ge=1, le=65535)
     web_allow_thinking: bool = False
 
+    # --- Local MCP server (`virtual-ca mcp`) ---
+    mcp_host: str = Field(default="127.0.0.1", min_length=1)
+    mcp_port: int = Field(default=8001, ge=1, le=65535)
+    mcp_allowed_hosts: str = ""
+    mcp_allowed_origins: str = ""
+
     @field_validator("embedding_api_url", "llm_base_url")
     @classmethod
     def _normalize_urls(cls, value: str) -> str:

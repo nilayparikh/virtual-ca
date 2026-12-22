@@ -16,11 +16,22 @@ from virtual_ca.clients.embeddings import EmbeddingsClient
 from virtual_ca.clients.llm import LLMClient
 from virtual_ca.config import Settings
 from virtual_ca.learning.agent import LearningAgent, LearningReport
-from virtual_ca.models import Answer, InfoPackRecord, PackTrack, QueryResult, SessionState
+from virtual_ca.models import (
+    Answer,
+    ContextBlock,
+    DocumentRecord,
+    HardFilters,
+    InfoPackRecord,
+    PackTrack,
+    QueryResult,
+    SessionState,
+    TaxpayerProfile,
+)
 from virtual_ca.packs.agent import PackAgent
 from virtual_ca.packs.models import PackReport, PackResetReport
 from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.events import AgentEvent
+from virtual_ca.serving.retrieval import MappingResolution
 from virtual_ca.serving.stm import STMService
 from virtual_ca.storage.factory import Storage, create_storage
 from virtual_ca.storage.local.transfer import KBExportReport, KBImportReport, KBTransferError
@@ -176,6 +187,37 @@ class VirtualCA:
         ):
             yield event
 
+    async def hybrid_search(
+        self,
+        query: str,
+        *,
+        top_k: int | None = None,
+        filters: HardFilters | None = None,
+        profile: TaxpayerProfile | None = None,
+    ) -> tuple[list[ContextBlock], dict[str, Any]]:
+        """Direct hybrid search (no answer LLM); context blocks + trace."""
+        return await self._serving_agent().hybrid_search(
+            query, top_k=top_k, filters=filters, profile=profile
+        )
+
+    def get_chunk(self, uid: str) -> list[ContextBlock]:
+        """Fetch one chunk UID with Small-to-Big hydration."""
+        return self._serving_agent().get_chunk(uid)
+
+    def section_neighborhood(
+        self,
+        uid: str,
+        *,
+        hops: int = 1,
+        include: list[str] | None = None,
+    ) -> tuple[list[ContextBlock], dict[str, list[dict[str, Any]]]]:
+        """Hydrated neighborhood blocks plus relation payloads."""
+        return self._serving_agent().section_neighborhood(uid, hops=hops, include=include)
+
+    def resolve_mapping(self, section: str, from_act: str, to_act: str) -> MappingResolution:
+        """Deterministic bidirectional mapping lookup via ``MAPS_FROM``."""
+        return self._serving_agent().resolve_mapping(section, from_act, to_act)
+
     def new_session_id(self) -> str:
         """Return a fresh session identifier without creating the session."""
         return self._stm.new_session_id()
@@ -187,8 +229,16 @@ class VirtualCA:
             self._stm.save(state)
         return state
 
+    def get_session(self, session_id: str) -> SessionState | None:
+        """Read-only STM lookup; missing/expired sessions return ``None``."""
+        return self._stm.load(session_id)
+
     def reset_session(self, session_id: str) -> bool:
         return self._stm.reset(session_id)
+
+    def list_documents(self) -> list[DocumentRecord]:
+        """Return all learned document registry records."""
+        return list(self.storage.registry.list())
 
     def stats(self) -> dict[str, Any]:
         return collect_stats(self.storage)

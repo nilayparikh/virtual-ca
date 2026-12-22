@@ -92,6 +92,9 @@ or a substitute for professional advice.
   sources/citations, session memory, raw events, a five-level text-size selector, configured
   model + token usage readouts, and thinking-budget presets. It is shipped as static assets
   inside the package: no Node build, CDN, or external service. See [docs/WEB_UI.md](docs/WEB_UI.md).
+- **MCP server (optional)** — `virtual-ca mcp` exposes the same Serving-only knowledge base over
+  **MCP Streamable HTTP** (`http://127.0.0.1:8001/mcp` by default) for MCP-capable clients, with
+  10 tools, 8 resources and 3 static prompt templates. See [docs/MCP.md](docs/MCP.md).
 
 ## Prerequisites
 
@@ -109,16 +112,18 @@ or a substitute for professional advice.
 
 # 2. Install the package in editable mode with dev extras
 python -m pip install -e ".[dev]"
-#    Optional: include the web UI dependencies (FastAPI + uvicorn)
+#    Optional: include the web UI and/or MCP server dependencies
 python -m pip install -e ".[dev,web]"
+python -m pip install -e ".[dev,mcp]"
 
 # 3. Create your local environment file (never commit .env)
 Copy-Item .env.example .env
 #    -> edit endpoints and fill in EMBEDDING_API_KEY (and optionally LLM_API_KEY)
 ```
 
-Without the `[web]` extra the CLI, Learning Agent, Serving Agent and `ask_stream()` library
-API all work; only `virtual-ca ui` needs `.[web]` (or `pip install -e ".[web]"`).
+Without the optional extras the CLI, Learning Agent, Serving Agent and `ask_stream()` library
+API all work; `virtual-ca ui` needs `.[web]` and `virtual-ca mcp` needs `.[mcp]` (each prints an
+install hint when its extra is missing).
 
 Verify the CLI:
 
@@ -415,8 +420,8 @@ async def main() -> None:
         print(app.list_packs())
         print(app.get_pack("HRA_EXEMPTION"))
 
-        app.remove_pack("HRA_EXEMPTION")   # or app.reset_packs()
-        app.reset_packs()                  # hard reset to statutory-only
+        app.remove_pack("HRA_EXEMPTION")  # or app.reset_packs()
+        app.reset_packs()  # hard reset to statutory-only
 
 
 asyncio.run(main())
@@ -424,8 +429,8 @@ asyncio.run(main())
 
 See [docs/LEARNING.md](docs/LEARNING.md) for pack-learning details, [docs/SERVING.md](docs/SERVING.md)
 for retrieval/verification behavior, [`data/examples/packs/README.md`](data/examples/packs/README.md)
-for the fixtures, [`ARCHITECTURE.md §3.5`](ARCHITECTURE.md#35-supplementary-information-packs-mandatory--developmental)
-for the design contract, and [`PLAN.md`](PLAN.md) for the implementation record and demo flow.
+for the fixtures, and [`ARCHITECTURE.md §3.5`](ARCHITECTURE.md#35-supplementary-information-packs-mandatory--developmental)
+for the design contract and demo flow.
 
 ## Run the Serving Agent
 
@@ -449,6 +454,28 @@ five-level text size, model/token accounting, and thinking-budget presets. See
 [docs/WEB_UI.md](docs/WEB_UI.md) for commands, flags, feature details, safety/scope, and the
 streaming library contract.
 
+## MCP server (optional)
+
+`virtual-ca mcp` exposes the Serving Agent over **MCP Streamable HTTP** on
+`http://127.0.0.1:8001/mcp` by default (loopback only unless `--allow-remote`). MCP-capable
+clients get read-only retrieval and grounded-answer tools (`ask`, `query_context`,
+`hybrid_search`, `get_chunk`, `get_section_neighborhood`, `resolve_mapping`), session tools,
+`get_stats`, resources for the guide/capabilities/stats/documents/packs/sessions/full chunks, and
+three static prompt templates. It is Serving-only, uses no new internal prompts, and never
+exposes model reasoning. See [docs/MCP.md](docs/MCP.md) for installation, client configuration,
+tool/resource/prompt reference, workflows, security and troubleshooting.
+
+```powershell
+# One-time: install the optional MCP dependencies
+.\.venv\Scripts\python.exe -m pip install -e ".[mcp]"
+
+# Serve on loopback (defaults: MCP_HOST=127.0.0.1, MCP_PORT=8001)
+.\.venv\Scripts\virtual-ca.exe mcp
+```
+
+> Run only one serving process per `LOCAL_KB_DIR`: do not run `virtual-ca ui` and
+> `virtual-ca mcp` simultaneously against the same knowledge base.
+
 ## Export and import the knowledge base
 
 Move a fully learned local KB to another machine (or take a backup) as a portable directory or
@@ -460,10 +487,10 @@ validation and atomic swap, guarantees, caveats, and the Python facade.
 
 ## Tests & benchmarks
 
-Current snapshot: **579 passed, 2 live-skipped** (including 32 Information Pack tests);
-golden eval **all 17 gates pass**; `ruff` check/format and strict `mypy` clean (65 source files).
-See [BENCHMARK.md](BENCHMARK.md) for earlier test, coverage, golden-eval, real-bundle learning
-results, methodology, and verification commands.
+Current snapshot: **682 passed, 3 live-skipped** (including MCP server and integration smoke
+tests); golden eval **all 17 gates pass**; `ruff` check/format and strict `mypy` clean (73 source
+files). See [BENCHMARK.md](BENCHMARK.md) for earlier test, coverage, golden-eval, real-bundle
+learning results, methodology, and verification commands.
 
 ## Official references
 

@@ -98,3 +98,9 @@ The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.ask_stream()`
 `async with VirtualCA() as app:`). `export_kb`/`import_kb` require `VirtualCA` to own its storage.
 For automation, `LearningAgent` and `ServingAgent` are also available directly under
 `virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
+
+**Other transports:** the optional local web UI (`virtual-ca ui`, [WEB_UI.md](WEB_UI.md)) and the
+optional MCP Streamable HTTP server (`virtual-ca mcp`, [MCP.md](MCP.md)) are additive Serving-only
+transports over the same embedded KB, `VirtualCA` facade, retrieval, verification and STM
+semantics. Run only one of them at a time against a given `LOCAL_KB_DIR` (embedded storage is
+single-process).

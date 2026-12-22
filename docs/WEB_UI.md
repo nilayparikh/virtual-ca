@@ -97,3 +97,8 @@ responses remain `no-store`. An already-open tab just needs a reload.
   `verification`, `stm_update`, `warning`, `error`, `done`); `ask()` and `ask_stream()` accept
   optional `thinking_budget_tokens` (forwarded to `LLMClient.chat` as
   `reasoning_budget_tokens`).
+
+**MCP server:** the optional `virtual-ca mcp` command serves the same Serving Agent over MCP
+Streamable HTTP on `http://127.0.0.1:8001/mcp` (see [MCP.md](MCP.md)). It never exposes thinking
+diagnostics, has no browser frontend or SSE stream, and uses the same single-process caveat: do
+not run `virtual-ca ui` and `virtual-ca mcp` simultaneously against the same `LOCAL_KB_DIR`.
