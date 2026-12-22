@@ -12,13 +12,17 @@
  * model reasoning/thinking content.
  */
 
-const MAX_EVIDENCE_BLOCKS = 18;
-const MAX_EVIDENCE_CHARS = 13500;
-const MAX_BLOCK_CHARS = 2000;
-const MAX_FULL_READS = 8;
-const MAX_SECTION_REFS = 12;
-const MAX_QUERIES = 18;
-const MAX_FINAL_CHARS = 30000;
+// Bulk evidence mode: gather relevant chunks in full and let the host LLM
+// reason over them across bounded tool rounds. These ceilings are only a
+// context safety net; any block not included is listed in warnings with its UID
+// so the agent can fetch it explicitly in a later KB Lookup round.
+const MAX_EVIDENCE_BLOCKS = 150;
+const MAX_EVIDENCE_CHARS = 150000;
+const MAX_FULL_READS = 200;
+const MAX_SECTION_REFS = 32;
+const MAX_QUERIES = 32;
+const MAX_NEIGHBORHOOD_TARGETS = 24;
+const MAX_FINAL_CHARS = 200000;
 
 const TIER_ORDER = [
   "current_act",
@@ -552,7 +556,7 @@ module.exports.runtime = {
           addQuery({
             id: topic.id,
             query: queryText,
-            top_k: Math.min(6, Math.max(5, topK)),
+            top_k: Math.min(8, Math.max(6, topK)),
             weight: 1,
           });
         }
@@ -589,7 +593,7 @@ module.exports.runtime = {
 
       const contextPromise = (async () => {
         try {
-          const contextArgs = { question, top_k: Math.min(topK, 4) };
+          const contextArgs = { question, top_k: Math.min(Math.max(topK, 5), 8) };
           if (statute) contextArgs.statute_code = statute;
           return await mcp.callTool(url, "query_context", contextArgs, 30000);
         } catch (error) {
@@ -636,7 +640,7 @@ module.exports.runtime = {
       if (contextResult && contextResult.__error) {
         warnings.push(`query_context failed: ${contextResult.__error}`);
       } else if (contextResult && Array.isArray(contextResult.blocks)) {
-        const contextBlocks = contextResult.blocks.slice(0, Math.min(contextResult.blocks.length, topK + 2));
+        const contextBlocks = contextResult.blocks;
         queryOutcomes.push({ id: "question_context", count: contextBlocks.length, error: null });
         contextBlocks.forEach((block, rank) => {
           const rankPoints = Math.max(1, topK - rank) * 0.9;
@@ -689,7 +693,7 @@ module.exports.runtime = {
       }
 
       // ----- Phase 2: neighborhoods for mapped/explicit current sections ---
-      const neighborhoodTargets = mappedTargets.slice(0, 8);
+      const neighborhoodTargets = mappedTargets.slice(0, MAX_NEIGHBORHOOD_TARGETS);
       const neighborhoodResults = await runPool(neighborhoodTargets, 2, async (uid) => {
         return await mcp.callTool(
           url,
@@ -714,9 +718,8 @@ module.exports.runtime = {
         const blocks =
           outcome.value && Array.isArray(outcome.value.blocks) ? outcome.value.blocks : [];
         neighborhoodCounts.set(targetUid, blocks.length);
-        const limited = blocks.slice(0, 6);
-        limited.forEach((block, rank) => {
-          const priority = 3.5 - Math.min(rank, 8) * 0.25;
+        blocks.forEach((block, rank) => {
+          const priority = Math.max(1.2, 4.2 - Math.min(rank, 20) * 0.15);
           collectBlock(store, block, "neighborhood", priority, skippedStubs);
         });
       });
@@ -748,8 +751,8 @@ module.exports.runtime = {
         }
       }
 
-      // ----- Phase 3: rank, cap, and hydrate truncated top blocks ----------
-      const candidates = [...store.values()]
+      // ----- Phase 3: rank, load full text in bulk, and select evidence ------
+      const rankedCandidates = [...store.values()]
         .filter((entry) => entry.block && entry.block.uid)
         .map((entry) => {
           const rank = tierRank(entry.block);
@@ -758,66 +761,56 @@ module.exports.runtime = {
         })
         .sort((a, b) => b.sortScore - a.sortScore);
 
+      // Replace MCP tool excerpts with full resource text in parallel. No
+      // per-block trim happens here or during selection: a block is included in
+      // full, or listed as deferred when a context safety ceiling is reached.
+      const preloadCandidates = rankedCandidates.slice(0, MAX_FULL_READS);
+      const hydrated = await mcp.hydrateFullBlocks(
+        url,
+        preloadCandidates.map((candidate) => candidate.entry.block),
+        { timeoutMs: 30000, concurrency: 4 },
+      );
+      preloadCandidates.forEach((candidate, index) => {
+        if (hydrated.blocks[index]) candidate.entry.block = hydrated.blocks[index];
+      });
+      warnings.push(...hydrated.warnings);
+
+      const candidates = rankedCandidates.map((candidate) => {
+        const block = candidate.entry.block;
+        const content = typeof block.content === "string" ? block.content.trim() : "";
+        return {
+          ...candidate,
+          content,
+          cost: content.length + 220,
+        };
+      });
+
       const selected = [];
+      const deferredForCap = [];
       let usedChars = 0;
-      let omittedForBudget = 0;
       let headingOnlySkipped = 0;
-      let fullReads = 0;
       for (const candidate of candidates) {
-        if (selected.length >= MAX_EVIDENCE_BLOCKS) break;
-        const entry = candidate.entry;
-        let block = entry.block;
-        let content = typeof block.content === "string" ? block.content.trim() : "";
-        if (!content) continue;
-        if (isHeadingOnlySection(block, content)) {
+        if (!candidate.content) continue;
+        if (isHeadingOnlySection(candidate.entry.block, candidate.content)) {
           headingOnlySkipped += 1;
           continue;
         }
-
-        let excerpted = false;
-        let fullLoaded = false;
-        if (block.content_truncated && fullReads < MAX_FULL_READS) {
-          try {
-            const resource = await mcp.readFullChunk(url, block.uid, 20000);
-            const fullBlock = (resource.blocks || []).find((item) => item && item.uid === block.uid);
-            if (fullBlock && typeof fullBlock.content === "string" && fullBlock.content.length > content.length) {
-              block = { ...block, ...fullBlock };
-              content = fullBlock.content.trim();
-              fullLoaded = true;
-            }
-          } catch (error) {
-            warnings.push(
-              `Full text resource read for ${block.uid} failed: ${mcp.describeError(error)}`,
-            );
-          }
-          fullReads += 1;
-        }
-
-        if (content.length > MAX_BLOCK_CHARS) {
-          content = content.slice(0, MAX_BLOCK_CHARS).trimEnd();
-          excerpted = true;
-        }
-        const headerEstimate = 200;
-        const remaining = MAX_EVIDENCE_CHARS - usedChars;
-        if (remaining <= headerEstimate + 200) {
-          omittedForBudget += 1;
+        if (selected.length >= MAX_EVIDENCE_BLOCKS) {
+          deferredForCap.push(candidate.entry.block.uid);
           continue;
         }
-        const maxForThisBlock = remaining - headerEstimate;
-        if (content.length > maxForThisBlock) {
-          content = content.slice(0, maxForThisBlock).trimEnd();
-          excerpted = true;
+        if (selected.length > 0 && usedChars + candidate.cost > MAX_EVIDENCE_CHARS) {
+          deferredForCap.push(candidate.entry.block.uid);
+          continue;
         }
         selected.push({
-          entry,
-          block,
-          content,
-          excerpted,
-          fullLoaded,
+          entry: candidate.entry,
+          block: candidate.entry.block,
+          content: candidate.content,
         });
-        usedChars += content.length + headerEstimate;
+        usedChars += candidate.cost;
       }
-      const otherSkippedCount = Math.max(0, candidates.length - selected.length - headingOnlySkipped);
+      const deferredCount = deferredForCap.length;
 
       // Output order: authority tier, then priority within the tier.
       selected.sort((a, b) => {
@@ -936,7 +929,6 @@ module.exports.runtime = {
           flagParts.push(`mapping_type=${block.mapping_type}`);
         }
         if (block.pack_id) flagParts.push(`pack=${block.pack_id}`);
-        if (item.excerpted) flagParts.push("excerpted=true");
         if (block.content_truncated) flagParts.push("mcp_truncated=true");
         if (block.statute_code) flagParts.push(`statute=${block.statute_code}`);
         if (block.authority_tier) flagParts.push(`tier=${block.authority_tier}`);
@@ -965,17 +957,18 @@ module.exports.runtime = {
         );
       }
       const truncatedUids = selected
-        .filter((item) => item.excerpted || item.block.content_truncated)
+        .filter((item) => item.block.content_truncated)
         .map((item) => item.block.uid);
       if (truncatedUids.length > 0) {
-        const shown = truncatedUids.slice(0, 8);
+        const shown = truncatedUids.slice(0, 12);
         warningLines.push(
-          `- Excerpted evidence: ${shown.join(", ")}${truncatedUids.length > shown.length ? `, and ${truncatedUids.length - shown.length} more` : ""}. Excerpts are usually sufficient; only if a specific needed condition/rate is cut off, make one batched Virtual CA KB Lookup action="chunk" call (comma-separated uid, max 6, full=true).`,
+          `- Full-text resource reads failed or remained truncated for: ${shown.join(", ")}${truncatedUids.length > shown.length ? `, and ${truncatedUids.length - shown.length} more` : ""}. Fetch these UIDs in a Virtual CA KB Lookup action="chunk" round before relying on a cut-off condition.`,
         );
       }
-      if (otherSkippedCount > 0) {
+      if (deferredCount > 0) {
+        const shown = deferredForCap.slice(0, 30);
         warningLines.push(
-          `- ${otherSkippedCount} lower-ranked candidate block(s) omitted for size (max_blocks=${MAX_EVIDENCE_BLOCKS}, evidence_budget=${MAX_EVIDENCE_CHARS} chars, total_candidates=${candidates.length}).`,
+          `- ${deferredCount} candidate block(s) were deferred by the output safety ceilings (max_blocks=${MAX_EVIDENCE_BLOCKS}, evidence_budget=${MAX_EVIDENCE_CHARS} chars, total_candidates=${candidates.length}; no block text was truncated).${shown.length > 0 ? ` Deferred UIDs: ${shown.join(", ")}${deferredCount > shown.length ? `, and ${deferredCount - shown.length} more` : ""}.` : ""} Use additional Virtual CA KB Lookup action="chunk" round(s) for UIDs relevant to the calculation.`,
         );
       }
       if (gapCount > 0) {
@@ -996,14 +989,15 @@ module.exports.runtime = {
       lines.push(warningLines.join("\n"));
       lines.push("");
       lines.push("## How to use this dossier");
-      lines.push("- Answer from this dossier now. Do not call lookup merely to expand excerpted blocks, re-fetch UIDs already shown, or search again for listed gaps.");
-      lines.push("- At most one batched Virtual CA KB Lookup call (up to 6 comma-separated uid or section references) only when a specific condition or rate needed for the calculation is missing; then finalize.");
-      lines.push("- Cite exact [uid] values; keep special-rate capital gains separate from slab-rate income; apply rebate, surcharge/marginal relief, cess, rounding and taxes paid in the evidenced order; disclose stubs, mapping status (split/merged/omitted) and pack attribution.");
+      lines.push("- Understand + Gaps/Assumptions: read the full dossier above (full chunk text, not excerpts), the Coverage checks and Warnings; list supplied facts, material gaps and explicit assumptions.");
+      lines.push("- Plan + Execute: if a needed condition/rate is missing, `mcp_truncated=true`, or a UID is deferred, plan and run batched Virtual CA KB Lookup rounds (up to 8 UIDs/sections for chunk/mapping, 6 for neighborhood). Never one call per UID, repeat an identical lookup, or re-fetch full blocks already shown.");
+      lines.push("- Grounding loop with circuit breaker: keep fetching only while a missing material condition could change the result; stop at the soft cap of 4 lookup rounds or the host AGENT_MAX_TOOL_CALLS limit (recommended 8), then finalize with assumptions, limitations and gaps explicit.");
+      lines.push("- Final results: cite exact [uid] values; keep special-rate capital gains separate from slab-rate income; apply rebate, surcharge/marginal relief, cess, rounding and taxes paid in the evidenced order; disclose stubs, mapping status (split/merged/omitted) and pack attribution.");
       lines.push("- For amendment footnotes (\"Substituted for ...\"), the main provision text is the operative current text and the footnote is history; do not loop to reconcile. Evidence dossier from the local Virtual CA KB — educational/reference information only, not legal or tax advice.");
 
       let output = lines.join("\n");
       if (output.length > MAX_FINAL_CHARS) {
-        output = `${output.slice(0, MAX_FINAL_CHARS - 200).trimEnd()}\n\n[Output truncated for size; answer with the available UIDs or make one batched lookup for a specific missing condition.]`;
+        output = `${output.slice(0, MAX_FINAL_CHARS - 200).trimEnd()}\n\n[Output safety slice applied; some evidence was cut by the transport ceiling. Request omitted UIDs in another batched KB Lookup round or answer from the complete blocks above.]`;
       }
       introspectSafely(
         this,

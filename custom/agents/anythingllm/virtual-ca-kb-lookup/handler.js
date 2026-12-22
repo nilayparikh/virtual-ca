@@ -16,11 +16,13 @@
  * reasoning/thinking content.
  */
 
-const MAX_OUTPUT_CHARS = 20000;
-const MAX_BLOCK_CHARS = 12000;
-const MAX_SEARCH_RESULTS = 8;
-const MAX_BATCH_UIDS = 6;
-const MAX_BATCH_NEIGHBORHOOD = 4;
+// Bulk evidence lookup: return full block text up to a generous transport
+// safety ceiling; never slice an included chunk. Blocks over the ceiling are
+// listed as deferred UIDs so later rounds can request them explicitly.
+const MAX_OUTPUT_CHARS = 110000;
+const MAX_SEARCH_RESULTS = 20;
+const MAX_BATCH_UIDS = 8;
+const MAX_BATCH_NEIGHBORHOOD = 6;
 
 const ALLOWED_NEIGHBORHOOD = [
   "provisos",
@@ -202,47 +204,40 @@ function formatBlock(block, content, extraFlags = []) {
 }
 
 /**
- * Add blocks to an output section, respecting a total content budget and a
- * per-block cap. Requested/first blocks get priority; later blocks are trimmed
- * or skipped with a clear note.
+ * Add blocks in full to an output section, respecting only the total transport
+ * safety budget. Chunk text is never sliced; blocks that do not fit are
+ * returned as deferred UIDs so a later lookup round can request them.
  */
 function appendBlocks(lines, blocks, options = {}) {
-  const perBlock = options.perBlockChars || MAX_BLOCK_CHARS;
   const totalBudget = options.totalBudgetChars || MAX_OUTPUT_CHARS - 1500;
+  const flagsFor =
+    typeof options.extraFlagsFor === "function" ? options.extraFlagsFor : () => [];
   let used = 0;
   let included = 0;
   let skipped = 0;
-  let truncatedUids = [];
+  const deferredUids = [];
   for (const block of blocks) {
     if (!block || typeof block.uid !== "string") {
       skipped += 1;
       continue;
     }
-    let content = typeof block.content === "string" ? block.content.trim() : "";
+    const content = typeof block.content === "string" ? block.content.trim() : "";
     if (!content) {
       skipped += 1;
       continue;
     }
-    const remaining = totalBudget - used;
-    if (remaining < 220) {
+    const rendered = formatBlock(block, content, flagsFor(block));
+    if (included > 0 && used + rendered.length + 1 > totalBudget) {
       skipped += 1;
+      deferredUids.push(block.uid);
       continue;
     }
-    const cap = Math.min(perBlock, remaining - 140);
-    let excerpted = false;
-    if (content.length > cap) {
-      content = content.slice(0, Math.max(120, cap)).trimEnd();
-      excerpted = true;
-    }
-    const extra = excerpted ? ["excerpted=true"] : [];
-    const rendered = formatBlock(block, content, extra);
     lines.push(rendered);
     lines.push("");
-    used += rendered.length;
+    used += rendered.length + 1;
     included += 1;
-    if (excerpted) truncatedUids.push(block.uid);
   }
-  return { included, skipped, truncatedUids };
+  return { included, skipped, deferredUids };
 }
 
 function parseInclude(raw) {
@@ -399,7 +394,8 @@ async function actionChunk(context, mcp, url, args) {
   });
   if (!batch && !fetched[0].ok) throw fetched[0].error;
 
-  const ordered = [];
+  const requestedBlocks = [];
+  const hydratedBlocks = [];
   const seen = new Set();
   const sources = new Set();
   const errors = [];
@@ -415,22 +411,29 @@ async function actionChunk(context, mcp, url, args) {
     const rawBlocks = Array.isArray(data && data.blocks) ? data.blocks : [];
     if (rawBlocks.length === 0) continue;
     const requested = rawBlocks.find((block) => block && block.uid === uid);
-    const local = [];
-    if (requested) local.push(requested);
+    if (requested && !seen.has(requested.uid)) {
+      seen.add(requested.uid);
+      requestedBlocks.push(requested);
+    }
     if (requested && full && isHeadingOnlySectionBlock(requested)) {
       const expanded = await expandHeadingOnlySection(url, mcp, requested);
       if (expanded.length > 0) {
         sources.add("neighborhood sub-units");
-        local.push(...expanded);
+        for (const block of expanded) {
+          if (!block || typeof block.uid !== "string" || seen.has(block.uid)) continue;
+          seen.add(block.uid);
+          hydratedBlocks.push(block);
+        }
       }
     }
-    for (const block of rawBlocks) local.push(block);
-    for (const block of local) {
+    for (const block of rawBlocks) {
       if (!block || typeof block.uid !== "string" || seen.has(block.uid)) continue;
       seen.add(block.uid);
-      ordered.push(block);
+      hydratedBlocks.push(block);
     }
   }
+  // Requested units always come first across the whole batch, then hydration.
+  const ordered = [...requestedBlocks, ...hydratedBlocks];
 
   if (ordered.length === 0) {
     if (!batch) return `Virtual CA KB Lookup (chunk) found no blocks for ${parsed.uids[0]}.`;
@@ -464,17 +467,18 @@ async function actionChunk(context, mcp, url, args) {
   for (const errorLine of errors) lines.push(errorLine);
   lines.push("");
   const outcome = appendBlocks(lines, ordered, {
-    perBlockChars: full ? MAX_BLOCK_CHARS : 1800,
-    totalBudgetChars: MAX_OUTPUT_CHARS - 1200,
+    totalBudgetChars: MAX_OUTPUT_CHARS - 1500,
   });
-  if (outcome.truncatedUids.length > 0) {
+  if (outcome.deferredUids.length > 0) {
+    const shown = outcome.deferredUids.slice(0, 40);
     lines.push(
-      `[Excerpted for output budget: ${outcome.truncatedUids.join(", ")}. Make at most one targeted batched chunk call if a needed condition is missing.]`,
+      `[${outcome.deferredUids.length} hydrated block(s) deferred by the transport safety ceiling (${MAX_OUTPUT_CHARS} chars); no block text was truncated. Deferred UIDs: ${shown.join(", ")}${outcome.deferredUids.length > shown.length ? `, and ${outcome.deferredUids.length - shown.length} more` : ""}. Request needed deferred UIDs in another batched lookup round.]`,
     );
     lines.push("");
   }
-  if (outcome.skipped > 0) {
-    lines.push(`[${outcome.skipped} hydrated block(s) omitted for size.]`);
+  const emptySkipped = outcome.skipped - outcome.deferredUids.length;
+  if (emptySkipped > 0) {
+    lines.push(`[${emptySkipped} empty/invalid hydrated block(s) skipped.]`);
   }
   return lines.join("\n").trimEnd();
 }
@@ -640,7 +644,7 @@ async function actionMapping(context, mcp, url, args) {
       );
       if (targetBlocks.length > 0) {
         lines.push(
-          `full_text_targets: ${targetBlocks.map((block) => block.uid).slice(0, 8).join(", ")} (use action="chunk" with comma-separated uid if text is needed)`,
+          `full_text_targets: ${targetBlocks.map((block) => block.uid).join(", ")} (use action="chunk" with comma-separated uid if text is needed)`,
         );
       } else if (rawBlocks.length > 0) {
         lines.push(
@@ -690,6 +694,8 @@ async function actionNeighborhood(context, mcp, url, args) {
   if (!batch && blocks.length === 0) {
     return `Virtual CA KB Lookup (neighborhood) found no related blocks for ${parsed.uids[0]}.`;
   }
+  const hydrated = await mcp.hydrateFullBlocks(url, blocks, { timeoutMs: 30000, concurrency: 4 });
+  const fullBlocks = hydrated.blocks;
   const lines = [];
   lines.push("# Virtual CA section neighborhood");
   if (!batch) {
@@ -705,23 +711,25 @@ async function actionNeighborhood(context, mcp, url, args) {
     lines.push(`[${parsed.omitted} extra requested UID(s) omitted; max ${MAX_BATCH_NEIGHBORHOOD} UIDs per call.]`);
   }
   for (const errorLine of errorLines) lines.push(errorLine);
-  lines.push(`Blocks: ${blocks.length}`);
+  for (const warning of hydrated.warnings) lines.push(`Warning: ${warning}`);
+  lines.push(`Blocks: ${fullBlocks.length} (full block text; no per-block truncation)`);
   lines.push("");
-  if (blocks.length === 0) {
+  if (fullBlocks.length === 0) {
     lines.push("No blocks returned.");
     return lines.join("\n");
   }
-  const outcome = appendBlocks(lines, blocks, {
-    perBlockChars: 1600,
-    totalBudgetChars: 14000,
+  const outcome = appendBlocks(lines, fullBlocks, {
+    totalBudgetChars: MAX_OUTPUT_CHARS - 1500,
   });
-  if (outcome.truncatedUids.length > 0) {
+  if (outcome.deferredUids.length > 0) {
+    const shown = outcome.deferredUids.slice(0, 40);
     lines.push(
-      `[Excerpted for output budget: ${outcome.truncatedUids.join(", ")}.]`,
+      `[${outcome.deferredUids.length} block(s) deferred by the transport safety ceiling (${MAX_OUTPUT_CHARS} chars); no block text was truncated. Deferred UIDs: ${shown.join(", ")}${outcome.deferredUids.length > shown.length ? `, and ${outcome.deferredUids.length - shown.length} more` : ""}. Request needed deferred UIDs in another lookup round.]`,
     );
     lines.push("");
   }
-  if (outcome.skipped > 0) lines.push(`[${outcome.skipped} block(s) omitted for size.]`);
+  const emptySkipped = outcome.skipped - outcome.deferredUids.length;
+  if (emptySkipped > 0) lines.push(`[${emptySkipped} empty/invalid block(s) skipped.]`);
   return lines.join("\n").trimEnd();
 }
 
@@ -755,44 +763,34 @@ async function actionSearch(context, mcp, url, args) {
     lines.push("No results.");
     return lines.join("\n");
   }
-  const withScores = results.map((block) => ({ ...block }));
+  const slices = results.slice(0, MAX_SEARCH_RESULTS);
+  const hydrated = await mcp.hydrateFullBlocks(
+    url,
+    slices.map((block) => ({ ...block })),
+    { timeoutMs: 30000, concurrency: 4 },
+  );
+  const fullResults = hydrated.blocks;
   const linesWithMeta = [];
-  let included = 0;
-  let skipped = 0;
-  let used = 0;
-  const budget = MAX_OUTPUT_CHARS - 1500;
-  for (const block of withScores.slice(0, MAX_SEARCH_RESULTS + 4)) {
-    let content = typeof block.content === "string" ? block.content.trim() : "";
-    if (!content) {
-      skipped += 1;
-      continue;
-    }
-    const remaining = budget - used;
-    if (remaining < 260) {
-      skipped += 1;
-      continue;
-    }
-    const cap = Math.min(1600, remaining - 180);
-    let excerpted = false;
-    if (content.length > cap) {
-      content = content.slice(0, Math.max(120, cap)).trimEnd();
-      excerpted = true;
-    }
-    const scoreText =
-      typeof block.score === "number" && Number.isFinite(block.score)
-        ? `score=${block.score.toFixed(4)}`
-        : "score=n/a";
-    const extra = [scoreText];
-    if (excerpted) extra.push("excerpted=true");
-    const rendered = formatBlock(block, content, extra);
-    linesWithMeta.push(rendered);
-    linesWithMeta.push("");
-    used += rendered.length;
-    included += 1;
-  }
+  const outcome = appendBlocks(linesWithMeta, fullResults, {
+    totalBudgetChars: MAX_OUTPUT_CHARS - 1500,
+    extraFlagsFor: (block) => {
+      const scoreText =
+        typeof block.score === "number" && Number.isFinite(block.score)
+          ? `score=${block.score.toFixed(4)}`
+          : "score=n/a";
+      return [scoreText];
+    },
+  });
   lines.push(...linesWithMeta);
-  if (skipped > 0) lines.push(`[${skipped} additional result(s) omitted for size.]`);
-  void included;
+  for (const warning of hydrated.warnings) lines.push(`Warning: ${warning}`);
+  if (outcome.deferredUids.length > 0) {
+    const shown = outcome.deferredUids.slice(0, 40);
+    lines.push(
+      `[${outcome.deferredUids.length} result block(s) deferred by the transport safety ceiling (${MAX_OUTPUT_CHARS} chars); no block text was truncated. Deferred UIDs: ${shown.join(", ")}${outcome.deferredUids.length > shown.length ? `, and ${outcome.deferredUids.length - shown.length} more` : ""}. Request needed deferred UIDs via action="chunk" in another round.]`,
+    );
+  }
+  const emptySkipped = outcome.skipped - outcome.deferredUids.length;
+  if (emptySkipped > 0) lines.push(`[${emptySkipped} empty/invalid result(s) skipped.]`);
   return lines.join("\n").trimEnd();
 }
 

@@ -119,12 +119,25 @@ async function main() {
 
   out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: "ITA_2025:SEC:73", full: true });
   check("lookup chunk full: includes Sl. 4 specified security row", typeof out === "string" && out.includes("ITA_2025:SEC:73") && out.includes("specified security or sweat equity shares") && out.includes("Fair market value taken into account"));
+  check("lookup chunk full: bulk full text without excerpt flag", !out.includes("excerpted=true") && out.includes("Electronic Gold Receipt") && out.length > 7000, `length=${out.length}`);
   out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: "ITA_2025:SEC:202", full: false });
   check("lookup chunk compact: includes section 202 slab table", typeof out === "string" && out.includes("Upto ` 400000 | Nil") && out.includes("get_chunk tool"));
   out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: "ITA_2025:SEC:202, ITA_2025:SEC:516", full: false });
   check(
     "lookup chunk batched: both requested UIDs returned in one call",
-    typeof out === "string" && out.includes("ITA_2025:SEC:202") && out.includes("ITA_2025:SEC:516") && out.includes("Requested UIDs (2") && out.length <= 20500,
+    typeof out === "string" && out.includes("ITA_2025:SEC:202") && out.includes("ITA_2025:SEC:516") && out.includes("Requested UIDs (2") && out.length <= 110500,
+    `length=${typeof out === "string" ? out.length : "n/a"}`,
+  );
+  const batch8 = ["ITA_2025:SEC:73", "ITA_2025:SEC:19", "ITA_2025:SEC:202", "ITA_2025:SEC:196", "ITA_2025:SEC:198", "ITA_2025:SEC:156", "ITA_2025:SEC:93", "ITA_2025:SEC:516"];
+  out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: batch8.join(","), full: true });
+  check(
+    "lookup chunk batch-8: all requested full blocks prioritized",
+    typeof out === "string" &&
+      out.includes("Requested UIDs (8; max 8 per call)") &&
+      batch8.every((uid) => out.includes(`[EVIDENCE uid=${uid} |`)) &&
+      out.length <= 110500 &&
+      !out.includes("excerpted=true"),
+    `length=${typeof out === "string" ? out.length : "n/a"}`,
   );
 
   out = await lookup.handler.call(lookupCtx, { action: "mapping", section: "111A" });
@@ -144,11 +157,12 @@ async function main() {
   out = await lookup.handler.call(lookupCtx, { action: "neighborhood", uid: "ITA_2025:SEC:196,ITA_2025:SEC:198", include: "subsections" });
   check(
     "lookup neighborhood batched: both UIDs return blocks",
-    typeof out === "string" && out.includes("UIDs (2; max 4 per call)") && out.includes("ITA_2025:SUB:196-1") && out.includes("ITA_2025:SUB:198-1"),
+    typeof out === "string" && out.includes("UIDs (2; max 6 per call)") && out.includes("ITA_2025:SUB:196-1") && out.includes("ITA_2025:SUB:198-1"),
   );
 
   out = await lookup.handler.call(lookupCtx, { action: "search", query: "Health and Education Cess", filters: "statute_code=ITA_2025,entity_type=subsection", top_k: 3 });
   check("lookup search filtered: returns cess subsection with score", typeof out === "string" && out.includes("ITA_2025:SUB:536-15") && out.includes("score="));
+  check("lookup search filtered: returns full block text", typeof out === "string" && out.includes("4% of such income-tax and surcharge") && !out.includes("excerpted=true"));
 
   // ---- Research: validation --------------------------------------------
   out = await research.handler.call(researchCtx, { question: "   " });
@@ -169,9 +183,13 @@ async function main() {
   });
   const elapsed = Date.now() - started;
   check("research full: string return", typeof out === "string");
-  check("research full: output bounded to compact dossier", out.length > 2000 && out.length <= 30500, `length=${out.length}`);
+  check("research full: full-text bulk dossier within safety ceiling", out.length > 50000 && out.length <= 205000, `length=${out.length}`);
   check("research full: dossier sections", ["# Virtual CA Tax Research", "## Section mappings", "## Coverage checks", "## Statutory evidence", "## Warnings and gaps", "## How to use this dossier"].every((header) => out.includes(header)));
-  check("research full: evidence blocks present", (out.match(/\[EVIDENCE uid=/g) || []).length >= 15);
+  const researchBlocks = (out.match(/\[EVIDENCE uid=/g) || []).length;
+  check("research full: bulk evidence blocks included", researchBlocks >= 80 && researchBlocks <= 150, `blocks=${researchBlocks}`);
+  check("research full: no per-block excerpt flags", !out.includes("excerpted=true"));
+  check("research full: full section 73 table included", out.includes("Fair market value taken into account for the purposes of the said clause"));
+  check("research full: full section 19 deduction table included", out.includes("where income-tax is computed under section 202(1)"));
   for (const uid of [
     "ITA_2025:SEC:202",
     "ITA_2025:SUB:17-4-h",

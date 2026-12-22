@@ -4,8 +4,8 @@
   "hubId": "virtual-ca-kb-lookup",
   "name": "Virtual CA KB Lookup",
   "schema": "skill-1.0.0",
-  "version": "1.0.0",
-  "description": "Targeted follow-up lookup against the local Virtual CA MCP knowledge base. Actions: chunk (full hydrated text; accepts comma-separated uid list, max 6), mapping (old/current Act section mapping with auto/explicit direction; accepts comma-separated section list, max 6), neighborhood (related rules, forms, cross-references, notes, mappings, pack units; accepts comma-separated uid list, max 4), search (filtered hybrid search), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Use at most one batched batch call after Virtual CA Tax Research flags a specific missing condition.",
+  "version": "1.1.0",
+  "description": "Bulk follow-up lookup against the local Virtual CA MCP knowledge base, usable across multiple rounds within the host tool-call circuit breaker. Actions: chunk (full hydrated text, no per-block truncation; comma-separated uid list, max 8), mapping (old/current Act section mapping with auto/explicit direction; comma-separated section list, max 8), neighborhood (related rules, forms, cross-references, notes, mappings, pack units; comma-separated uid list, max 6, with full text hydrated), search (filtered hybrid search returning full blocks), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Falls back to Virtual CA Tax Research evidence; batch multiple UIDs/sections per call and stop at the host circuit breaker.",
   "license": "MIT",
   "setup_args": {
     "VIRTUAL_CA_MCP_URL": {
@@ -41,7 +41,7 @@
         "type": "string"
       },
       "uid": {
-        "description": "Exact chunk/stub UID(s) for action=chunk or action=neighborhood, e.g. ITA_2025:SEC:202 or ITA_2025:SUB:196-1-b-i. Accepts comma-separated UIDs in one call (max 6 for chunk, max 4 for neighborhood).",
+        "description": "Exact chunk/stub UID(s) for action=chunk or action=neighborhood, e.g. ITA_2025:SEC:202 or ITA_2025:SUB:196-1-b-i. Accepts comma-separated UIDs in one call (max 8 for chunk, max 6 for neighborhood).",
         "type": "string"
       },
       "full": {
@@ -49,7 +49,7 @@
         "type": "boolean"
       },
       "section": {
-        "description": "action=mapping only: section number or UID to resolve, e.g. 111A, 80C, 202, or ITA_2025:SEC:196. Accepts comma-separated sections in one call (max 6).",
+        "description": "action=mapping only: section number or UID to resolve, e.g. 111A, 80C, 202, or ITA_2025:SEC:196. Accepts comma-separated sections in one call (max 8).",
         "type": "string"
       },
       "from_act": {
@@ -73,7 +73,7 @@
         "type": "string"
       },
       "top_k": {
-        "description": "action=search or action=ask: maximum results, 1-20 (default 8).",
+        "description": "action=search or action=ask: maximum results, 1-20 (default 8). Search returns full hydrated blocks within the transport safety ceiling.",
         "type": "number"
       },
       "statute_code": {

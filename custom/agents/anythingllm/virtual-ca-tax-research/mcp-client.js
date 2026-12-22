@@ -399,6 +399,77 @@ async function readFullChunk(url, uid, timeoutMs = DEFAULT_RETRIEVAL_TIMEOUT_MS)
   return data;
 }
 
+/**
+ * Replace MCP tool excerpts with full chunk resource text in parallel.
+ * Only non-stub blocks marked `content_truncated` are fetched; no chunk text is
+ * sliced. Returns the block list in original order plus per-UID failure notes.
+ */
+async function hydrateFullBlocks(url, blocks, options = {}) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_RETRIEVAL_TIMEOUT_MS;
+  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 4));
+  const result = list.slice();
+  const warnings = [];
+  const pending = new Map();
+  const jobs = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const block = list[index];
+    if (!block || typeof block !== "object" || typeof block.uid !== "string") continue;
+    if (block.stub === true || block.has_full_text === false) continue;
+    if (!block.content_truncated) continue;
+    jobs.push(index);
+  }
+  let cursor = 0;
+  async function worker() {
+    for (;;) {
+      const jobIndex = cursor;
+      cursor += 1;
+      if (jobIndex >= jobs.length) return;
+      const index = jobs[jobIndex];
+      const block = list[index];
+      let job = pending.get(block.uid);
+      if (!job) {
+        job = (async () => {
+          try {
+            const data = await readFullChunk(url, block.uid, timeoutMs);
+            const matching = (Array.isArray(data && data.blocks) ? data.blocks : []).find(
+              (item) => item && item.uid === block.uid,
+            );
+            if (!matching || typeof matching.content !== "string") {
+              return {
+                ok: false,
+                error: new Error("chunk resource returned no matching block content"),
+              };
+            }
+            return { ok: true, block: matching };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        })();
+        pending.set(block.uid, job);
+      }
+      const hydrated = await job;
+      if (!hydrated.ok) {
+        warnings.push(
+          `Full text resource read for ${block.uid} failed: ${describeError(hydrated.error)}`,
+        );
+        continue;
+      }
+      const current = result[index];
+      if (hydrated.block.content.length >= (current.content || "").length) {
+        result[index] = { ...current, ...hydrated.block };
+      }
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < Math.min(concurrency, jobs.length); i += 1) workers.push(worker());
+  await Promise.all(workers);
+  return { blocks: result, warnings };
+}
+
 function describeError(error) {
   if (error instanceof VirtualCaMcpError) return error.message;
   if (error && error.name === "AbortError") return "request timed out";
@@ -416,6 +487,7 @@ module.exports = {
   asString,
   callTool,
   describeError,
+  hydrateFullBlocks,
   normalizeActCode,
   normalizeStatuteCode,
   parseToolResult,
