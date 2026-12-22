@@ -265,6 +265,30 @@ async def test_resolve_mapping_split_merged_new_and_parity(serving_kb: Any) -> N
         assert new_mapping["mappings"] == []
         assert [block["uid"] for block in new_mapping["blocks"]] == ["ITA_2025:SEC:30"]
 
+        # Child/subsection references resolve via their base section.
+        subsection = (
+            await server.call_tool(
+                "resolve_mapping",
+                {"section": "20(1)", "from_act": "ITA_2025", "to_act": "ITA_1961"},
+            )
+        ).structured_content
+        assert subsection["found"] is True
+        assert subsection["status"] == "split"
+        assert subsection["source_uid"] == "ITA_2025:SEC:20"
+
+        # Valid lookup for a section absent from the KB returns found=false (no ToolError).
+        absent = (
+            await server.call_tool(
+                "resolve_mapping",
+                {"section": "202", "from_act": "ITA_1961", "to_act": "ITA_2025"},
+            )
+        ).structured_content
+        assert absent["found"] is False
+        assert absent["source_uid"] == "ITA_1961:SEC:202"
+        assert absent["mappings"] == []
+        assert absent["blocks"] == []
+        assert "error" not in absent
+
         with pytest.raises(ToolError, match="mapping direction must be between current and prior"):
             await server.call_tool(
                 "resolve_mapping",

@@ -778,6 +778,9 @@ class RetrievalEngine:
         to_act_code = _normalize_act(to_act)
         raw_section = section.strip()
         parsed_input = parse_uid(raw_section) if ":" in raw_section else None
+        if parsed_input is None and ":" in raw_section:
+            # Tolerate clause/subsection suffixes after a UID (``ITA_1961:SEC:202(1)``).
+            parsed_input = parse_uid(re.sub(r"(?:\([^()]*\))+\s*$", "", raw_section))
         if parsed_input is not None:
             statute_from_input, kind_from_input, norm = parsed_input
             if from_act_code is None:
@@ -786,10 +789,17 @@ class RetrievalEngine:
                 to_act_code = _OLD_FOR_NEW.get(statute_from_input) or _NEW_FOR_OLD.get(
                     statute_from_input
                 )
-            identifier = norm
+            # Child unit UIDs map via their parent section/rule
+            # (e.g. ``ITA_2025:SUB:20-1`` -> section ``20``).
+            if kind_from_input in ("SUB", "PROV", "EXPL") and "-" in norm:
+                identifier = norm.split("-", 1)[0]
+            else:
+                identifier = norm
         else:
             kind_from_input = "SEC"
-            identifier = normalize_section_id(raw_section)
+            # Bare citations may carry clause/subsection suffixes
+            # (e.g. ``202(1)`` or ``10(10D)``); mappings are at base section level.
+            identifier = normalize_section_id(raw_section).split("(", 1)[0]
 
         base_payload: dict[str, Any] = {
             "found": False,
@@ -834,7 +844,6 @@ class RetrievalEngine:
         expected_old_prefix = f"{expected_old}:{expected_kind}:"
 
         source_chunk = self._storage.fts.get(source_uid)
-        source_node = self._storage.graph.get_node(source_uid)
         source_block = self._chunk_block(source_uid)
         source_has_full = source_chunk is not None
         base_payload["source_uid"] = source_uid
@@ -918,8 +927,9 @@ class RetrievalEngine:
                 "mappings": mappings,
             }
         )
-        if not found and source_chunk is None and source_node is None:
-            base_payload["error"] = f"no node or chunk found for {source_uid}"
+        # A valid lookup for a section/rule absent from the KB (no node or chunk,
+        # e.g. an unmapped prior-Act section) returns ``found=false`` normally;
+        # only unsupported pairs/directions or empty identifiers set ``error``.
         # Order blocks: source first, then mapped targets.
         if source_block is not None:
             ordered = [source_block] + [block for block in blocks if block.uid != source_block.uid]

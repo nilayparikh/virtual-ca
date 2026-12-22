@@ -230,11 +230,34 @@ async def test_resolve_mapping_both_directions_and_statuses(tmp_path: Path) -> N
     # UID input and unsupported pairs / unknown sections.
     by_uid = engine.resolve_mapping("ITA_2025:SEC:20", "ITA_2025", "ITA_1961")
     assert by_uid.payload["status"] == "split"
+
+    # Subsection/clause citations and child UIDs resolve to their base section.
+    subsection = engine.resolve_mapping("20(1)", "ITA_2025", "ITA_1961")
+    assert subsection.payload["found"] is True
+    assert subsection.payload["section"] == "20"
+    assert subsection.payload["status"] == "split"
+    assert subsection.payload["source_uid"] == "ITA_2025:SEC:20"
+    child_uid = engine.resolve_mapping("ITA_2025:SUB:20-1", "ITA_2025", "ITA_1961")
+    assert child_uid.payload["status"] == "split"
+    assert child_uid.payload["source_uid"] == "ITA_2025:SEC:20"
+    old_subsection = engine.resolve_mapping("44(1)", "ITA_1961", "ITA_2025")
+    assert old_subsection.payload["status"] == "merged"
+    assert old_subsection.payload["source_uid"] == "ITA_1961:SEC:44"
+    old_subsection_uid = engine.resolve_mapping("ITA_1961:SEC:44(1)", "ITA_1961", "ITA_2025")
+    assert old_subsection_uid.payload["status"] == "merged"
+    assert old_subsection_uid.payload["source_uid"] == "ITA_1961:SEC:44"
+
     bad_pair = engine.resolve_mapping("15", "ITA_2025", "ITR_2026")
     assert bad_pair.payload["found"] is False
     assert "error" in bad_pair.payload
     unknown = engine.resolve_mapping("999", "ITA_2025", "ITA_1961")
     assert unknown.payload["found"] is False
+    assert "error" not in unknown.payload
+    # A valid prior-Act section absent from the KB is found=false, not a tool error.
+    absent_old = engine.resolve_mapping("202", "ITA_1961", "ITA_2025")
+    assert absent_old.payload["found"] is False
+    assert absent_old.payload["source_uid"] == "ITA_1961:SEC:202"
+    assert "error" not in absent_old.payload
     await engine.close()
     storage.close()
 

@@ -336,6 +336,10 @@ virtual-ca/
   missing-stub-disclosure.
 - Never cache/replay truncated (`finish_reason=length`) LLM responses; repair uses the configured
   output budget and returns a warning + best-effort draft on invalid/truncated repair JSON.
+- `resolve_mapping` normalizes clause/subsection suffixes (`202(1)`, `10(10D)`) and child UIDs
+  (`SUB`/`PROV`/`EXPL`) to the base section/rule; a valid lookup for a section/rule absent from
+  the KB (e.g. unmapped prior-Act §202) returns `found=false` without `error`/`ToolError`.
+  Unsupported act pairs/directions and blank identifiers still return tool errors.
 - Web static cache headers: `/static/*` must stay `no-cache` and `index.html` must bump `?v=`
   tokens so UI updates are not masked by heuristically cached assets.
 - Run only one serving transport (`ui` or `mcp`) per `LOCAL_KB_DIR`; both use in-process embedded

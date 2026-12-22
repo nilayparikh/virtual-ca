@@ -251,9 +251,11 @@ tool error (`no chunk or node found for <uid>`).
 
 ### `resolve_mapping`
 
-Arguments: `section` (required, 1–128 chars: section number like `80C`, `194J`, or a UID),
-`from_act`, `to_act` (required statute codes, normalized uppercase; supported directions are
-`ITA_2025↔ITA_1961` and `ITR_2026↔ITR_1962`).
+Arguments: `section` (required, 1–128 chars: section number like `80C`, `194J`, a section UID,
+or a child-unit UID; clause/subsection suffixes such as `202(1)` or `10(10D)` and child UIDs
+such as `ITA_2025:SUB:20-1` resolve to their base section/rule), `from_act`, `to_act` (required
+statute codes, normalized uppercase; supported directions are `ITA_2025↔ITA_1961` and
+`ITR_2026↔ITR_1962`).
 
 Result (same shape as the internal Serving tool, plus MCP blocks):
 
@@ -281,8 +283,9 @@ Result (same shape as the internal Serving tool, plus MCP blocks):
 }
 ```
 
-Unsupported act pair/direction or blank section → tool error. A valid lookup with no mapping
-returns `found=false` normally so the client can report it.
+Unsupported act pair/direction or blank section → tool error. A valid lookup with no mapping (or
+for a section/rule absent from the KB, e.g. an unmapped prior-Act section) returns `found=false`
+normally so the client can report it.
 
 ### Sessions and stats
 
