@@ -50,7 +50,7 @@ async def test_embed_documents_success_dimensions_and_auth() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers.get("authorization") == "Bearer secret-key"
         payload = json.loads(request.content)
-        assert payload == {"model": "qwen3-embedding-4b", "input": ["a", "b"]}
+        assert payload == {"model": "local-embeddings", "input": ["a", "b"]}
         data = [{"embedding": BASIS} for _ in range(2)]
         return httpx.Response(200, json={"data": data})
 

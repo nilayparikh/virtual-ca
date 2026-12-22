@@ -62,9 +62,9 @@ class Settings(BaseSettings):
     local_kb_dir: Path = Path("./.local_kb")
     documents_dir: Path = Path("./data/examples")
 
-    # --- Embeddings (OpenAI-compatible API, qwen3-embedding-4b) ---
+    # --- Embeddings (OpenAI-compatible API, local-embeddings = Qwen3 Embedding 4B) ---
     embedding_api_url: str = "https://your-gateway.example/v1/embeddings"
-    embedding_model: str = Field(default="qwen3-embedding-4b", min_length=1)
+    embedding_model: str = Field(default="local-embeddings", min_length=1)
     embedding_dim: int = Field(default=2560, gt=0)
     embedding_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     embedding_batch_size: int = Field(default=16, gt=0)
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
 
     # --- LLM (OpenAI-compatible chat completions; same gateway) ---
     llm_base_url: str = "https://your-gateway.example/v1"
-    llm_model: str = Field(default="qwen3.8-flash-next", min_length=1)
+    llm_model: str = Field(default="local-llm", min_length=1)
     llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     llm_enabled: bool = True
     llm_timeout_seconds: float = Field(default=180.0, gt=0)

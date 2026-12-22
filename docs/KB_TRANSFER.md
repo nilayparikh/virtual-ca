@@ -36,8 +36,8 @@ The manifest is a simple JSON file recording the configuration expected at impor
   "created_at": "2026-12-19T00:00:00Z",
   "collection_name": "statutory_chunks",
   "embedding_dim": 2560,
-  "embedding_model": "qwen3-embedding-4b",
-  "llm_model": "qwen3.8-flash-next",
+  "embedding_model": "local-embeddings",
+  "llm_model": "local-llm",
   "includes_sessions": false,
   "counts": {
     "documents": 3,

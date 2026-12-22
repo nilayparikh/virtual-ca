@@ -96,7 +96,7 @@ class FTSStoreContract:
             ),
             method="llm",
             confidence=0.85,
-            model="qwen3.8-flash-next",
+            model="local-llm",
             prompt_version="section_enricher_v1",
         )
         chunk = make_chunk("a", metadata=metadata)

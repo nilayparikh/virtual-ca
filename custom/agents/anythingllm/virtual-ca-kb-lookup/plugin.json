@@ -1,0 +1,94 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Mintplex-Labs/anything-llm/refs/heads/master/server/utils/agents/imported-manifest.schema.json",
+  "active": true,
+  "hubId": "virtual-ca-kb-lookup",
+  "name": "Virtual CA KB Lookup",
+  "schema": "skill-1.0.0",
+  "version": "1.0.0",
+  "description": "Targeted follow-up lookup against the local Virtual CA MCP knowledge base. Actions: chunk (full hydrated text of one UID via untruncated MCP resource), mapping (old/current Act section mapping with auto direction), neighborhood (related rules, forms, cross-references, notes, mappings, pack units), search (filtered hybrid search), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Use after Virtual CA Tax Research flags a gap or for one precise lookup.",
+  "license": "MIT",
+  "setup_args": {
+    "VIRTUAL_CA_MCP_URL": {
+      "type": "string",
+      "required": false,
+      "input": {
+        "type": "text",
+        "default": "http://127.0.0.1:8001/mcp",
+        "placeholder": "http://127.0.0.1:8001/mcp",
+        "hint": "Virtual CA MCP Streamable HTTP endpoint. Use http://host.docker.internal:8001/mcp if AnythingLLM runs in Docker and Virtual CA MCP runs on the host."
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": "Show the full untruncated text of Virtual CA chunk ITA_2025:SEC:73.",
+      "call": "{\"action\":\"chunk\",\"uid\":\"ITA_2025:SEC:73\",\"full\":true}"
+    },
+    {
+      "prompt": "Map old Income-tax Act 1961 section 111A to the Income-tax Act 2025.",
+      "call": "{\"action\":\"mapping\",\"section\":\"111A\"}"
+    },
+    {
+      "prompt": "Get the subsections and cross-references around ITA_2025:SEC:196.",
+      "call": "{\"action\":\"neighborhood\",\"uid\":\"ITA_2025:SEC:196\",\"include\":\"subsections,xrefs\"}"
+    }
+  ],
+  "entrypoint": {
+    "file": "handler.js",
+    "params": {
+      "action": {
+        "description": "Required lookup action: chunk, mapping, neighborhood, search, ask, or stats.",
+        "type": "string"
+      },
+      "uid": {
+        "description": "Exact chunk/stub UID for action=chunk or action=neighborhood, e.g. ITA_2025:SEC:202 or ITA_2025:SUB:196-1-b-i.",
+        "type": "string"
+      },
+      "full": {
+        "description": "action=chunk only: true (default) reads full untruncated hydrated text via the MCP resource; false uses get_chunk (1600-char block cap).",
+        "type": "boolean"
+      },
+      "section": {
+        "description": "action=mapping only: section number or UID to resolve, e.g. 111A, 80C, 202, or ITA_2025:SEC:196.",
+        "type": "string"
+      },
+      "from_act": {
+        "description": "action=mapping only: source statute code (e.g. ITA_2025, ITA_1961, ITR_2026, ITR_1962). Omit from_act and to_act for auto-direction detection.",
+        "type": "string"
+      },
+      "to_act": {
+        "description": "action=mapping only: target statute code (e.g. ITA_1961, ITA_2025, ITR_1962, ITR_2026).",
+        "type": "string"
+      },
+      "include": {
+        "description": "action=neighborhood only: comma-separated categories from provisos, subsections, rules, forms, xrefs, notes, mapping, supplements. Omit for all categories.",
+        "type": "string"
+      },
+      "hops": {
+        "description": "action=neighborhood only: traversal hops, 1 (default) or 2.",
+        "type": "number"
+      },
+      "query": {
+        "description": "action=search or action=ask: search query or full income-tax question.",
+        "type": "string"
+      },
+      "top_k": {
+        "description": "action=search or action=ask: maximum results, 1-20 (default 8).",
+        "type": "number"
+      },
+      "statute_code": {
+        "description": "action=search or action=ask: optional statute filter, e.g. ITA_2025 or ITR_2026.",
+        "type": "string"
+      },
+      "filters": {
+        "description": "action=search only: deterministic hard filters as key=value pairs using statute_code, entity_type, doc_id, track, pack_id (e.g. 'statute_code=ITA_2025,entity_type=rule,track=mandatory').",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "action=ask only: optional STM session id (1-64 letters/digits/_/-, starting with letter or digit) for multi-turn server session memory. Omit for an ephemeral ask.",
+        "type": "string"
+      }
+    }
+  },
+  "imported": true
+}

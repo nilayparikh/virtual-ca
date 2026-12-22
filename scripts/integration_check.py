@@ -2,7 +2,7 @@
 
 Steps:
 1. ``/models`` endpoint + chat / JSON-mode / tool-call / streaming smoke for
-   ``qwen3.8-flash-next``.
+   the configured LLM model (default ``local-llm``).
 2. Embeddings dimensionality validation (2,560 dims by default).
 3. Mini offline learn on the trimmed hierarchy fixture (live embeddings + LLM)
    → ``query`` and streamed ``ask`` with the live LLM → every ``[uid]`` citation

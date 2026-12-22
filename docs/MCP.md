@@ -28,7 +28,7 @@ Banner (stdout):
 ```text
 Virtual CA MCP: http://127.0.0.1:8001/mcp
 transport: Streamable HTTP (stateless, JSON responses)
-LLM: enabled (qwen3.8-flash-next)
+LLM: enabled (local-llm)
 ```
 
 When `LLM_ENABLED=false`, the last line reads
@@ -178,7 +178,7 @@ Result:
   },
   "warnings": [],
   "llm_calls": 2,
-  "model": "qwen3.8-flash-next",
+  "model": "local-llm",
   "usage": {
     "prompt_tokens": 0,
     "completion_tokens": 0,

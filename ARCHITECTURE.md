@@ -13,7 +13,7 @@
 > **Status:** Authoritative design contract for Virtual CA v3.2 — offline post-Docling bundles,
 > dual-loop Learning + Serving agents, all-local embedded storage, the optional local web
 > UI/streaming layer (§5.4), and the optional MCP Streamable HTTP server (§5.5). LLM reasoning:
-> `qwen3.8-flash-next`; embeddings: `qwen3-embedding-4b`.
+> `local-llm`; embeddings: `local-embeddings` (Qwen3 Embedding 4B, 2,560 dims).
 
 ---
 
@@ -120,7 +120,7 @@ flowchart TB
         XFER["KB export / import<br/>directory or .zip"]
     end
 
-    GW["External gateway — only network dependency<br/>qwen3-embedding-4b embeddings<br/>qwen3.8-flash-next LLM"]
+    GW["External gateway — only network dependency<br/>local-embeddings (Qwen3 4B)<br/>local-llm LLM"]
 
     SB --> L1
     IP --> P1
@@ -257,7 +257,7 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
 
 - **Deterministic pre-parser:** grids from `table_cells` row/col offsets + spans; capture shape,
   first 2–3 rows, caption, surrounding heading, page, heuristic guess → `TableManifest`.
-- **`table_classifier_v1`** (`qwen3.8-flash-next`, batched ≤ 10 uncertain tables/call; cheap:
+- **`table_classifier_v1`** (`local-llm`, batched ≤ 10 uncertain tables/call; cheap:
   only id/heading/cols/first 2–3 rows; cached by signature hash) returns `classification`,
   `confidence`, `column_roles` (`new_col`, `old_col`, `title_col`, `page_col`, `remarks_col`),
   `direction`, `statute_hint`, `applicability_hint`, `notes`.
@@ -608,7 +608,7 @@ memory update → persist. `--reset-session`; TTL pruning.
    schedules, years, AY/TY, Finance Acts, circulars); baseline retrieval seed when citations exist
    (graph traversal + hybrid search with deterministic hard filters + soft boost); build system
    prompt (rules + profile + summary + working memory + recent turns).
-2. **`serving_agent_system_v1`** (`qwen3.8-flash-next`, function calling): planning, reference
+2. **`serving_agent_system_v1`** (`local-llm`, function calling): planning, reference
    resolution, tool selection, grounded answer in one call; tool continuation up to
    `SERVING_MAX_TOOL_CALLS=4` (typical 0–2 rounds). Tool results compact, `[uid]`-tagged,
    carry `has_full_text`.
@@ -873,11 +873,12 @@ tools, workflows and safety rules.
 
 - Base URL from `LLM_BASE_URL` (placeholder `https://your-gateway.example/v1/`; slash-normalized);
   Bearer auth from `EMBEDDING_API_KEY` (optional `LLM_API_KEY` override).
-- **Embeddings:** `POST /v1/embeddings`, `qwen3-embedding-4b`, float, validate dim 2,560, batch 16,
+- **Embeddings:** `POST /v1/embeddings`, `local-embeddings` (Qwen3 Embedding 4B), float, validate
+  dim 2,560, batch 16,
   retries/backoff; Qwen3 query format `Instruct: <EMBEDDING_QUERY_INSTRUCTION>\nQuery: <query>`;
   documents embedded raw with contextual header prepended (no instruction).
-- **LLM:** `POST /v1/chat/completions`, `qwen3.8-flash-next`; live-verified: 262,144 context,
-  32,768 output, `function_calling`, `reasoning`, `structured_output`, JSON mode; returns
+- **LLM:** `POST /v1/chat/completions`, `local-llm`; live-verified: gateway metadata reports
+  393,216 context, `function_calling`, `reasoning`, `structured_output`, JSON mode; returns
   `content` + `reasoning_content` (reasoning excluded from memory/answers; usage tracked; empty
   `content` handled with budget retry). Optional streaming uses the same endpoint with SSE:
   content/reasoning deltas and fragmented tool calls are assembled into the same `LLMResponse`;
@@ -917,8 +918,8 @@ All via pydantic-settings; `.env` git-ignored; no hardcoded URLs/keys; no `DOCLI
 |---|---|
 | Storage (all-local embedded) | `LOCAL_KB_DIR=./.local_kb`, `VECTOR_COLLECTION_NAME=statutory_chunks` |
 | Documents | `DOCUMENTS_DIR=./data/examples` |
-| Embeddings | `EMBEDDING_API_URL=https://your-gateway.example/v1/embeddings`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL=qwen3-embedding-4b`, `EMBEDDING_DIM=2560`, `EMBEDDING_BATCH_SIZE=16`, `EMBEDDING_TIMEOUT_SECONDS=120`, `EMBEDDING_MAX_RETRIES=3`, `EMBEDDING_QUERY_INSTRUCTION` |
-| LLM | `LLM_BASE_URL=https://your-gateway.example/v1`, `LLM_MODEL=qwen3.8-flash-next`, `LLM_API_KEY` (blank → `EMBEDDING_API_KEY`), `LLM_ENABLED=true`, `LLM_TIMEOUT_SECONDS=180`, `LLM_MAX_RETRIES=3`, `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_CONTEXT_WINDOW_TOKENS=262144`, `LLM_TEMPERATURE=0`, `LLM_CONCURRENCY=2`, `LLM_CACHE_ENABLED=true`, `LLM_MIN_CONFIDENCE=0.6`, `LLM_MAX_CALLS_PER_DOC=1500` |
+| Embeddings | `EMBEDDING_API_URL=https://your-gateway.example/v1/embeddings`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL=local-embeddings`, `EMBEDDING_DIM=2560`, `EMBEDDING_BATCH_SIZE=16`, `EMBEDDING_TIMEOUT_SECONDS=120`, `EMBEDDING_MAX_RETRIES=3`, `EMBEDDING_QUERY_INSTRUCTION` |
+| LLM | `LLM_BASE_URL=https://your-gateway.example/v1`, `LLM_MODEL=local-llm`, `LLM_API_KEY` (blank → `EMBEDDING_API_KEY`), `LLM_ENABLED=true`, `LLM_TIMEOUT_SECONDS=180`, `LLM_MAX_RETRIES=3`, `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_CONTEXT_WINDOW_TOKENS=262144`, `LLM_TEMPERATURE=0`, `LLM_CONCURRENCY=2`, `LLM_CACHE_ENABLED=true`, `LLM_MIN_CONFIDENCE=0.6`, `LLM_MAX_CALLS_PER_DOC=1500` |
 | Learning | `LEARN_LLM_MODE=auto` |
 | STM | `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`, `STM_TTL_HOURS=72` |
 | Retrieval/Serving | `VECTOR_TOP_N=30`, `FTS_TOP_N=30`, `RRF_K=60`, `GRAPH_MAX_HOPS=2`, `EXPANSION_TOP_K=5`, `DEFAULT_QUERY_TOP_K=8`, `CONTEXT_MAX_CHARS=24000`, `SERVING_MAX_TOOL_CALLS=4` |
@@ -1011,7 +1012,7 @@ for embedding/tests.
   mapping-flag completeness **100%**, stub disclosure **100%**, STM slot accuracy **100%**,
   table classification accuracy **100%**, learning calls/tokens/cost/latency recorded;
   query p50 ~17 ms synthetic / ~63 ms reference (< 1 s gate).
-- **Live integration (`scripts/integration_check.py`):** `/models` + `qwen3.8-flash-next`
+- **Live integration (`scripts/integration_check.py`):** `/models` + `local-llm`
   chat + JSON + forced tool-call + streaming smoke; embeddings 2,560 dims; mini auto-learn on the
   hierarchy fixture → query + streamed `ask_stream` with live LLM (draft matches verified answer,
   verification + citation resolution + session) → stats; MCP Streamable HTTP smoke on an

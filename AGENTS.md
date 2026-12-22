@@ -24,7 +24,7 @@ GraphRAG backend for Indian Income Tax statutes (Income-tax Act 2025 / Rules 202
 Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes **offline post-Docling
 bundles** (Docling JSON + Markdown + optional metadata/artifacts) — **no Docling Serve
 dependency**. The **Learning** part loads/classifies/understands documents, deterministically
-extracts structure, uses an LLM (`qwen3.8-flash-next`) for validated enrichment and memory notes,
+extracts structure, uses an LLM (`local-llm`) for validated enrichment and memory notes,
 and commits long-term memory to graph + vectors + FTS. The **Serving** part performs hybrid
 GraphRAG retrieval and optional strictly grounded answering with citations. **All storage is
 embedded and in-process** (ChromaDB, NetworkX, SQLite); there is no Postgres/AGE/pgvector, no
@@ -73,7 +73,7 @@ only network dependency.
   metadata/hard filters, NetworkX `MultiDiGraph` atomic `graph.json`, SQLite FTS5 + canonical
   chunks + `documents`/`learning_runs`/`learning_items`/`review_queue`/`llm_cache` in `fts.db`,
   `sessions.db`), `factory.py`. Contract suites in `tests/contracts/` are backend-agnostic.
-- **Clients + Offline Loader:** `clients/embeddings.py` (batched `qwen3-embedding-4b`, strict
+- **Clients + Offline Loader:** `clients/embeddings.py` (batched `local-embeddings` = Qwen3 Embedding 4B, strict
   2,560-dim validation, instruction-aware query format, retry/backoff incl. `Retry-After`) and
   `clients/llm.py` (chat/JSON-mode/JSON-schema/tools, `reasoning_content` kept separate from
   `content`, empty-content budget retry, `Retry-After`-aware retry/backoff, `LLM_CONCURRENCY`
@@ -206,7 +206,7 @@ only network dependency.
     [--real-bundle-mode off|auto]` learn report + stats; non-zero exit on failure; all error
     output redacted (keys never printed). Unit tests with MockTransport cover
     pass/fail/redaction/optional path. Live run passed: models endpoint listed
-    qwen3.8-flash-next (16 models), JSON + echo_value tool call ok, embeddings 2560, mini learn
+    local-llm (16 models), JSON + echo_value tool call ok, embeddings 2560, mini learn
     completed (12 chunks, 2 LLM calls), query 9 blocks, live answer verified with 8 citations in
     3 hot-path calls / 0 repairs, session persisted.
 - **KB export/import (Phase 3):** `storage/local/transfer.py` (`export_kb`, `import_kb`,
@@ -288,7 +288,7 @@ only network dependency.
   prompts or pipeline stages (inventory stays 6). `scripts/integration_check.py` adds an
   optional MCP SDK-client smoke step (`--skip-mcp` to skip); `tests/integration/test_live_mcp.py`
   is gated on `VIRTUAL_CA_LIVE=1`. Serving-only/read-only KB scope.
-- **Verification:** **682 passed, 3 live-skipped** (685 collected; live-gateway tests gated on
+- **Verification:** **683 passed, 3 live-skipped** (686 collected; live-gateway tests gated on
   `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP), ruff/format/mypy-strict clean (196 files
   formatted; 73 source files type-checked), coverage **90%** (11,005 statements, 789 missed;
   3,938 branches, 534 partial); golden eval **all 17 gates pass** (`overall_passed=True`); wheel
@@ -312,10 +312,13 @@ only network dependency.
   log for detail.
 - `.env` exists locally (git-ignored) and holds the configured gateway key
   (`EMBEDDING_API_KEY`).
-- Gateway probes (live): `POST <LLM_BASE_URL>/chat/completions` with `qwen3.8-flash-next` works
-  (200; returns `content` + `reasoning_content`; JSON mode works); `<LLM_BASE_URL>/models` lists
-  it with 262,144 context window, 32,768 max output, `function_calling`, `reasoning`,
-  `structured_output`.
+- Gateway probes (live, 2026-12-22): `<LLM_BASE_URL>/models` lists 16 models including
+  `local-embeddings` (Qwen3 Embedding 4B, 32,768 context) and `local-llm` (393,216 context,
+  `function_calling`, `reasoning`, `structured_output`). `POST <LLM_BASE_URL>/chat/completions`
+  with `local-llm` works (200; returns `content` + `reasoning_content`; JSON mode works).
+  `local-embeddings` and legacy `qwen3-embedding-4b` return identical 2,560-dim vectors (gateway
+  reports underlying model `qwen3-embedding-4b`); legacy `qwen3.8-flash-next` returns 404
+  `model_not_found`.
 - Reference bundle inspected: `data/examples/income-tax-bare-2025-india/proprietary/` (910 pages, 303 tables;
   section mapping clean pp. 12–40, schedule mapping rotated/garbled pp. 41–83, run-in section
   headings). Details in **Reference dataset notes** below.
@@ -390,6 +393,10 @@ virtual-ca/
 │                            # packs/ — 7 illustrative mandatory/developmental packs (6 pack_ids) + README.md
 ├── scripts/                 # integration_check.py (live gateway + optional real bundle + optional
 │                            # MCP SDK smoke), learn_reference_bundle.py, probe_reference_bundle.py
+├── custom/agents/anythingllm/  # copy-only AnythingLLM custom agent skill package (not installed
+│                            # into AnythingLLM storage): virtual-ca-tax-research (retrieval dossier),
+│                            # virtual-ca-kb-lookup (targeted follow-up/ask), SYSTEM_PROMPT.md,
+│                            # INSTALL.md, README.md, tests/smoke.mjs
 ├── src/virtual_ca/
 │   ├── __init__.py          # `__version__`
 │   ├── py.typed
@@ -479,11 +486,11 @@ virtual-ca/
 - `EMBEDDING_API_KEY` is sent as `Authorization: Bearer <key>` to **both** embeddings and LLM.
   `LLM_API_KEY` (optional) overrides it for LLM calls when non-empty.
 - Embeddings: `EMBEDDING_API_URL=https://your-gateway.example/v1/embeddings`, model
-  `qwen3-embedding-4b`, 2,560 dims validated per response. Query embedding uses Qwen3
+  `local-embeddings` (Qwen3 Embedding 4B), 2,560 dims validated per response. Query embedding uses Qwen3
   instruction-aware format (`Instruct: <EMBEDDING_QUERY_INSTRUCTION>\nQuery: <query>`); documents
   embed `context_header + title + statute_code + markdown_content` without instruction
   (contextual retrieval header; deterministic template fallback when LLM off).
-- LLM: `LLM_BASE_URL=https://your-gateway.example/v1`, model `qwen3.8-flash-next`, OpenAI-compatible
+- LLM: `LLM_BASE_URL=https://your-gateway.example/v1`, model `local-llm`, OpenAI-compatible
   `/chat/completions`. Responses include `content` and `reasoning_content` - never store or return
   reasoning traces as memory/answer; handle empty `content` (token budget). Use structured/JSON
   output + Pydantic validation; cache LLM calls by SHA-256 of `(model, prompt_version, request)`.
@@ -1745,6 +1752,60 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     10 tools, query 11 blocks, verified `ask` with 9 citations, session persisted 2 turns and
     reset); live `tests/integration/test_live_mcp.py` passed.
 
+- **2026-12-22 — Model aliases updated (`local-embeddings`, `local-llm`)**
+  - Updated defaults/configuration: `Settings.embedding_model` and `EMBEDDING_MODEL` →
+    `local-embeddings`; `Settings.llm_model` and `LLM_MODEL` → `local-llm` (updated local `.env`,
+    `.env.example`, client docstrings, tests/contracts, docs and plan examples; added config
+    default assertions). Embedding dimension stays 2,560.
+  - Live gateway validation: `/models` lists both aliases (16 models). `local-embeddings` and
+    legacy `qwen3-embedding-4b` returned identical 2,560-dim vectors for 3 documents + an
+    instructed query (max absolute difference `0.0`; gateway reports underlying model
+    `qwen3-embedding-4b`, metadata Qwen3 Embedding 4B). `local-llm` chat, JSON mode, forced tool
+    call (`echo_value`) and SSE streaming (content + reasoning deltas) all passed; gateway
+    metadata reports 393,216 context with `function_calling`/`reasoning`/`structured_output`
+    (display name Mistral 5 Nano (Basalt)); legacy `qwen3.8-flash-next` now returns 404
+    `model_not_found` from the gateway.
+  - Existing `.local_kb` validated unchanged with the new aliases (13,909 chunks = vectors,
+    3 documents): `resolve_mapping("80C", ITA_1961 → ITA_2025)` returns split
+    `ITA_2025:SEC:123` / `ITA_1961:SEC:80C`; query top hit `ITA_2025:SEC:123`; grounded `ask`
+    verified (0 hard failures, 2 citations, model `local-llm`); UI SSE `ask` through
+    `/api/chat/stream` verified with terminal `done` (model `local-llm`). Stale `ui`/`mcp`
+    processes started before the `.env` update had cached `qwen3.8-flash-next` (UI 404); both were
+    restarted with the new config — `/api/capabilities` now reports `llm_model: local-llm`.
+  - Verification: **683 passed, 3 live-skipped** (686 collected); `ruff check .` clean;
+    `ruff format --check .` 196 files formatted; strict `mypy` 73 source files clean;
+    `scripts/integration_check.py` **PASS** (`models_endpoint` `local-llm` listed, `llm_smoke`
+    JSON + tool, `llm_stream` 27 content / 64 reasoning deltas, `embeddings_dim` 2,560,
+    `mini_learn_ask` verified with 2 citations / 0 repairs, `mcp_smoke` verified `ask` with 6
+    citations).
+
+- **2026-12-22 — AnythingLLM custom agent skills package (`custom/agents/anythingllm/`)**
+  - Added copy-only AnythingLLM custom skill package (no changes to Virtual CA runtime or AnythingLLM storage):
+    `virtual-ca-tax-research` (hubId `virtual-ca-tax-research`; deterministic retrieval dossier over the
+    local MCP server using `get_stats`, `hybrid_search`, `query_context`, `resolve_mapping`,
+    `get_section_neighborhood`, and `virtualca://chunks/{uid}` full-text resources; topic detection/coverage
+    checks for new-regime slabs, ESOP/17/73, salary/19, STCG 111A/196, LTCG 112A/198, dividend/interest
+    92/93, surcharge/marginal relief, rebate 87A/156, cess, rounding 516, holding period; bounded ≤26
+    blocks / 26k evidence chars; explicit stub/mapping/pack/truncation flags and gaps) and
+    `virtual-ca-kb-lookup` (hubId `virtual-ca-kb-lookup`; actions `chunk` full/compact, `mapping` auto/explicit
+    direction, `neighborhood`, filtered `search`, optional `ask`, `stats`). Both follow AnythingLLM
+    `skill-1.0.0` manifests (`plugin.json`, `handler.js`, bundled `mcp-client.js`; setup arg
+    `VIRTUAL_CA_MCP_URL` default `http://127.0.0.1:8001/mcp`; 3 examples each), always return strings in
+    try/catch, validate inputs before MCP calls, never expose reasoning/thinking/trace, and are read-only
+    against the KB.
+  - Added `SYSTEM_PROMPT.md` (recommended AnythingLLM agent/workspace system prompt: research-first,
+    exact `[uid]` citations, step-wise computation order, gap/unverified input handling, disclosures,
+    no-reasoning discipline), `README.md`, `INSTALL.md` (Desktop/Docker/local copy paths/commands, URL and
+    Docker networking notes, Agent Skills enablement, prompt placement, testing/troubleshooting), per-skill
+    READMEs, and `tests/smoke.mjs` live handler smoke harness.
+  - Verified against live MCP: `node --check` on handlers/client; `tests/smoke.mjs` all checks pass
+    (validation errors, lookup actions incl. full chunk s.73 and mapping 111A/80C/202, filtered search,
+    neighborhood, full FY 2026-27/AY 2027-28 scenario dossier with expected UIDs and mapping lines, no
+    reasoning fields). Current live KB dossier correctly flags `[GAP]` for surcharge rate table rows
+    (First Schedule table text absent from loaded chunks) while retrieving marginal-relief/rebate/cess/
+    STCG/LTCG/ESOP evidence; optional `ask` action verified returning a server-verified answer with
+    citations when `local-llm` is configured.
+
 ## Delivery checklist
 
 - [x] **Architecture v3.1** — Offline dual-loop Learning/Serving design + six review fixes folded into docs/env
@@ -1766,3 +1827,5 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] Response actions & thinking copy - Copy/Download buttons on finalized Ask/Query/restored responses (raw Markdown answer or retrieval digest, `.md` download, clipboard fallback, hidden while streaming/stopped/error) and icon-only Copy button on Thinking blocks (raw latest reasoning text, disabled until text); CSP-safe DOM/SVG, tests, DOM harness, docs
 - [x] Information Packs (mandatory/developmental) - plan + 7 example fixtures (`PLAN.md`, `data/examples/packs/`), generic pack pipeline (`packs/`), `pack` CLI, `info_packs` registry (schema v2), replacement/rollback, remove/hard reset/session pruning, serving authority/expansion/verifier integration, KB transfer, docs + tests (579 passed, 2 live-skipped)
 - [x] MCP server (Streamable HTTP) - optional `[mcp]` extra, `virtual-ca mcp` CLI, stateless JSON `/mcp` app with SDK DNS-rebinding allowlist + `--allow-remote` gate, 10 Serving-only strict tools (incl. grounded `ask`, sessions, stats), 8 resources (incl. full `chunks/{uid}`), 3 static prompt templates, no reasoning exposure, shared validation helpers, docs (`docs/MCP.md` + ARCHITECTURE §5.5/README/AGENTS/BENCHMARK), integration MCP smoke + live test, full verification
+- [x] Model alias config - default/`.env` model IDs updated to `local-embeddings` (Qwen3 Embedding 4B, identical vectors) and `local-llm`; tests/docs updated, existing `.local_kb` query/ask/UI SSE validated, stale UI/MCP processes restarted, 683 passed + live integration PASS
+- [x] AnythingLLM custom agent skills - copy-only package under `custom/agents/anythingllm/` (virtual-ca-tax-research + virtual-ca-kb-lookup, SYSTEM_PROMPT/README/INSTALL, live smoke test) using local Virtual CA MCP retrieval/full-chunk resources; no AnythingLLM installation performed

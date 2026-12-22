@@ -1,4 +1,4 @@
-"""OpenAI-compatible chat-completions client (``qwen3.8-flash-next``).
+"""OpenAI-compatible chat-completions client (``local-llm``).
 
 Handles JSON mode / JSON schema, tool calls, ``reasoning_content`` (kept
 strictly separate from ``content`` — reasoning traces must never flow into

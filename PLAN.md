@@ -228,7 +228,7 @@ a tool error explaining that `ask` requires the LLM and pointing to `query_conte
   },
   "warnings": [],
   "llm_calls": 2,
-  "model": "qwen3.8-flash-next",
+  "model": "local-llm",
   "usage": {
     "prompt_tokens": 0,
     "completion_tokens": 0,
@@ -374,7 +374,7 @@ No arguments. Returns KB status and server capabilities in one read-only call:
 {
   "version": "0.1.0",
   "llm_enabled": true,
-  "llm_model": "qwen3.8-flash-next",
+  "llm_model": "local-llm",
   "transport": {"type": "streamable-http", "path": "/mcp", "stateless": true, "json_response": true},
   "stats": {"documents": 3, "chunks": 13909, "...": "..."},
   "packs": [
@@ -503,7 +503,7 @@ virtual-ca mcp [--host HOST] [--port PORT] [--allow-remote]
   ```text
   Virtual CA MCP: http://127.0.0.1:8001/mcp
   transport: Streamable HTTP (stateless, JSON responses)
-  LLM: enabled (qwen3.8-flash-next)
+  LLM: enabled (local-llm)
   ```
   If `LLM_ENABLED=false`, print `LLM: disabled (ask unavailable; retrieval tools only)`.
 - Exit codes: `0` clean shutdown, `1` start/bind failure, `2` validation/lazy-extra error.

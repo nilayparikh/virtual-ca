@@ -5,7 +5,8 @@ learning completed 2026-12-19. All metrics below
 are reproducible from this checkout; commands are listed with each section. The reference
 eval is optional (it runs only when the git-ignored bundles under `data/examples/` are present)
 and uses an offline deterministic 64-dim lexical embedder, so the numbers are a conservative,
-model-independent lower bound for the live 2,560-dim `qwen3-embedding-4b` embeddings.
+model-independent lower bound for the live 2,560-dim `local-embeddings` (Qwen3 Embedding 4B)
+embeddings.
 
 ## Quick verification commands
 
@@ -29,13 +30,13 @@ model-independent lower bound for the live 2,560-dim `qwen3-embedding-4b` embedd
 
 | Check | Result |
 |---|---|
-| `pytest` (unit + integration + eval tests) | **682 passed, 3 skipped** (685 collected; the 3 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP) |
+| `pytest` (unit + integration + eval tests) | **683 passed, 3 skipped** (686 collected; the 3 skips are live-gateway tests gated on `VIRTUAL_CA_LIVE=1`: 2 live-client + 1 live-MCP) |
 | `ruff check .` | All checks passed |
 | `ruff format --check .` | 196 files already formatted |
 | `mypy` (strict, `src/`) | Success: no issues in 73 source files |
 | Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (11,005 statements, 789 missed; 3,938 branches, 534 partial; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
-| Live gateway integration (`scripts/integration_check.py`, latest live run) | Models / chat+JSON+tool / streaming deltas / embeddings / mini-learn / query / streamed ask / session all passed; MCP Streamable HTTP smoke (official SDK client, ephemeral loopback port) passed: 10 tools, query 11 blocks, verified `ask` with 9 citations, STM session persisted (2 turns) and reset, capabilities resource; keys redacted |
+| Live gateway integration (`scripts/integration_check.py`, latest live run) | Models (`local-llm` listed) / chat+JSON+tool / streaming deltas / embeddings (2,560 dims) / mini-learn / query / streamed ask / session all passed; MCP Streamable HTTP smoke (official SDK client, ephemeral loopback port) passed: 10 tools, query 11 blocks, verified `ask` with 6 citations, STM session persisted (2 turns) and reset, capabilities resource; keys redacted |
 | Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, thinking-budget selector + presets and five-level text-size control in served assets and headless Chrome DOM/screenshot |
 | MCP server smoke (`virtual-ca mcp` + official SDK client) | Stateless JSON `/mcp` initialize + `tools/list` (10 annotated tools), resources list/templates/read (8 resources), prompts list/get (3 templates), strict-arg rejection, content cap/`content_truncated` + full chunk resource, DNS-rebinding Host/Origin allowlists (421/403), 413 body limit, security headers, generic 500; live MCP test (`tests/integration/test_live_mcp.py`) passed with `VIRTUAL_CA_LIVE=1` |
 
@@ -214,5 +215,6 @@ first, and uses the LLM only behind validation gates:
    are therefore not an artifact of easy similarity queries; and because the architecture does the
    heavy lifting deterministically, the offline 64-dim lexical-embedding proxy already reaches
    **Hit@8 1.000 / 0.963 / 1.000** with **sub-200 ms p95** raw retrieval latency, while the
-   default gateway configuration uses 2,560-dim `qwen3-embedding-4b` vectors plus the same
+   default gateway configuration uses 2,560-dim `local-embeddings` (Qwen3 Embedding 4B) vectors
+   plus the same
    deterministic parsing, graph and hybrid fusion.

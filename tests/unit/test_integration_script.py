@@ -226,7 +226,7 @@ def _fake_models_http(settings: Settings) -> httpx.AsyncClient:
                 json={
                     "data": [
                         {"id": settings.llm_model},
-                        {"id": "qwen3-embedding-4b"},
+                        {"id": settings.embedding_model},
                     ]
                 },
             )

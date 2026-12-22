@@ -126,7 +126,7 @@ async def test_request_payload_and_auth() -> None:
     await client.chat(MESSAGES, prompt_version="test_v1")
     payload = captured["payload"]
     assert captured["auth"] == "Bearer llm-key"
-    assert payload["model"] == "qwen3.8-flash-next"
+    assert payload["model"] == "local-llm"
     assert payload["messages"] == MESSAGES
     assert payload["temperature"] == 0.0
     assert payload["max_tokens"] == 256
@@ -256,7 +256,7 @@ async def test_cache_hit_avoids_network_call() -> None:
     assert client.stats_cache_hits == 1
     assert cache.count() == 1
     entry = cache.entries.popitem()[1]
-    assert entry.model == "qwen3.8-flash-next"
+    assert entry.model == "local-llm"
     assert entry.prompt_version == "test_v1"
 
 

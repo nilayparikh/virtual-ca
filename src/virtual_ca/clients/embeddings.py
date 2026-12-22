@@ -1,4 +1,4 @@
-"""OpenAI-compatible embeddings client (``qwen3-embedding-4b``, 2,560 dims).
+"""OpenAI-compatible embeddings client (``local-embeddings`` = Qwen3 Embedding 4B, 2,560 dims).
 
 Documents are embedded raw; queries use the Qwen3 instruction-aware format
 (``Instruct: <EMBEDDING_QUERY_INSTRUCTION>\\nQuery: <query>``). Responses are
@@ -25,7 +25,7 @@ from virtual_ca.config import Settings
 logger = logging.getLogger(__name__)
 
 # Gateway-hosted embedding models reject a request whose combined inputs exceed
-# the model context window (32,768 tokens for qwen3-embedding-4b). The token
+# the model context window (32,768 tokens for the Qwen3 Embedding 4B backend). The token
 # estimator is deliberately conservative (3 characters per token) and the
 # request budget leaves headroom for protocol overhead.
 EMBEDDING_CHARS_PER_TOKEN = 3
@@ -122,7 +122,7 @@ class EmbeddingsClient:
 
     @property
     def dim(self) -> int:
-        """Configured embedding dimensionality (2,560 for qwen3-embedding-4b)."""
+        """Configured embedding dimensionality (2,560 for local-embeddings)."""
         return self._settings.embedding_dim
 
     def _headers(self) -> dict[str, str]:

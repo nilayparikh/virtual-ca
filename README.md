@@ -487,7 +487,7 @@ validation and atomic swap, guarantees, caveats, and the Python facade.
 
 ## Tests & benchmarks
 
-Current snapshot: **682 passed, 3 live-skipped** (including MCP server and integration smoke
+Current snapshot: **683 passed, 3 live-skipped** (including MCP server and integration smoke
 tests); golden eval **all 17 gates pass**; `ruff` check/format and strict `mypy` clean (73 source
 files). See [BENCHMARK.md](BENCHMARK.md) for earlier test, coverage, golden-eval, real-bundle
 learning results, methodology, and verification commands.

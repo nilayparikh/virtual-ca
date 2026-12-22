@@ -12,11 +12,11 @@ Set the endpoints to your own OpenAI-compatible gateway:
 | `LOCAL_KB_DIR` | `./.local_kb` | Local embedded storage: Chroma store, `graph.json`, `fts.db`, `sessions.db` |
 | `DOCUMENTS_DIR` | `./data/examples` | Offline post-Docling bundles for the Learning Agent |
 | `EMBEDDING_API_URL` | `https://your-gateway.example/v1/embeddings` | Your OpenAI-compatible embeddings endpoint |
-| `EMBEDDING_MODEL` | `qwen3-embedding-4b` | Sent as `model` |
+| `EMBEDDING_MODEL` | `local-embeddings` | Sent as `model` (Qwen3 Embedding 4B) |
 | `EMBEDDING_DIM` | `2560` | Validated on every embedding response |
 | `EMBEDDING_API_KEY` | _(secret)_ | Gateway key: `Authorization: Bearer <key>`; never commit |
 | `LLM_BASE_URL` | `https://your-gateway.example/v1` | Your OpenAI-compatible chat base URL |
-| `LLM_MODEL` | `qwen3.8-flash-next` | Learning + Serving reasoning model |
+| `LLM_MODEL` | `local-llm` | Learning + Serving reasoning model |
 | `LLM_CONTEXT_WINDOW_TOKENS` | `262144` | Model context window (prompt + completion incl. reasoning); sizes `max_tokens` for thinking-budget presets |
 | `LLM_API_KEY` | _(blank)_ | Optional override; falls back to `EMBEDDING_API_KEY` |
 | `LLM_MAX_CALLS_PER_DOC` | `1500` | Learning call budget guard (scales with sections + tables) |

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Mintplex-Labs/anything-llm/refs/heads/master/server/utils/agents/imported-manifest.schema.json",
+  "active": true,
+  "hubId": "virtual-ca-tax-research",
+  "name": "Virtual CA Tax Research",
+  "schema": "skill-1.0.0",
+  "version": "1.0.0",
+  "description": "Primary controlled research tool for Indian income-tax questions and computations. Call this FIRST before computing or quoting tax rules: it runs multiple targeted queries against the local Virtual CA MCP knowledge base, resolves old-Act (ITA_1961) to current-Act (ITA_2025) section mappings, fetches mapped section families and full truncated text, then returns a compact evidence dossier with exact [uid] citations, coverage checks, gaps and stub/mapping/pack flags. Uses deterministic retrieval only (no server-side answer LLM).",
+  "license": "MIT",
+  "setup_args": {
+    "VIRTUAL_CA_MCP_URL": {
+      "type": "string",
+      "required": false,
+      "input": {
+        "type": "text",
+        "default": "http://127.0.0.1:8001/mcp",
+        "placeholder": "http://127.0.0.1:8001/mcp",
+        "hint": "Virtual CA MCP Streamable HTTP endpoint. Use http://host.docker.internal:8001/mcp if AnythingLLM runs in Docker and Virtual CA MCP runs on the host."
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": "For FY 2026-27 (AY 2027-28), I am a resident individual (age 35) under the new tax regime with salary, ESOP perquisite, STCG on listed equity, LTCG on listed equity, dividend and interest income. Gather the statutory evidence needed to compute my tax, including surcharge marginal relief and cess.",
+      "call": "{\"question\":\"For FY 2026-27 (AY 2027-28), I am a resident individual aged 35 under the new tax regime. I have salary income, an ESOP perquisite from listed shares, short-term capital gains on listed equity, long-term capital gains on listed equity, dividend income and interest income. What statutory provisions, rates, thresholds, rebate, surcharge marginal relief and cess apply to compute my total tax liability?\",\"statute_code\":\"ITA_2025\",\"sections\":\"111A,112A,196,198,202,156,19,73,93,516\",\"top_k\":5}"
+    },
+    {
+      "prompt": "What does the Income-tax Act 2025 say about ESOP perquisite valuation and the cost of acquisition of those shares?",
+      "call": "{\"question\":\"Under the Income-tax Act 2025, how is an ESOP perquisite valued at exercise and what is the cost of acquisition of the specified security or sweat equity shares on later sale?\",\"statute_code\":\"ITA_2025\",\"top_k\":5}"
+    },
+    {
+      "prompt": "How does old section 80C map to the Income-tax Act 2025 and what is the corresponding deduction provision?",
+      "call": "{\"question\":\"How is old Income-tax Act 1961 section 80C mapped to the Income-tax Act 2025 and what deduction provision corresponds to it?\",\"sections\":\"80C\",\"top_k\":4}"
+    }
+  ],
+  "entrypoint": {
+    "file": "handler.js",
+    "params": {
+      "question": {
+        "description": "Full Indian income-tax question or computation facts (tax year/AY, regime, residential status, income heads and amounts, deductions, taxes paid). Used for retrieval queries and topic detection.",
+        "type": "string"
+      },
+      "statute_code": {
+        "description": "Optional hard filter such as ITA_2025 (Income-tax Act 2025) or ITR_2026 (Income Tax Rules 2026). Leave empty to search all loaded statutes.",
+        "type": "string"
+      },
+      "sections": {
+        "description": "Optional comma-separated section references to map/fetch, e.g. '111A,112A,196,198,202,156,19,73,93,516'. Letter-suffixed tokens (111A, 112A, 80C, 87A) default to old Act -> new Act; numeric tokens default to new Act -> old Act. Prefix ambiguous numeric refs with old: or new: (e.g. old:57) or pass a section UID.",
+        "type": "string"
+      },
+      "top_k": {
+        "description": "Results per retrieval query, 2-8 (default 5). Topic queries use at most 4.",
+        "type": "number"
+      }
+    }
+  },
+  "imported": true
+}

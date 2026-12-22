@@ -53,6 +53,12 @@ class TestEnvExampleParity:
         for field_name in Settings.model_fields:
             assert getattr(from_example, field_name) == getattr(defaults, field_name), field_name
 
+    def test_model_defaults(self) -> None:
+        settings = Settings(_env_file=None)
+        assert settings.embedding_model == "local-embeddings"
+        assert settings.embedding_dim == 2560
+        assert settings.llm_model == "local-llm"
+
     def test_example_has_no_docling_vars(self) -> None:
         text = ENV_EXAMPLE.read_text(encoding="utf-8")
         assert "DOCLING" not in text

@@ -44,7 +44,7 @@ def test_merge_chunk_metadata_preserves_llm_enrichment_and_unions_sources() -> N
         ),
         method="llm",
         confidence=0.91,
-        model="qwen3.8-flash-next",
+        model="local-llm",
         prompt_version="section_enricher_v1",
     )
     incoming = ChunkMetadata(
@@ -59,7 +59,7 @@ def test_merge_chunk_metadata_preserves_llm_enrichment_and_unions_sources() -> N
     assert merged.context_header == "LLM header"
     assert merged.method == "llm"
     assert merged.confidence == 0.91
-    assert merged.model == "qwen3.8-flash-next"
+    assert merged.model == "local-llm"
     assert merged.prompt_version == "section_enricher_v1"
     assert merged.has_full_text is True
     assert merged.source_uids == ["ITA_2025:SRC:one", "ITA_2025:SRC:two"]
@@ -97,7 +97,7 @@ def test_index_chunks_merge_keeps_enrichment_across_deterministic_relearn(
         applicability=Applicability(regime="new", taxpayer_categories=["Individual"]),
         method="llm",
         confidence=0.88,
-        model="qwen3.8-flash-next",
+        model="local-llm",
         prompt_version="section_enricher_v1",
     )
     fts_store.index_chunks([_chunk("ITA_2025:SEC:123", metadata=enriched_meta, content="LLM body")])
