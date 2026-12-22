@@ -29,7 +29,7 @@ from tests.unit.serving.helpers import (
 )
 from virtual_ca import __version__
 from virtual_ca.app import VirtualCA
-from virtual_ca.config import DEFAULT_THINKING_BUDGET_TOKENS, THINKING_BUDGET_PRESETS
+from virtual_ca.config import DEFAULT_THINKING_LEVEL, THINKING_LEVELS
 from virtual_ca.mcp import BLOCK_CONTENT_CHARS, MAX_UID_CHARS
 from virtual_ca.mcp.server import create_mcp_server
 from virtual_ca.mcp.tools import (
@@ -74,17 +74,19 @@ async def test_tool_list_schemas_and_annotations(serving_kb: Any) -> None:
             "session_id",
             "top_k",
             "statute_code",
-            "thinking_budget_tokens",
+            "thinking_level",
+            "max_tool_calls",
             "include_trace",
         }
+        assert "minimum" in json.dumps(ask_schema["properties"]["max_tool_calls"])
         assert ask_schema["properties"]["question"]["maxLength"] == MAX_MESSAGE_CHARS
         top_k = ask_schema["properties"]["top_k"]
         assert top_k["minimum"] == 1
         assert top_k["maximum"] == MAX_TOP_K
         assert top_k["default"] == 8
-        budget_enum = ask_schema["properties"]["thinking_budget_tokens"]["enum"]
-        assert None in budget_enum
-        assert [item for item in budget_enum if item is not None] == list(THINKING_BUDGET_PRESETS)
+        level_enum = ask_schema["properties"]["thinking_level"]["enum"]
+        assert None in level_enum
+        assert [item for item in level_enum if item is not None] == list(THINKING_LEVELS)
 
         stats_schema = by_name["get_stats"].input_schema
         assert stats_schema.get("properties", {}) == {}
@@ -118,7 +120,9 @@ async def test_tool_list_schemas_and_annotations(serving_kb: Any) -> None:
         ("ask", {"question": "x", "top_k": MAX_TOP_K + 1}, "less than or equal to 50"),
         ("ask", {"question": "x", "session_id": "bad id"}, "session_id must match"),
         ("ask", {"question": "x", "statute_code": "bad code!"}, "statute_code must be"),
-        ("ask", {"question": "x", "thinking_budget_tokens": 12345}, "must be one of"),
+        ("ask", {"question": "x", "thinking_level": "extreme"}, "must be one of"),
+        ("ask", {"question": "x", "max_tool_calls": -1}, "greater than or equal to 0"),
+        ("ask", {"question": "x", "max_tool_calls": "many"}, "valid integer"),
         ("ask", {"question": "x", "include_trace": "maybe"}, "valid boolean"),
         ("query_context", {"question": ""}, "string_too_short"),
         ("hybrid_search", {"query": "   "}, "query must not be blank"),
@@ -650,13 +654,12 @@ async def test_ask_compact_shape_budget_and_no_reasoning(serving_kb: Any) -> Non
         assert REASONING not in serialized
         assert "reasoning_content" not in serialized.lower()
 
+        default_effort = settings.thinking_reasoning_effort(DEFAULT_THINKING_LEVEL)
         assert len(calls) == 2
         assert identify_serving_prompt(calls[0]) == "serving_agent_system_v1"
-        assert calls[0]["reasoning_budget_tokens"] == DEFAULT_THINKING_BUDGET_TOKENS
-        assert (
-            calls[0]["max_tokens"]
-            == DEFAULT_THINKING_BUDGET_TOKENS + settings.llm_max_output_tokens
-        )
+        assert "reasoning_budget_tokens" not in calls[0]
+        assert calls[0]["reasoning_effort"] == default_effort
+        assert calls[0]["max_tokens"] == settings.llm_max_output_tokens
         assert identify_serving_prompt(calls[1]) == "session_updater_v1"
         assert "reasoning_budget_tokens" not in calls[1]
 
@@ -666,20 +669,24 @@ async def test_ask_compact_shape_budget_and_no_reasoning(serving_kb: Any) -> Non
                 "ask",
                 {
                     "question": "What deduction is allowed under section 15?",
-                    "thinking_budget_tokens": 131072,
+                    "thinking_level": "high",
                     "include_trace": True,
                 },
             )
         ).structured_content
         assert isinstance(traced["trace"], dict)
-        assert traced["trace"]["thinking_budget_tokens"] == 131072
+        high_effort = settings.thinking_reasoning_effort("high")
+        assert traced["trace"]["thinking_level"] == "high"
+        assert "thinking_budget_tokens" not in traced["trace"]
+        assert traced["trace"]["reasoning_effort"] == high_effort
         assert traced["trace"]["usage"]["total_tokens"] == 60
         traced_text = json.dumps(traced)
         assert REASONING not in traced_text
         assert "reasoning_content" not in traced_text.lower()
         assert identify_serving_prompt(calls[0]) == "serving_agent_system_v1"
-        assert calls[0]["reasoning_budget_tokens"] == 131072
-        assert calls[0]["max_tokens"] == 131072 + settings.llm_max_output_tokens
+        assert "reasoning_budget_tokens" not in calls[0]
+        assert calls[0]["reasoning_effort"] == high_effort
+        assert calls[0]["max_tokens"] == settings.llm_max_output_tokens
         assert identify_serving_prompt(calls[1]) == "session_updater_v1"
         assert "reasoning_budget_tokens" not in calls[1]
 
@@ -689,12 +696,33 @@ async def test_ask_compact_shape_budget_and_no_reasoning(serving_kb: Any) -> Non
                 "ask",
                 {
                     "question": "What deduction is allowed under section 15?",
-                    "thinking_budget_tokens": None,
+                    "thinking_level": None,
                 },
             )
         ).structured_content
         assert defaulted["answer"] == GOOD_ANSWER
-        assert calls[0]["reasoning_budget_tokens"] == DEFAULT_THINKING_BUDGET_TOKENS
+        assert "reasoning_budget_tokens" not in calls[0]
+        assert calls[0]["reasoning_effort"] == default_effort
+
+        calls.clear()
+        custom = (
+            await server.call_tool(
+                "ask",
+                {
+                    "question": "What deduction is allowed under section 15?",
+                    "max_tool_calls": 0,
+                    "include_trace": True,
+                },
+            )
+        ).structured_content
+        assert custom["trace"]["max_tool_calls"] == 0
+        serving = next(
+            payload
+            for payload in calls
+            if identify_serving_prompt(payload) == "serving_agent_system_v1"
+        )
+        assert "at most 0 tool calls" in serving["messages"][0]["content"]
+        assert "tools" not in serving
     finally:
         await virtual_ca.close()
 
@@ -844,7 +872,8 @@ async def test_session_lifecycle_and_busy_lock(
             top_k: int | None = None,
             statute_code: str | None = None,
             session_id: str | None = None,
-            thinking_budget_tokens: int | None = None,
+            thinking_level: str | None = None,
+            max_tool_calls: int | None = None,
         ) -> Any:
             if session_id == busy_session and not entered.is_set():
                 entered.set()
@@ -854,7 +883,8 @@ async def test_session_lifecycle_and_busy_lock(
                 top_k=top_k,
                 statute_code=statute_code,
                 session_id=session_id,
-                thinking_budget_tokens=thinking_budget_tokens,
+                thinking_level=thinking_level,  # type: ignore[arg-type]
+                max_tool_calls=max_tool_calls,
             )
 
         monkeypatch.setattr(virtual_ca, "ask", gated_ask)
@@ -931,8 +961,9 @@ async def test_get_stats_shape_packs_and_no_secrets(serving_kb: Any) -> None:
         assert limits["block_content_chars"] == BLOCK_CONTENT_CHARS
         assert limits["top_k_max"] == MAX_TOP_K
         assert limits["message_chars"] == MAX_MESSAGE_CHARS
-        assert limits["thinking_budget_presets"] == list(THINKING_BUDGET_PRESETS)
-        assert limits["default_thinking_budget_tokens"] == DEFAULT_THINKING_BUDGET_TOKENS
+        assert limits["thinking_levels"] == secret_settings.thinking_level_options()
+        assert limits["default_thinking_level"] == secret_settings.llm_thinking_level
+        assert limits["default_max_tool_calls"] == secret_settings.serving_max_tool_calls
         text = json.dumps(payload)
         assert "sk-super-secret-key" not in text
         assert "sk-embed-secret" not in text

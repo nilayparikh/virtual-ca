@@ -31,7 +31,7 @@ from virtual_ca.clients._http import (
     post_json_with_retry,
     retry_after_seconds,
 )
-from virtual_ca.config import Settings
+from virtual_ca.config import REASONING_EFFORTS, Settings
 from virtual_ca.models import LLMCacheEntry, TokenUsage, _Model
 from virtual_ca.storage.protocols import LLMCache
 
@@ -179,8 +179,45 @@ def _parse_usage(raw: Any) -> TokenUsage:
     )
 
 
-_PROMPT_TOKEN_SAFETY_MARGIN = 4096
 _PROMPT_CHARS_PER_TOKEN = 3
+_IMAGE_CONTENT_PART_TYPES = frozenset({"image_url", "input_image"})
+_IMAGE_PROMPT_TOKEN_ESTIMATE = 2048
+
+
+def _strip_image_payloads(
+    messages: Sequence[Any],
+) -> tuple[Sequence[Any], int]:
+    """Drop base64 image data from the estimate; count image parts separately."""
+    result: list[Any] = []
+    images = 0
+    changed = False
+    for message in messages:
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            new_parts: list[Any] = []
+            message_changed = False
+            for part in message["content"]:
+                if isinstance(part, dict) and part.get("type") in _IMAGE_CONTENT_PART_TYPES:
+                    images += 1
+                    message_changed = True
+                    changed = True
+                    placeholder: dict[str, Any] = {"type": part.get("type")}
+                    image_url = part.get("image_url")
+                    if isinstance(image_url, dict) and image_url.get("detail") in (
+                        "low",
+                        "high",
+                        "auto",
+                    ):
+                        placeholder["detail"] = image_url["detail"]
+                    new_parts.append(placeholder)
+                else:
+                    new_parts.append(part)
+            if message_changed:
+                new_message = dict(message)
+                new_message["content"] = new_parts
+                result.append(new_message)
+                continue
+        result.append(message)
+    return (result if changed else messages), images
 
 
 def estimate_prompt_tokens(
@@ -195,36 +232,21 @@ def estimate_prompt_tokens(
     Serializes every request part and divides by a deliberately low
     chars-per-token ratio (3) on top of per-message framing overhead, so the
     estimate tends to exceed typical English tokenization and leaves headroom
-    for gateway tokenizer differences when ``max_tokens`` is sized.
+    for gateway tokenizer differences when ``max_tokens`` is sized. Base64
+    ``image_url`` data URLs are excluded from the character count and replaced
+    with a fixed conservative per-image token estimate.
     """
-    chars = len(json.dumps(list(messages), ensure_ascii=False, default=str))
+    message_list = list(messages)
+    estimated_messages, image_count = _strip_image_payloads(message_list)
+    chars = len(json.dumps(estimated_messages, ensure_ascii=False, default=str))
     if tools:
         chars += len(json.dumps(list(tools), ensure_ascii=False, default=str))
     if tool_choice is not None:
         chars += len(json.dumps(tool_choice, ensure_ascii=False, default=str))
     if response_format is not None:
         chars += len(json.dumps(response_format, ensure_ascii=False, default=str))
-    return chars // _PROMPT_CHARS_PER_TOKEN + 16 * len(messages) + 512
-
-
-def compute_budgeted_max_tokens(
-    *,
-    output_reserve_tokens: int,
-    reasoning_budget_tokens: int,
-    prompt_tokens_estimate: int,
-    context_window_tokens: int,
-) -> int:
-    """Size ``max_tokens`` so a reasoning budget fits inside the context window.
-
-    Gateways may count reasoning tokens inside ``max_tokens``; a reasoning
-    budget of N therefore needs up to N + output-reserve completion tokens.
-    The result is clamped to the remaining context window (after the prompt
-    estimate and a safety margin) but never drops below the output reserve.
-    """
-    desired = reasoning_budget_tokens + output_reserve_tokens
-    available = context_window_tokens - prompt_tokens_estimate - _PROMPT_TOKEN_SAFETY_MARGIN
-    ceiling = max(output_reserve_tokens, available)
-    return min(desired, ceiling)
+    tokens = chars // _PROMPT_CHARS_PER_TOKEN + 16 * len(message_list) + 512
+    return tokens + image_count * _IMAGE_PROMPT_TOKEN_ESTIMATE
 
 
 def _cache_key(model: str, prompt_version: str, payload: dict[str, Any]) -> str:
@@ -293,7 +315,7 @@ class LLMClient:
         tool_choice: str | dict[str, Any] | None = None,
         temperature: float | None = None,
         max_output_tokens: int | None = None,
-        reasoning_budget_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         cache: bool = True,
         stream: bool = False,
         on_delta: Callable[[LLMDelta], Awaitable[None]] | None = None,
@@ -309,10 +331,9 @@ class LLMClient:
             json_schema: optional JSON schema for structured output.
             tools: OpenAI tool definitions; responses are parsed into
                 :class:`ToolCall` objects with validated JSON arguments.
-            reasoning_budget_tokens: optional gateway ``reasoning_budget_tokens``
-                cap. When set, ``max_tokens`` is raised to fit the budget plus the
-                output reserve under ``LLM_CONTEXT_WINDOW_TOKENS`` (never below
-                the output reserve).
+            reasoning_effort: optional gateway ``reasoning_effort`` tier
+                (``low``/``medium``/``high``/``max`` etc.). When omitted, the
+                configured ``LLM_REASONING_EFFORT`` default is used if non-blank.
             cache: when false the response is neither read from nor written
                 to the cache (non-zero temperatures are never cached).
             stream: request an SSE stream and forward fragments to ``on_delta``.
@@ -336,7 +357,7 @@ class LLMClient:
             tool_choice=tool_choice,
             temperature=temperature,
             max_output_tokens=max_output_tokens,
-            reasoning_budget_tokens=reasoning_budget_tokens,
+            reasoning_effort=reasoning_effort,
             stream=stream,
         )
         effective_temperature = float(payload["temperature"])
@@ -400,7 +421,7 @@ class LLMClient:
         tool_choice: str | dict[str, Any] | None,
         temperature: float | None,
         max_output_tokens: int | None,
-        reasoning_budget_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         stream: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": self._settings.llm_model, "messages": messages}
@@ -425,22 +446,15 @@ class LLMClient:
         output_reserve = (
             self._settings.llm_max_output_tokens if max_output_tokens is None else max_output_tokens
         )
-        if reasoning_budget_tokens is not None:
-            if reasoning_budget_tokens <= 0:
-                raise ValueError("reasoning_budget_tokens must be positive")
-            prompt_estimate = estimate_prompt_tokens(
-                messages,
-                tools=tools,
-                tool_choice=tool_choice,
-                response_format=payload.get("response_format"),
-            )
-            output_reserve = compute_budgeted_max_tokens(
-                output_reserve_tokens=output_reserve,
-                reasoning_budget_tokens=reasoning_budget_tokens,
-                prompt_tokens_estimate=prompt_estimate,
-                context_window_tokens=self._settings.llm_context_window_tokens,
-            )
-            payload["reasoning_budget_tokens"] = reasoning_budget_tokens
+        configured_effort = reasoning_effort
+        if configured_effort is None:
+            configured_effort = self._settings.llm_reasoning_effort or None
+        if configured_effort is not None:
+            normalized_effort = configured_effort.strip().lower()
+            if normalized_effort not in REASONING_EFFORTS:
+                allowed = ", ".join(REASONING_EFFORTS)
+                raise ValueError(f"reasoning_effort must be one of: {allowed}")
+            payload["reasoning_effort"] = normalized_effort
         payload["max_tokens"] = output_reserve
         if stream:
             payload["stream"] = True

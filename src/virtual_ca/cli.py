@@ -178,6 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--session-id", help="persistent session id for STM")
     ask.add_argument("--show-trace", action="store_true", help="print retrieval/tool/STM trace")
     ask.add_argument("--statute", help="hard-filter retrieval to a statute code")
+    ask.add_argument(
+        "--max-tool-calls",
+        type=int,
+        default=None,
+        help="max tool calls in the reasoning loop (0 disables tools; default SERVING_MAX_TOOL_CALLS)",
+    )
 
     chat = subparsers.add_parser("chat", help="interactive grounded chat with STM session")
     chat.add_argument("--session-id", help="session id to use (default: 'default')")
@@ -186,6 +192,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     chat.add_argument(
         "--reset-session", action="store_true", help="delete the selected session before chatting"
+    )
+    chat.add_argument(
+        "--max-tool-calls",
+        type=int,
+        default=None,
+        help="max tool calls per turn in the reasoning loop (0 disables tools; default SERVING_MAX_TOOL_CALLS)",
     )
 
     stats = subparsers.add_parser("stats", help="show local KB statistics")
@@ -538,6 +550,7 @@ async def run_ask_command(
             top_k=args.top_k,
             statute_code=getattr(args, "statute", None),
             session_id=args.session_id,
+            max_tool_calls=getattr(args, "max_tool_calls", None),
         )
     except (LLMError, ValueError) as exc:
         print(f"virtual-ca ask: error: {exc}", file=sys.stderr)
@@ -596,7 +609,11 @@ async def run_chat_command(
                 write("session reset")
                 continue
             try:
-                answer = await agent.ask(question, session_id=session_id)
+                answer = await agent.ask(
+                    question,
+                    session_id=session_id,
+                    max_tool_calls=getattr(args, "max_tool_calls", None),
+                )
             except (LLMError, ValueError) as exc:
                 write(f"error: {exc}")
                 continue

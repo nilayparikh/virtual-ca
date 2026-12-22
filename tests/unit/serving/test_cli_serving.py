@@ -34,17 +34,29 @@ def test_query_ask_chat_stats_parser_flags() -> None:
     assert query.session_id is None
 
     ask = parser.parse_args(
-        ["ask", "what is section 15", "--session-id", "s1", "--show-trace", "--statute", "ITA_2025"]
+        [
+            "ask",
+            "what is section 15",
+            "--session-id",
+            "s1",
+            "--show-trace",
+            "--statute",
+            "ITA_2025",
+            "--max-tool-calls",
+            "2",
+        ]
     )
     assert ask.command == "ask"
     assert ask.session_id == "s1"
     assert ask.show_trace is True
     assert ask.statute == "ITA_2025"
+    assert ask.max_tool_calls == 2
 
-    chat = parser.parse_args(["chat", "--new-session", "--reset-session"])
+    chat = parser.parse_args(["chat", "--new-session", "--reset-session", "--max-tool-calls", "0"])
     assert chat.command == "chat"
     assert chat.new_session is True
     assert chat.reset_session is True
+    assert chat.max_tool_calls == 0
 
     stats = parser.parse_args(["stats", "--json"])
     assert stats.command == "stats"

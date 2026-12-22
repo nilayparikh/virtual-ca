@@ -44,7 +44,7 @@ retrieval, verification or STM semantics**.
 | 5 | Scope | **Serving only**, exactly like the web UI: retrieval, grounded answer, sessions, stats and read-only pack/document info. No learning, pack mutations, review resolution, export/import, or KB writes. |
 | 6 | Auth / binding | Loopback only by default; **no authentication**; non-loopback bind requires `--allow-remote` and prints a warning; SDK DNS-rebinding protection enabled with a loopback allowlist by default. |
 | 7 | LLM usage | Only the `ask` tool calls the internal LLM (same `ServingAgent` hot path as CLI/web). Deterministic tools never call the internal answer LLM; `query_context` and `hybrid_search` may call the embedding gateway (with existing FTS fallback). |
-| 8 | Thinking / reasoning | Never exposed over MCP. No thinking toggle, no `reasoning_content`, no `thinking` events; only the optional `thinking_budget_tokens` cap on `ask` (presets, default 65536, same as web). |
+| 8 | Thinking / reasoning | Never exposed over MCP. No thinking toggle, no `reasoning_content`, no `thinking` events; only the optional `thinking_level` (`low|mid|high`, default `LLM_THINKING_LEVEL=low`) and `max_tool_calls` (default `SERVING_MAX_TOOL_CALLS=4`; `0` disables tools) on `ask`, resolved/forwarded server-side (same as web). |
 | 9 | Prompt inventory | Unchanged at **6 internal gateway prompts**. MCP prompts are static client-side text templates returned by `prompts/get`; they trigger no server LLM call. |
 | 10 | Process model | One process, one `VirtualCA`, one uvicorn worker (embedded Chroma/NetworkX/SQLite are not multi-process safe). Do not run `virtual-ca ui` and `virtual-ca mcp` simultaneously against the same `LOCAL_KB_DIR`. |
 | 11 | Dependency isolation | The base install must keep working; `virtual-ca mcp` imports the MCP runner lazily and prints a `pip install -e ".[mcp]"` hint when the extra is missing. `virtual_ca/mcp/__init__.py` imports only the standard library. |
@@ -190,7 +190,8 @@ Content caps: list/search/hydration tools return at most 1600 characters per blo
 | `session_id` | string, optional | `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; if given, session is loaded/created and STM is persisted; if omitted, ephemeral (no STM write, response `session_id=null`) |
 | `top_k` | integer, optional | 1–50; default `DEFAULT_QUERY_TOP_K` (8) |
 | `statute_code` | string, optional | normalized `[A-Z0-9][A-Z0-9_-]{0,31}` |
-| `thinking_budget_tokens` | integer, optional | one of `{65536, 98304, 131072, 196608, 262144}`; default `65536`; forwarded to gateway as `reasoning_budget_tokens` for the answer/repair calls only (never the session updater) |
+| `thinking_level` | string, optional | `low`, `mid` or `high`; default `LLM_THINKING_LEVEL` (`low`); resolved server-side to the configured gateway `reasoning_effort` for the answer/repair calls only (never the session updater) |
+| `max_tool_calls` | integer, optional | `>= 0`; max tool calls in the answer reasoning loop (`0` disables tools); omitted uses `SERVING_MAX_TOOL_CALLS` (`4`) |
 | `include_trace` | boolean, optional | default `false`; when true include the existing `Answer.trace` (no reasoning text) |
 
 **Behavior**: calls `VirtualCA.ask(...)` (same retrieval, bounded internal tool loop, deterministic
@@ -386,8 +387,13 @@ No arguments. Returns KB status and server capabilities in one read-only call:
     "top_k_max": 50,
     "block_content_chars": 1600,
     "max_body_bytes": 262144,
-    "thinking_budget_presets": [65536, 98304, 131072, 196608, 262144],
-    "default_thinking_budget_tokens": 65536
+    "thinking_levels": [
+      {"level": "low", "label": "Low", "reasoning_effort": "low"},
+      {"level": "mid", "label": "Mid", "reasoning_effort": "high"},
+      {"level": "high", "label": "High", "reasoning_effort": "max"}
+    ],
+    "default_thinking_level": "low",
+    "default_max_tool_calls": 4
   }
 }
 ```
@@ -479,7 +485,7 @@ short message list). They never call the LLM or tools server-side.
 | DNS rebinding protection | Explicit `TransportSecuritySettings`. Loopback defaults: allowed hosts `127.0.0.1`, `127.0.0.1:*`, `localhost`, `localhost:*`, `[::1]`, `[::1]:*`; allowed origins the `http://` equivalents. Non-loopback `--allow-remote`: add concrete bind host (`host:*`) plus optional comma-separated `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`; wildcard bind (`0.0.0.0`/`::`) without any allowlist disables the SDK Host/Origin check and prints a prominent warning (trusted networks only, no auth). |
 | Origin/CORS | No CORS headers. Browsers cannot call cross-origin JSON endpoints without preflight; SDK Host/Origin allowlist rejects unexpected browser origins on loopback. |
 | Request body | `max_request_body_size=262144` (256 KiB) passed to the SDK (default 4 MiB lowered; SDK returns HTTP 413 before parsing). |
-| Argument bounds | `question`/`query` 1–8,000 non-blank chars; `top_k` 1–50; `session_id` pattern `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; `statute_code` pattern; `uid`/`section` ≤128 chars; `filters` strict keys only; `include` enum only; `thinking_budget_tokens` preset only. Shared validators extracted so web and MCP enforce identical limits. |
+| Argument bounds | `question`/`query` 1–8,000 non-blank chars; `top_k` 1–50; `session_id` pattern `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; `statute_code` pattern; `uid`/`section` ≤128 chars; `filters` strict keys only; `include` enum only; `thinking_level` enum only; `max_tool_calls` integer ≥0. Shared validators extracted so web and MCP enforce identical limits. |
 | Headers | Every response gets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; no stack traces. |
 | Errors | Validation handled by SDK/Pydantic (`isError=true`); anticipated failures raise `ToolError` with safe messages; unexpected exceptions are caught by ASGI middleware and return a generic HTTP 500 JSON-RPC-shaped error without details/secrets; details logged server-side only. |
 | Secrets & privacy | No secrets in capabilities/stats/resources/errors; no `reasoning_content` anywhere; no `source_path`/`sha256` in document resource; no learning payloads or KB exports accessible. |
@@ -631,7 +637,7 @@ protection rejects test hosts without a port.
     rows), `include_trace` behavior, truncation flags, pack fields preserved.
   - `ask` compact result shape (answer/citations/sources/verification/warnings/usage/model/
     session_updated), no blocks/trace/reasoning by default, `include_trace=true` parity, LLM
-    disabled tool error, blank/long questions, budget presets/default forwarded and updater
+    disabled tool error, blank/long questions, thinking-level enum/default forwarded and updater
     excluded, session lock busy error, ephemeral vs persistent session behavior.
   - `create_session`/`get_session`/`reset_session` lifecycle, `deleted=false` idempotence, busy
     reset refused, invalid session IDs rejected.
@@ -776,8 +782,9 @@ network endpoint until slice 3.
 
 All five questions were resolved as recommended: (1) stateless Streamable HTTP with JSON
 responses (`stateless_http=True`, `json_response=True`); (2) the 10-tool set exactly as listed
-(including `get_session`); (3) `ask` keeps the optional `thinking_budget_tokens` preset cap
-(default 65536, forwarded as `reasoning_budget_tokens`, never returning reasoning); (4)
+(including `get_session`); (3) `ask` keeps the optional `thinking_level`
+(default `low`, resolved to configured gateway `reasoning_effort` only, never returning
+reasoning); (4)
 `virtualca://chunks/{uid}` provides full untruncated hydrated text; (5) `MCP_ALLOWED_HOSTS` /
 `MCP_ALLOWED_ORIGINS` are supported for remote binds, and a wildcard remote bind without an
 allowlist disables the SDK Host/Origin check with a prominent warning.
@@ -789,7 +796,7 @@ allowlist disables the SDK Host/Origin check with a prominent warning.
    `get_section_neighborhood`, `resolve_mapping`, `create_session`, `get_session`,
    `reset_session`, `get_stats`). Any naming preferences or tools to add/remove (e.g. omit
    `get_session` tool and rely on the session resource)?
-3. **`ask` thinking budget**: keep optional preset `thinking_budget_tokens` (default 65536,
+3. **`ask` thinking level**: optional `thinking_level` (default `low`, resolved to configured gateway `reasoning_effort`,
    matching web) with no reasoning output, or omit the parameter entirely?
 4. **Full-text chunk resource**: include `virtualca://chunks/{uid}` untruncated hydrated reads
    (recommended), or keep only compact tool blocks (1600-char cap)?

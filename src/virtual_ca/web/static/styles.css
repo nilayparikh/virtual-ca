@@ -1100,6 +1100,52 @@ input.switch:focus-visible {
   margin-bottom: 0;
 }
 
+/* LaTeX math rendered to sanitized MathML via the bundled KaTeX script. */
+.answer-content .math-display {
+  display: block;
+  margin: 0.75rem 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--brass);
+  border-radius: 3px 7px 7px 3px;
+  background: color-mix(in srgb, var(--paper) 55%, var(--panel-strong));
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  -webkit-overflow-scrolling: touch;
+}
+
+.answer-content .math-display math {
+  display: block math;
+  font-size: 1.05em;
+}
+
+.answer-content .math-inline {
+  display: inline;
+}
+
+.answer-content .math-inline math {
+  font-size: 1.02em;
+}
+
+.answer-content .math-source {
+  display: inline;
+  padding: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 0.84em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.answer-content .math-display .math-source {
+  display: block;
+  padding: 0.15rem 0.2rem;
+  text-align: left;
+}
+
 /* Safe markdown tables rendered from pipe tables in model answers. */
 .answer-content .md-table-wrap {
   margin: 0.6rem 0 0.9rem;
@@ -1547,6 +1593,112 @@ input.switch:focus-visible {
   align-items: flex-end;
   gap: 0.45rem 0.7rem;
   margin-bottom: 0.45rem;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  margin-bottom: 0.45rem;
+}
+
+.attachment-note {
+  font-family: var(--sans-ui);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  padding: 0.22rem 0.35rem 0.22rem 0.5rem;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--brass);
+  border-radius: 4px 7px 7px 4px;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  font-family: var(--sans-ui);
+  font-size: 0.68rem;
+  color: var(--ink-soft);
+}
+
+.attachment-chip-kind {
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--brass);
+}
+
+.attachment-chip-name {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.attachment-chip-size {
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.attachment-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--oxblood);
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.attachment-chip-remove:hover {
+  background: var(--oxblood-soft);
+}
+
+.composer.is-dragging .composer-row {
+  border-color: var(--brass);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brass) 18%, transparent), var(--shadow-soft);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.45rem;
+  white-space: normal;
+}
+
+.user-attachment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.12rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--user-ink) 30%, transparent);
+  border-radius: 999px;
+  font-family: var(--sans-ui);
+  font-size: 0.64rem;
+  color: var(--user-ink);
 }
 
 .inline-field {

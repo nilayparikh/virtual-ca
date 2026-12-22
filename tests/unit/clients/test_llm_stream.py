@@ -378,7 +378,7 @@ async def test_stream_ignores_malformed_frames_and_comments() -> None:
     assert response.content == "still works"
 
 
-async def test_stream_payload_carries_reasoning_budget_and_budgeted_max_tokens() -> None:
+async def test_stream_payload_carries_reasoning_effort_without_hard_cap() -> None:
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -388,7 +388,7 @@ async def test_stream_payload_carries_reasoning_budget_and_budgeted_max_tokens()
             headers={"content-type": "text/event-stream"},
             stream=MockAsyncStream(
                 [
-                    delta_frame(content="budgeted"),
+                    delta_frame(content="effort-only"),
                     delta_frame(finish_reason="stop"),
                     sse_frame("[DONE]"),
                 ]
@@ -400,14 +400,15 @@ async def test_stream_payload_carries_reasoning_budget_and_budgeted_max_tokens()
     response = await client.chat(
         MESSAGES,
         prompt_version="test_v1",
-        reasoning_budget_tokens=98304,
+        reasoning_effort="max",
         stream=True,
     )
-    assert response.content == "budgeted"
+    assert response.content == "effort-only"
     payload = captured["payload"]
     assert payload["stream"] is True
-    assert payload["reasoning_budget_tokens"] == 98304
-    assert payload["max_tokens"] == 98304 + 256
+    assert payload["reasoning_effort"] == "max"
+    assert "reasoning_budget_tokens" not in payload
+    assert payload["max_tokens"] == 256
 
 
 async def test_stream_accepts_json_response_when_gateway_ignores_stream() -> None:

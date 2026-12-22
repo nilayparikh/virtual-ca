@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -19,10 +19,32 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _MULTI_SLASH = re.compile(r"/{2,}")
 
-# Thinking-budget presets offered by the local web UI (tokens, passed to the
-# gateway as ``reasoning_budget_tokens``). MAX equals the default model context.
-THINKING_BUDGET_PRESETS: tuple[int, ...] = (65536, 98304, 131072, 196608, 262144)
-DEFAULT_THINKING_BUDGET_TOKENS: int = 65536
+# Reasoning-effort levels accepted by the OpenAI-compatible gateway
+# (``reasoning_effort``). Mistral 5 Nano / NemoChonk natively uses low/high/max;
+# the gateway also accepts none/medium.
+ReasoningEffort = Literal["none", "low", "medium", "high", "max"]
+REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
+    "none",
+    "low",
+    "medium",
+    "high",
+    "max",
+)
+
+# Thinking levels exposed by the Web UI / MCP / config. Each level selects a
+# gateway ``reasoning_effort`` tier only (no token-count hard cap). Mistral 5
+# Nano / NemoChonk natively supports low/high/max; the gateway also accepts
+# none/medium. Default is ``low`` so reasoning stays bounded unless the user
+# explicitly asks for Mid (high) or High (max).
+ThinkingLevel = Literal["low", "mid", "high"]
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("low", "mid", "high")
+THINKING_LEVEL_LABELS: dict[ThinkingLevel, str] = {"low": "Low", "mid": "Mid", "high": "High"}
+DEFAULT_THINKING_LEVEL: ThinkingLevel = "low"
+DEFAULT_THINKING_EFFORTS: dict[ThinkingLevel, ReasoningEffort] = {
+    "low": "low",
+    "mid": "high",
+    "high": "max",
+}
 
 
 def normalize_url(url: str) -> str:
@@ -84,6 +106,14 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=3, ge=0)
     llm_max_output_tokens: int = Field(default=4096, gt=0)
     llm_context_window_tokens: int = Field(default=262144, gt=0)
+    # Default reasoning effort for calls that do not pass an explicit one
+    # (learning and the post-turn session updater). "low" avoids the model's
+    # deep-reasoning default; set blank to restore the gateway/model default.
+    llm_reasoning_effort: ReasoningEffort | Literal[""] = "low"
+    llm_thinking_level: ThinkingLevel = DEFAULT_THINKING_LEVEL
+    llm_thinking_low_effort: ReasoningEffort = DEFAULT_THINKING_EFFORTS["low"]
+    llm_thinking_mid_effort: ReasoningEffort = DEFAULT_THINKING_EFFORTS["mid"]
+    llm_thinking_high_effort: ReasoningEffort = DEFAULT_THINKING_EFFORTS["high"]
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_concurrency: int = Field(default=2, gt=0)
     llm_cache_enabled: bool = True
@@ -108,6 +138,8 @@ class Settings(BaseSettings):
     expansion_top_k: int = Field(default=5, gt=0)
     default_query_top_k: int = Field(default=8, gt=0)
     context_max_chars: int = Field(default=24000, gt=0)
+    # Max tool calls in the Ask reasoning loop (0 disables tools); also
+    # overridable per turn via max_tool_calls in the web API / MCP / CLI.
     serving_max_tool_calls: int = Field(default=4, ge=0)
 
     # --- Logging ---
@@ -171,6 +203,37 @@ class Settings(BaseSettings):
     @property
     def session_db_path(self) -> Path:
         return self.stm_db_path
+
+    # --- Thinking-level helpers ---
+
+    def thinking_reasoning_effort(self, level: ThinkingLevel) -> ReasoningEffort:
+        """Gateway ``reasoning_effort`` configured for one thinking level."""
+        return {
+            "low": self.llm_thinking_low_effort,
+            "mid": self.llm_thinking_mid_effort,
+            "high": self.llm_thinking_high_effort,
+        }[level]
+
+    def resolve_thinking_level(
+        self, level: ThinkingLevel | None = None
+    ) -> tuple[ThinkingLevel, ReasoningEffort]:
+        """Resolve a (possibly omitted) level to ``(level, reasoning_effort)``."""
+        selected: ThinkingLevel = self.llm_thinking_level if level is None else level
+        if selected not in THINKING_LEVELS:
+            allowed = ", ".join(THINKING_LEVELS)
+            raise ValueError(f"thinking_level must be one of: {allowed}")
+        return selected, self.thinking_reasoning_effort(selected)
+
+    def thinking_level_options(self) -> list[dict[str, Any]]:
+        """Advertise the configured levels for capabilities responses."""
+        return [
+            {
+                "level": level,
+                "label": THINKING_LEVEL_LABELS[level],
+                "reasoning_effort": self.thinking_reasoning_effort(level),
+            }
+            for level in THINKING_LEVELS
+        ]
 
 
 @lru_cache(maxsize=1)

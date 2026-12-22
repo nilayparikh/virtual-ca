@@ -557,8 +557,8 @@ async def test_session_updater_failure_falls_back_to_regex_and_deterministic_sum
     storage.close()
 
 
-async def test_ask_thinking_budget_applies_to_answer_calls_not_updater(tmp_path: Path) -> None:
-    storage, settings, _doc = await build_serving_kb(tmp_path, name="budget")
+async def test_ask_thinking_effort_applies_to_answer_calls_not_updater(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="thinking")
     calls: list[dict[str, Any]] = []
 
     def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
@@ -575,16 +575,21 @@ async def test_ask_thinking_budget_applies_to_answer_calls_not_updater(tmp_path:
         llm=llm,
         embeddings=make_lexical_embeddings(settings),
     )
-    with pytest.raises(ValueError, match="thinking_budget_tokens"):
-        await agent.ask("What does section 15 allow?", thinking_budget_tokens=0)
+    with pytest.raises(ValueError, match="thinking_level"):
+        await agent.ask("What does section 15 allow?", thinking_level="bogus")
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        await agent.ask("What does section 15 allow?", reasoning_effort="bogus")
     assert calls == []
 
     answer = await agent.ask(
         "What does section 15 allow?",
-        session_id="sess-budget",
-        thinking_budget_tokens=131072,
+        session_id="sess-thinking",
+        thinking_level="high",
+        reasoning_effort="max",
     )
-    assert answer.trace["thinking_budget_tokens"] == 131072
+    assert answer.trace["thinking_level"] == "high"
+    assert answer.trace["reasoning_effort"] == "max"
+    assert "thinking_budget_tokens" not in answer.trace
     assert answer.trace["features"] == {"streaming": False, "thinking": False}
     assert answer.trace["model"] == settings.llm_model
     assert answer.trace["usage"] == {
@@ -599,13 +604,60 @@ async def test_ask_thinking_budget_applies_to_answer_calls_not_updater(tmp_path:
     serving_call = next(
         call for call in calls if identify_serving_prompt(call) == "serving_agent_system_v1"
     )
-    assert serving_call["reasoning_budget_tokens"] == 131072
-    assert serving_call["max_tokens"] == 131072 + settings.llm_max_output_tokens
+    assert "reasoning_budget_tokens" not in serving_call
+    assert serving_call["reasoning_effort"] == "max"
+    assert serving_call["max_tokens"] == settings.llm_max_output_tokens
     updater_call = next(
         call for call in calls if identify_serving_prompt(call) == "session_updater_v1"
     )
     assert "reasoning_budget_tokens" not in updater_call
+    assert updater_call["reasoning_effort"] == settings.llm_reasoning_effort
     assert updater_call["max_tokens"] == 1024
+    await agent.close()
+    storage.close()
+
+
+async def test_ask_max_tool_calls_config_override_and_prompt(tmp_path: Path) -> None:
+    configured = make_settings(serving_max_tool_calls=6)
+    storage, settings, _doc = await build_serving_kb(
+        tmp_path, settings=configured, name="maxtoolcalls"
+    )
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return "Section 15 allows a deduction [ITA_2025:SEC:15]."
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_serving_llm(settings, handler, calls=calls)
+    agent = ServingAgent(
+        storage,
+        settings=settings,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    configured_answer = await agent.ask("What does section 15 allow?")
+    assert configured_answer.trace["max_tool_calls"] == 6
+    assert "at most 6 tool calls" in calls[0]["messages"][0]["content"]
+
+    calls.clear()
+    overridden = await agent.ask("What does section 15 allow?", max_tool_calls=0)
+    assert overridden.trace["max_tool_calls"] == 0
+    assert "at most 0 tool calls" in calls[0]["messages"][0]["content"]
+    assert "tools" not in calls[0]
+
+    calls.clear()
+    raised_budget = await agent.ask("What does section 15 allow?", max_tool_calls=9)
+    assert raised_budget.trace["max_tool_calls"] == 9
+    assert "at most 9 tool calls" in calls[0]["messages"][0]["content"]
+    assert "tools" in calls[0]
+
+    with pytest.raises(ValueError, match="max_tool_calls"):
+        await agent.ask("What does section 15 allow?", max_tool_calls=-1)
+    with pytest.raises(ValueError, match="max_tool_calls"):
+        await agent.ask("What does section 15 allow?", max_tool_calls=True)
     await agent.close()
     storage.close()
 

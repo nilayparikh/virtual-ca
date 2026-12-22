@@ -84,7 +84,7 @@ flowchart TB
         S1["Deterministic prep<br/>citation extraction + STM prompt context"]
         R["RetrievalEngine<br/>vector + FTS5 + RRF (k=60)<br/>soft applicability boost + 1-hop expansion<br/>SUPPLEMENTS + Small-to-Big hydration<br/>+ authority ordering"]
         TOOLS["Tool layer<br/>resolve_mapping · get_section_neighborhood<br/>hybrid_search · get_chunk"]
-        S2["serving_agent_system_v1<br/>planning + tool choice + grounded drafting<br/>tool loop ≤ 4 continuations"]
+        S2["serving_agent_system_v1<br/>planning + tool choice + grounded drafting<br/>tool loop ≤ SERVING_MAX_TOOL_CALLS (default 4)"]
         VER["Deterministic verifier (no LLM)<br/>strict [uid] + plain-text mentions<br/>mapping flags + stub disclosure<br/>pack attribution + groundedness"]
         REPAIR["answer_repair_v1<br/>only on hard failure (once)"]
         OUT["Answer<br/>+ citations + VerificationReport<br/>+ trace / usage"]
@@ -610,8 +610,9 @@ memory update → persist. `--reset-session`; TTL pruning.
    prompt (rules + profile + summary + working memory + recent turns).
 2. **`serving_agent_system_v1`** (`local-llm`, function calling): planning, reference
    resolution, tool selection, grounded answer in one call; tool continuation up to
-   `SERVING_MAX_TOOL_CALLS=4` (typical 0–2 rounds). Tool results compact, `[uid]`-tagged,
-   carry `has_full_text`.
+   `SERVING_MAX_TOOL_CALLS` (default `4`; `0` disables tools; per-turn override via
+   `max_tool_calls` / CLI `--max-tool-calls`; prompt budget interpolates the effective value;
+   typical 0–2 rounds). Tool results compact, `[uid]`-tagged, carry `has_full_text`.
 3. **Tools:**
    - `resolve_mapping(section, from_act, to_act)` — deterministic both directions; UIDs,
      `mapping_type`, `remarks`, `raw_reference`, `has_full_text`, split/merged/omitted status.
@@ -642,6 +643,11 @@ memory update → persist. `--reset-session`; TTL pruning.
      `unattributed_supplement` hard fail. Prompts present pack content as supplemental; statutory
      text wins on conflict.
    - **Groundedness:** legal claims need ≥ 1 citation; absent evidence ⇒ refusal/insufficient info.
+     For Ask-mode user attachments (untrusted turn context, never legal authority): text attachment
+     text joins the verbatim plaintext-mention union; when an image attachment is present,
+     unchecked plaintext statutory mentions are tolerated with a warning; attachment-grounded
+     answers without KB citations pass groundedness with a warning. Strict `[uid]`, mapping and
+     stub-disclosure rules stay unchanged for all KB citations.
    - **No reasoning leakage.**
    - Soft warnings (no repair): regime/AY mismatch, prior-law-only reliance when current exists.
    - Hard failure ⇒ `answer_repair_v1` once; still failing ⇒ best effort + explicit warnings +
@@ -667,6 +673,33 @@ static HTML/CSS/ES modules shipped inside the package (`virtual_ca/web/static/`)
 toolchain, CDN, telemetry, or extra external service. The base install (without `[web]`) keeps
 working; `ui` imports the web runner lazily and prints an install hint.
 
+**Ask-mode attachments (text and image)**
+
+- `POST /api/chat/stream` (`mode="ask"` only) accepts an optional `attachments` list on
+  `ChatRequest` (default `[]`; Query mode rejects attachments with `422`). Each item is
+  `{name, kind, media_type, content}`: `kind="text"` carries UTF-8 plain text (allowed media types
+  `text/plain`, `text/markdown`, `text/csv`, `text/tab-separated-values`, `text/xml`, `text/yaml`,
+  `text/x-yaml`, `application/json`, `application/xml`, `application/yaml`, `application/x-yaml`);
+  `kind="image"` carries raw base64 (no data URL) PNG/JPEG/WebP/GIF validated by magic bytes.
+- Shared limits (`serving/attachments.py`, enforced by `web/schemas.py` and again at the
+  `ServingAgent` boundary): at most 4 attachments per question; text 20,000 chars each and 40,000
+  chars total (reject blank/NUL); images 4 MiB decoded each and 8 MiB decoded total. Names are
+  sanitized to display basenames (≤120 chars). Attachment validation failures return sanitized
+  `422` details (`loc`/`msg`/`type` only — never echo content or base64).
+- Attachments are ephemeral untrusted turn input, never KB context blocks or legal authority.
+  `serving_agent_system_v1`/`answer_repair_v1` present them as untrusted user data: text
+  attachments are delimited in the user message text and images are appended as OpenAI-compatible
+  `{"type": "image_url", "image_url": {"url": "data:<media_type>;base64,..."}}` content parts for
+  the vision-capable `local-llm`. Prompt-token estimation substitutes a fixed conservative
+  per-image token estimate instead of counting base64 characters. Serving and repair calls with
+  attachments bypass the LLM cache (`cache=False`); attachment content never enters STM, traces,
+  events, logs, or KB exports — events/trace carry metadata only (`name`, `kind`, `media_type`,
+  `bytes`). Repair receives text attachments in the JSON payload plus image content parts.
+- Verifier: text attachment content extends the verbatim plaintext-mention text pool; image
+  attachment presence tolerates otherwise-unsupported plaintext statutory mentions with a warning;
+  attachment-grounded answers without KB citations pass groundedness with a warning. Strict
+  `[uid]` citations, mapping-status flags and stub-disclosure remain mandatory for KB blocks.
+
 **Streaming contract**
 
 - `LLMClient.chat(..., stream=False, on_delta=None)`: OpenAI-compatible SSE parsing with
@@ -675,27 +708,27 @@ working; `ui` imports the web runner lazily and prints an install hint.
   retries/backoff, mid-stream failure handling, empty-content reset/retry, pre-stream 4xx or
   non-SSE fallback to non-streaming, and cache parity with non-streamed calls (truncated
   `finish_reason=length` responses are never cached).
-- `LLMClient.chat(..., reasoning_budget_tokens=None)` forwards the optional gateway
-  `reasoning_budget_tokens` cap. When set, `max_tokens` is raised to budget + output reserve
-  and clamped to `LLM_CONTEXT_WINDOW_TOKENS` minus a conservative prompt-token estimate
-  (serialized request chars / 3 + per-message overhead) and a 4,096-token safety margin,
-  never below the output reserve. The computed payload fields participate in the cache key.
-- `ServingAgent._run_ask(..., emit, stream, thinking, thinking_budget_tokens)` is the shared
-  core; `ask()` keeps its existing non-streaming behavior and `ask_stream()` yields typed
-  `AgentEvent`s: `turn_started`, `stage`, `thinking`, `llm_call`, `answer_reset`,
-  `answer_delta`, `tool_call`, `tool_result`, `verification`, `stm_update`, `warning`, `error`,
-  `done`. `turn_started` reports `thinking_budget_tokens` (if set). A live draft streams via
+- `LLMClient.chat(..., reasoning_effort=None)` forwards the optional gateway
+  `reasoning_effort` tier (`low`/`high`/`max`, gateway also accepts `none`/`medium`; omitted uses
+  `LLM_REASONING_EFFORT` when configured). No reasoning hard cap is applied and `max_tokens` is
+  the normal output reserve (`LLM_MAX_OUTPUT_TOKENS`); the payload field participates in the
+  cache key. `LLM_CONTEXT_WINDOW_TOKENS` stays independent (context 64K–256K).
+- `ServingAgent._run_ask(..., emit, stream, thinking, thinking_level, reasoning_effort)` is the
+  shared core; `ask()` keeps its existing non-streaming behavior and `ask_stream()` yields typed
+  `AgentEvent`s: `turn_started`, `stage`, `thinking`, `llm_call`, `answer_reset`, `answer_delta`,
+  `tool_call`, `tool_result`, `verification`, `stm_update`, `warning`, `error`, `done`.
+  `turn_started` reports optional `thinking_level`/`reasoning_effort`. A live draft streams via
   `answer_delta`; a tool call or repair emits `answer_reset` before replacement text; `done`
   carries the authoritative `Answer` (ask) or `QueryResult` (query). `stream=False` still emits
   stage/tool/verifier events but no token deltas. Closing the iterator cancels the turn without
-  persisting a partial session update. The thinking budget applies to the answer hot path and
-  repair call, never the post-turn session updater.
-- Additive trace metadata: `Answer.trace` gains `timings_ms`, `llm_calls` (metadata only),
-  and `features: {streaming, thinking}` - never reasoning text. When budgeted,
-  `trace.thinking_budget_tokens` records the cap; `trace.model` records the serving model; and
-  `trace.usage` aggregates `prompt_tokens`, `completion_tokens`, `cached_tokens`,
-  `total_tokens`, plus `llm_calls` / `hot_path_llm_calls` / `updater_llm_calls` across the
-  answer, repair and session-updater calls.
+  persisting a partial session update. The `reasoning_effort` applies to the answer hot path and
+  repair call; the post-turn session updater uses the `LLM_REASONING_EFFORT` default.
+- Additive trace metadata: `Answer.trace` gains `timings_ms`, `llm_calls` (metadata only), and
+  `features: {streaming, thinking}` - never reasoning text. `trace.thinking_level` /
+  `trace.reasoning_effort` record the selected level and gateway effort; `trace.model` records
+  the serving model; and `trace.usage` aggregates `prompt_tokens`, `completion_tokens`,
+  `cached_tokens`, `total_tokens`, plus `llm_calls` / `hot_path_llm_calls` / `updater_llm_calls`
+  across the answer, repair and session-updater calls.
 
 **Server and API (`web/server.py`, `web/streaming.py`, `web/schemas.py`, `web/runner.py`)**
 
@@ -711,14 +744,19 @@ working; `ui` imports the web runner lazily and prints an install hint.
 - Request validation (`ChatRequest`, extra fields forbidden): `message` 1-8,000 non-blank
   characters; `mode` `ask|query`; `top_k` 1-50; `statute_code` normalized `[A-Z0-9_-]`;
   `session_id` `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; booleans `stream=true`, `thinking=false`;
-  optional `thinking_budget_tokens` restricted to the presets
-  `{65536, 98304, 131072, 196608, 262144}` (omitted defaults to `65536` and applies to Ask mode
-  only). Request body capped at 64 KiB (`413`); invalid payloads `422`; invalid session IDs
-  `400`.
+  optional `thinking_level` `low|mid|high` (omitted defaults to `LLM_THINKING_LEVEL`, default
+  `low`; resolved to configured gateway `reasoning_effort` only — no token-count hard cap — and
+  applies to Ask mode only); optional `max_tool_calls` integer `>= 0` (Ask mode; omitted uses
+  `SERVING_MAX_TOOL_CALLS`, `0` disables tools); optional Ask-mode `attachments` (max 4, see
+  above). Request body
+  capped at `max_body_bytes` (16 MiB default for base64 Ask-mode attachments, `413`); invalid
+  payloads `422`; invalid session IDs `400`.
 - `/api/capabilities` exposes no secrets and advertises `llm_model`,
-  `thinking_budget_presets` (`[65536, 98304, 131072, 196608, 262144]`),
-  `defaults.thinking_budget_tokens` (`65536`), `limits.context_window_tokens`
-  (`LLM_CONTEXT_WINDOW_TOKENS`), the thinking gate, defaults, limits and toggles.
+  `thinking_levels` (`[{level, label, reasoning_effort}]` from `LLM_THINKING_LEVEL` /
+  `LLM_THINKING_*_EFFORT`), `defaults.thinking_level` (`LLM_THINKING_LEVEL`, default `low`),
+  `limits.context_window_tokens` (`LLM_CONTEXT_WINDOW_TOKENS`, independent of thinking depth),
+  `defaults.max_tool_calls` (`SERVING_MAX_TOOL_CALLS`), the thinking gate, defaults, limits and
+  toggles.
 - **Thinking gate:** reasoning events are emitted only when the server flag
   (`--allow-thinking` / `WEB_ALLOW_THINKING=true`, default false) **and** the per-request
   `thinking` toggle are both true (and the channel is actually streamed). Thinking is
@@ -748,19 +786,31 @@ working; `ui` imports the web runner lazily and prints an install hint.
   warnings, clickable citations, and one-click opening of a cited block in Sources.
 - Inspector panels: **Trace** (retrieval breakdown, stages, LLM calls, tool calls, verifier
   checks, plus a model/usage grid with total tokens, prompt → completion, cached tokens, LLM
-  call count and thinking budget), **Sources** (provenance, stub/mapping badges, block content),
-  **Session** (profile, working memory, rolling summary, per-turn delta), **Thinking** (per-call
-  diagnostic panels), **Raw events**. Toggles persisted in `localStorage`: Streaming, Show
-  thinking (capability-gated), Trace timeline, Sources & citations, Session memory, Raw events;
-  turning a feature off hides its tab/controls. Advanced controls: ask/query mode, thinking
-  budget presets (disabled in Query mode), `top_k`, statute filter. Header shows the configured
-  model chip; each memo shows model and total tokens used; composer note shows model + context
-  window; header actions: KB docket stats, theme, Features, New session, Reset.
+  call count and thinking level/effort), **Sources** (provenance, stub/mapping badges, block
+  content), **Session** (profile, working memory, rolling summary, per-turn delta),
+  **Thinking** (per-call diagnostic panels), **Raw events**. Toggles persisted in `localStorage`:
+  Streaming, Show thinking (capability-gated), Trace timeline, Sources & citations, Session
+  memory, Raw events; turning a feature off hides its tab/controls. Advanced controls: ask/query
+  mode, thinking level (Low/Mid/High from capabilities, disabled in Query mode), max tool calls
+  (blank = `defaults.max_tool_calls`, disabled in Query mode), `top_k`, statute
+  filter. Header shows the configured model chip; each memo shows model and total tokens used;
+  composer note shows model + context window (separate from the thinking-level cap); header
+  actions: KB docket stats, theme, Features, New session, Reset.
+- **Ask-mode attachments:** an Attach files button (plus drag-and-drop and clipboard paste) opens
+  a multi-file picker for plain-text documents and PNG/JPEG/WebP/GIF images; selected files appear
+  as removable chips with kind/size and the user bubble shows attached-document pills. The UI
+  mirrors the server limits client-side, reads text/DataURL content at send time and sends
+  `attachments` on `POST /api/chat/stream` (the hidden file input never submits). The bar is
+  visible only in Ask mode with the LLM enabled; Query mode ignores/rejects attachments. Pending
+  and sent attachments are never stored in `localStorage` or restored with session history.
 - **Rendering safety:** all model/document text is inserted as DOM text nodes (no
   `innerHTML`/`eval`); minimal markdown renderer with `http(s)`-only links (headings, nested
   lists, blockquotes, code fences, bold/italic/strikethrough, inline code, citations and
-  GitHub-style pipe tables with column alignment); thinking is rendered as plain text only.
-  Diagnostics are live-only - reload restores STM turns/profile/summary through
+  GitHub-style pipe tables with column alignment); LaTeX math (`\[...\]`, `$$...$$`, `\(...\)`,
+  `$...$`) is converted by locally bundled KaTeX to MathML (`output: 'mathml'`) and imported
+  through a strict MathML tag/attribute allowlist with no inline styles (CSP-safe; code spans
+  and fences stay literal; parse failures fall back to raw TeX); thinking is rendered as plain
+  text only. Diagnostics are live-only - reload restores STM turns/profile/summary through
   `/api/sessions/{id}`, not past thinking/trace.
 
 ### 5.5 MCP server (Streamable HTTP, additive transport layer)
@@ -787,8 +837,9 @@ or pipeline stages are added.
   processing a turn")`); `reset_session` refuses a busy session with the same message; different
   sessions and session-less calls run concurrently. Sessions expire per `STM_TTL_HOURS`.
 - `ask` is the only tool that calls the internal answer LLM (same `ServingAgent` hot path as
-  CLI/web, including the optional `thinking_budget_tokens` preset cap forwarded as
-  `reasoning_budget_tokens`). With `LLM_ENABLED=false`, `ask` returns the exact tool error
+  CLI/web, including the optional `thinking_level` `low|mid|high` resolved to the configured
+  `reasoning_effort` only and optional `max_tool_calls` overriding `SERVING_MAX_TOOL_CALLS`).
+  With `LLM_ENABLED=false`, `ask` returns the exact tool error
   `LLM is disabled (LLM_ENABLED=false); use query_context, hybrid_search, get_chunk or
   resolve_mapping (no server LLM required).` Deterministic tools never call the internal answer
   LLM; `query_context`/`hybrid_search` may call the embedding gateway with the existing FTS
@@ -814,7 +865,8 @@ or pipeline stages are added.
 - Shared limits/validation reuse `serving/validation.py`: `question`/`query` 1–8,000 non-blank
   chars; `session_id` `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; `statute_code` normalized
   `[A-Z0-9][A-Z0-9_-]{0,31}`; `top_k` 1–50 (default from `DEFAULT_QUERY_TOP_K`, 8);
-  `thinking_budget_tokens` presets `{65536, 98304, 131072, 196608, 262144}` (default 65536);
+  `thinking_level` enum `low|mid|high` (default `LLM_THINKING_LEVEL`, `low`);
+  `max_tool_calls` non-negative integer (default `SERVING_MAX_TOOL_CALLS`);
   `uid`/`section` ≤128 chars; `include`/`filters` enum/strict-key only. Unknown argument keys
   are rejected (`extra="forbid"` schema patched into the SDK tool metadata).
 - MCP blocks reuse the compact Serving tool payload (`compact_block`) and add
@@ -887,7 +939,10 @@ tools, workflows and safety rules.
 - Structured calls: temperature 0, JSON mode/schema + Pydantic; tools with validated args;
   timeouts/retries/concurrency semaphore (`LLM_CONCURRENCY=2`); token/cost accounting; content-hash
   cache key = SHA-256(`model` + `prompt_version` + canonical request) in `llm_cache`; prompt
-  version registry.
+  version registry. Optional web Ask-mode text/image attachments are sent as OpenAI-compatible
+  multipart user content (`text` parts + `image_url` data URLs) to the vision-capable `local-llm`;
+  those serving/repair calls bypass the cache, and prompt-token estimation uses a fixed per-image
+  token estimate instead of base64 characters.
 
 ### 6.2 Prompt inventory — 6 prompts total
 
@@ -901,12 +956,13 @@ tools, workflows and safety rules.
 | `answer_repair_v1` | Serving | Only on hard verifier failure (once) | corrected answer |
 
 Deferred: `structure_repair_v1`, FAQ/concept-note generation. The streaming API and local web UI
-add **no prompts and no pipeline stages** — they reuse the same six prompts and Serving loop.
-Information Pack learning (§3.5) is deterministic and adds no prompt; the six serving/learning
-prompts above remain the total inventory. The MCP server (§5.5) also adds no internal prompt or
-pipeline stage: its three MCP prompts (`grounded_answer`, `research_question`,
+add **no prompts and no pipeline stages** - they reuse the same six prompts and Serving loop
+(`serving_agent_system_v1` and `answer_repair_v1` gained Ask-mode attachment rules, without a new
+prompt). Information Pack learning (§3.5) is deterministic and adds no prompt; the six
+serving/learning prompts above remain the total inventory. The MCP server (§5.5) also adds no
+internal prompt or pipeline stage: its three MCP prompts (`grounded_answer`, `research_question`,
 `compare_section_mapping`) are static client-side templates returned by `prompts/get` that never
-call the gateway, so the internal inventory stays at six.
+call the gateway, so the internal inventory stays at six. MCP does not expose web attachments.
 
 ---
 
@@ -920,6 +976,7 @@ All via pydantic-settings; `.env` git-ignored; no hardcoded URLs/keys; no `DOCLI
 | Documents | `DOCUMENTS_DIR=./data/examples` |
 | Embeddings | `EMBEDDING_API_URL=https://your-gateway.example/v1/embeddings`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL=local-embeddings`, `EMBEDDING_DIM=2560`, `EMBEDDING_BATCH_SIZE=16`, `EMBEDDING_TIMEOUT_SECONDS=120`, `EMBEDDING_MAX_RETRIES=3`, `EMBEDDING_QUERY_INSTRUCTION` |
 | LLM | `LLM_BASE_URL=https://your-gateway.example/v1`, `LLM_MODEL=local-llm`, `LLM_API_KEY` (blank → `EMBEDDING_API_KEY`), `LLM_ENABLED=true`, `LLM_TIMEOUT_SECONDS=180`, `LLM_MAX_RETRIES=3`, `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_CONTEXT_WINDOW_TOKENS=262144`, `LLM_TEMPERATURE=0`, `LLM_CONCURRENCY=2`, `LLM_CACHE_ENABLED=true`, `LLM_MIN_CONFIDENCE=0.6`, `LLM_MAX_CALLS_PER_DOC=1500` |
+| LLM thinking levels | `LLM_THINKING_LEVEL=low`, `LLM_THINKING_LOW_EFFORT=low` / `LLM_THINKING_MID_EFFORT=high` / `LLM_THINKING_HIGH_EFFORT=max` (gateway `reasoning_effort` only; no token-count hard cap), `LLM_REASONING_EFFORT=low` (unbudgeted learning/updater; blank restores model default) |
 | Learning | `LEARN_LLM_MODE=auto` |
 | STM | `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`, `STM_TTL_HOURS=72` |
 | Retrieval/Serving | `VECTOR_TOP_N=30`, `FTS_TOP_N=30`, `RRF_K=60`, `GRAPH_MAX_HOPS=2`, `EXPANSION_TOP_K=5`, `DEFAULT_QUERY_TOP_K=8`, `CONTEXT_MAX_CHARS=24000`, `SERVING_MAX_TOOL_CALLS=4` |
@@ -935,8 +992,10 @@ All via pydantic-settings; `.env` git-ignored; no hardcoded URLs/keys; no `DOCLI
 virtual-ca learn <bundle-or-dir> [--statute CODE] [--llm auto|off|full] [--force]
                                  [--dry-run] [--limit-sections N] [--report PATH]
 virtual-ca query "<question>" [--top-k N] [--json] [--statute CODE] [--session-id ID]
-virtual-ca ask   "<question>" [--top-k N] [--json] [--session-id ID] [--show-trace]
+virtual-ca ask   "<question>" [--top-k N] [--max-tool-calls N] [--json]
+                                 [--session-id ID] [--show-trace]
 virtual-ca chat  [--session-id ID] [--new-session] [--reset-session]
+                                 [--max-tool-calls N]
 virtual-ca stats [--json]
 virtual-ca review [--json]
 virtual-ca export-kb <dest-dir-or.zip> [--sessions|--no-sessions] [--json]
@@ -956,8 +1015,9 @@ Library: `VirtualCA(config)` → `.learn()`, `.query()`, `.ask()`, `.ask_stream(
 `.learn_pack()`, `.list_packs()`, `.get_pack()`, `.remove_pack()`, `.reset_packs()`, plus the
 read-only Serving helpers `.get_session()`, `.list_documents()`, `.hybrid_search()`,
 `.get_chunk()`, `.section_neighborhood()` and `.resolve_mapping()` used by the MCP tools;
-`.ask()`/`.ask_stream()` accept optional `thinking_budget_tokens` (forwarded to the gateway as
-`reasoning_budget_tokens`); direct `LearningAgent`, `ServingAgent`, `PackAgent` for tests.
+`.ask()`/`.ask_stream()` accept optional `thinking_level` (`low|mid|high`, resolved via settings
+to gateway `reasoning_effort` only) or explicit `reasoning_effort`; direct `LearningAgent`,
+`ServingAgent`, `PackAgent` for tests.
 `--json` = Pydantic-serialized responses.
 `ui` requires the optional `[web]` extra and serves the static browser app; non-loopback hosts
 need `--allow-remote`. `mcp` requires the optional `[mcp]` extra (`mcp>=2.3,<3`) and serves MCP
@@ -973,8 +1033,8 @@ for embedding/tests.
   machine (section 532 carry-over, bracket repairs, degraded exclusion); segmentation (run-in,
   provisos/explanations, schedules/rules/forms); normalization/UIDs; mapping types; cross-refs +
   footnotes; validator (schema/UID/evidence/numeric/confidence); LLM client (`MockTransport`:
-  JSON mode, `reasoning_content`, empty content, retries, cache, tool parse, batching ≤ 10,
-  budget cap); local storage contracts (`EphemeralClient`, in-memory NX, SQLite `:memory:`);
+  JSON mode, `reasoning_content`, empty content, retries, cache, tool parse, batching ≤ 10);
+  local storage contracts (`EphemeralClient`, in-memory NX, SQLite `:memory:`);
   RRF + soft boost (no hard LLM filters); small-to-big hydration; tools `has_full_text`; STM
   slots/override/reference resolution/rolling summary/session isolation; deterministic verifier
   (strict `[uid]`, union plain-text check, mapping flags, stub disclosure); repair only on hard
@@ -984,13 +1044,13 @@ for embedding/tests.
   failure, empty-content reset/retry, cache parity, non-SSE fallback); `ServingAgent.ask_stream`
   event order/parity, thinking gate + absence from `Answer`/trace/session, cancellation without
   partial STM save; SSE envelope sequencing/single terminal/heartbeat/early close; FastAPI app
-  (capabilities incl. `llm_model`/budget presets/context window, stats, session CRUD, query SSE,
-  ask SSE with/without thinking, `stream=False`, thinking-budget default/override + updater
+  (capabilities incl. `llm_model`/thinking levels/context window, stats, session CRUD, query SSE,
+  ask SSE with/without thinking, `stream=False`, thinking-level default/override + updater
   exclusion, token totals/model trace, validation/limits, Origin guard `403`, busy lock `409`,
   generic `500`, static assets/CSP/no inline script or event handlers, 5-level text-size and
-  budget-preset markup); LLM client reasoning-budget payload/clamp/cache-key tests;
-  `ServingAgent` budget forwarding, token-usage totals and validation; CLI `ui`
-  parser/gates/lazy-extra hint/runner wiring; runner loopback gate, browser-open thread and
+  Low/Mid/High thinking-level markup); LLM client reasoning-effort payload and cache-key tests;
+  `ServingAgent` effort forwarding, token-usage totals and validation; CLI
+  `ui` parser/gates/lazy-extra hint/runner wiring; runner loopback gate, browser-open thread and
   bind-failure paths.
 - **MCP server tests:** SDK client round-trip over in-process ASGI and real loopback uvicorn
   (`initialize`, `tools/list` annotations + strict schemas, `resources/list|templates|read`,
@@ -1045,10 +1105,10 @@ All components described in this document are implemented and verified:
   handling, and round-trip guarantee tests (stats/query parity, learn skip, cache reuse).
 - Local web UI + streaming (`virtual-ca ui`, `[web]` extra FastAPI + uvicorn, zero-build static
   frontend, SSE bridge, thinking/trace/sources/session/raw toggles, five-level persisted text
-  size, model/token usage readouts (`llm_model`, `trace.usage`, `trace.model`), thinking-budget
-  presets 64K/96K/128K/192K/MAX 262,144 with context-window-safe `max_tokens`,
-  `ServingAgent.ask_stream`, `VirtualCA.ask_stream`, streaming `LLMClient.chat`, CLI/live
-  integration checks).
+  size, model/token usage readouts (`llm_model`, `trace.usage`, `trace.model`), independent
+  Low/Mid/High thinking levels mapped to gateway `reasoning_effort` (no token-count hard cap;
+  context window separate), `ServingAgent.ask_stream`, `VirtualCA.ask_stream`, streaming
+  `LLMClient.chat`, CLI/live integration checks).
 - MCP server (`virtual-ca mcp`, optional `[mcp]` extra, official MCP Python SDK v2 `MCPServer`,
   Streamable HTTP stateless JSON at `/mcp`, 10 Serving-only tools, 8 resources, 3 static prompt
   templates, strict argument schemas, 1,600-char block cap + full chunk resource, per-session

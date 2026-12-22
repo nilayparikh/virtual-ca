@@ -370,7 +370,7 @@ async def test_ask_stream_repair_thinking_streams_repair_reasoning(tmp_path: Pat
     storage.close()
 
 
-async def test_ask_stream_thinking_budget_is_reported_and_forwarded(tmp_path: Path) -> None:
+async def test_ask_stream_thinking_effort_is_reported_and_forwarded(tmp_path: Path) -> None:
     storage, settings, _doc = await build_serving_kb(tmp_path, name="streambudget")
     calls: list[dict[str, Any]] = []
 
@@ -396,21 +396,27 @@ async def test_ask_stream_thinking_budget_is_reported_and_forwarded(tmp_path: Pa
             "What deduction does section 15 allow?",
             session_id="sess-budget-stream",
             thinking=True,
-            thinking_budget_tokens=196608,
+            thinking_level="high",
+            reasoning_effort="max",
         )
     ]
     started = next(event for event in events if event.type == "turn_started")
-    assert started.data["thinking_budget_tokens"] == 196608
+    assert started.data["thinking_level"] == "high"
+    assert started.data["reasoning_effort"] == "max"
+    assert "thinking_budget_tokens" not in started.data
     answer_payload = events[-1].data["answer"]
     trace = answer_payload["trace"]
-    assert trace["thinking_budget_tokens"] == 196608
+    assert trace["thinking_level"] == "high"
+    assert trace["reasoning_effort"] == "max"
+    assert "thinking_budget_tokens" not in trace
     assert trace["features"] == {"streaming": True, "thinking": True}
     assert trace["model"] == settings.llm_model
     assert trace["usage"]["total_tokens"] == 60
     assert trace["usage"]["hot_path_llm_calls"] == 1
     assert trace["usage"]["updater_llm_calls"] == 1
-    assert calls[0]["reasoning_budget_tokens"] == 196608
-    assert calls[0]["max_tokens"] == 196608 + settings.llm_max_output_tokens
+    assert "reasoning_budget_tokens" not in calls[0]
+    assert calls[0]["reasoning_effort"] == "max"
+    assert calls[0]["max_tokens"] == settings.llm_max_output_tokens
     assert "reasoning_budget_tokens" not in calls[1]
     await agent.close()
     storage.close()

@@ -116,6 +116,50 @@ class TestValidation:
         with pytest.raises(ValidationError):
             _settings(stm_ttl_hours=0)
 
+    def test_thinking_level_defaults_and_resolution(self) -> None:
+        settings = _settings()
+        assert settings.llm_thinking_level == "low"
+        assert settings.resolve_thinking_level() == ("low", "low")
+        assert settings.resolve_thinking_level("mid") == ("mid", "high")
+        assert settings.resolve_thinking_level("high") == ("high", "max")
+        assert settings.llm_reasoning_effort == "low"
+        assert settings.thinking_level_options() == [
+            {"level": "low", "label": "Low", "reasoning_effort": "low"},
+            {"level": "mid", "label": "Mid", "reasoning_effort": "high"},
+            {"level": "high", "label": "High", "reasoning_effort": "max"},
+        ]
+
+    def test_thinking_level_env_overrides_are_independent_of_context(self) -> None:
+        settings = _settings(
+            llm_context_window_tokens=65536,
+            llm_thinking_level="high",
+            llm_thinking_low_effort="medium",
+            llm_reasoning_effort="none",
+        )
+        assert settings.llm_context_window_tokens == 65536
+        assert settings.resolve_thinking_level() == ("high", "max")
+        assert settings.resolve_thinking_level("low") == ("low", "medium")
+        assert settings.llm_reasoning_effort == "none"
+
+    def test_thinking_level_validation(self) -> None:
+        for bad in (
+            {"llm_thinking_level": "max"},
+            {"llm_thinking_low_effort": "bogus"},
+            {"llm_reasoning_effort": "bogus"},
+        ):
+            with pytest.raises(ValidationError):
+                _settings(**bad)
+        settings = _settings()
+        with pytest.raises(ValueError, match="thinking_level"):
+            settings.resolve_thinking_level("bogus")  # type: ignore[arg-type]
+
+    def test_serving_max_tool_calls_defaults_and_bounds(self) -> None:
+        assert _settings().serving_max_tool_calls == 4
+        assert _settings(serving_max_tool_calls=0).serving_max_tool_calls == 0
+        assert _settings(serving_max_tool_calls=9).serving_max_tool_calls == 9
+        with pytest.raises(ValidationError):
+            _settings(serving_max_tool_calls=-1)
+
     def test_learn_mode_enum(self) -> None:
         assert _settings(learn_llm_mode="off").learn_llm_mode == "off"
         with pytest.raises(ValidationError):

@@ -28,6 +28,7 @@ from collections.abc import Iterable, Sequence
 
 from virtual_ca.documents.normalize import parse_uid
 from virtual_ca.models import (
+    Attachment,
     Citation,
     ContextBlock,
     TaxpayerProfile,
@@ -147,6 +148,8 @@ def _uid_identifier(uid: str) -> tuple[str, str] | None:
 def _collect_allowed(
     blocks: Sequence[ContextBlock],
     graph: GraphStore,
+    *,
+    extra_texts: Sequence[str] = (),
 ) -> tuple[set[str], set[tuple[str, str]], list[str]]:
     """Build the verification union: context UIDs, 1-hop neighbors, context text."""
     context_uids = {block.uid for block in blocks}
@@ -168,6 +171,7 @@ def _collect_allowed(
         if block.entity_type in ("rule", "form", "schedule") and block.section_number:
             allowed_identifiers.add((block.entity_type, block.section_number.upper()))
     texts = [_context_text(block) for block in blocks]
+    texts.extend(text for text in extra_texts if text)
     return allowed_uids, allowed_identifiers, texts
 
 
@@ -284,15 +288,32 @@ def verify_answer(
     *,
     profile: TaxpayerProfile | None = None,
     reasoning: str | None = None,
+    attachments: Sequence[Attachment] | None = None,
 ) -> VerificationReport:
-    """Run the deterministic verification gate over a draft/final answer."""
+    """Run the deterministic verification gate over a draft/final answer.
+
+    User attachments are untrusted turn context, never legal authority:
+    text attachments join the verbatim-text mention union; when an image
+    attachment is present statutory mentions that cannot be checked against
+    the KB are tolerated with a warning; attachment-grounded answers without
+    KB citations pass groundedness with a warning (strict [uid], mapping and
+    stub rules are unchanged for KB citations).
+    """
     failures: list[VerificationFailure] = []
     warnings: list[str] = []
     checks: dict[str, bool] = {}
     body = answer or ""
+    attachment_list = list(attachments or [])
+    attachment_texts = [
+        attachment.content for attachment in attachment_list if attachment.kind == "text"
+    ]
+    has_attachments = bool(attachment_list)
+    has_images = any(attachment.kind == "image" for attachment in attachment_list)
     block_by_uid = {block.uid: block for block in blocks}
     context_uids = set(block_by_uid)
-    allowed_uids, allowed_identifiers, context_texts = _collect_allowed(blocks, graph)
+    allowed_uids, allowed_identifiers, context_texts = _collect_allowed(
+        blocks, graph, extra_texts=attachment_texts
+    )
 
     # --- 1. Strict [uid] citations -------------------------------------
     citations = extract_citations_from_answer(body)
@@ -342,8 +363,17 @@ def verify_answer(
         if _identifier_in_text(identifier, context_texts):
             continue
         unsupported.append((kind, identifier))
-    checks["plaintext_mentions"] = not unsupported
-    for bad_kind, bad_identifier in unsupported:
+    if unsupported and has_images:
+        # Image content cannot be deterministically checked against the KB;
+        # tolerate the mention with a warning so vision Q&A is not repaired
+        # into refusal. KB citations still face strict_uid/mapping/stub checks.
+        warnings.append(
+            "plain-text statutory mentions outside the KB context were tolerated because "
+            "an image attachment was supplied; verify them against the attached image"
+        )
+    unsupported_failures = [] if has_images else unsupported
+    checks["plaintext_mentions"] = not unsupported_failures
+    for bad_kind, bad_identifier in unsupported_failures:
         failures.append(
             VerificationFailure(
                 code="unsupported_plaintext_mention",
@@ -425,8 +455,12 @@ def verify_answer(
 
     # --- 5. Groundedness / refusal ------------------------------------
     refusal = _is_refusal(body)
-    if cited_uids or refusal:
+    if cited_uids or refusal or has_attachments:
         grounded_ok = True
+        if has_attachments and not cited_uids and not refusal:
+            warnings.append(
+                "answer relies on user-supplied attachment(s) and includes no KB [uid] citations"
+            )
     else:
         grounded_ok = False
         failures.append(

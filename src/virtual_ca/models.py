@@ -533,6 +533,23 @@ class GraphSubgraph(_Model):
 # Query / context / answer / verification
 # ---------------------------------------------------------------------------
 
+AttachmentKind = Literal["text", "image"]
+
+
+class Attachment(_Model):
+    """One user-supplied Ask-mode document attachment (ephemeral turn input).
+
+    ``content`` is plain text for ``kind="text"`` and canonical base64 image
+    bytes for ``kind="image"``. Attachments are validated against the shared
+    limits in :mod:`virtual_ca.serving.attachments`; they are never persisted
+    to session memory, traces, logs or exports.
+    """
+
+    name: str = Field(min_length=1, max_length=512)
+    kind: AttachmentKind
+    media_type: str = Field(min_length=1, max_length=64)
+    content: str = Field(min_length=1)
+
 
 class HardFilters(_Model):
     """Deterministic-only pre-filters (never LLM-derived applicability)."""

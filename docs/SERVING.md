@@ -38,7 +38,9 @@ The Serving Agent queries the local knowledge base. Check the knowledge base fir
 
 **What happens on `ask` / `chat`:** deterministic citation extraction and hybrid retrieval seed
 → bounded tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`,
-`get_chunk`; typical 1–2 LLM calls) → RRF fusion + soft applicability boost + graph expansion +
+`get_chunk`; typical 1–2 LLM calls; max calls from `SERVING_MAX_TOOL_CALLS`, default `4`,
+overridable with `max_tool_calls` or `ask --max-tool-calls N`, `0` disables tools) → RRF fusion
++ soft applicability boost + graph expansion +
 small-to-big hydration + authority-ordered context → deterministic verification (strict `[uid]`
 citations, plain-text mentions, split/merged/omitted mapping flags, stub `has_full_text=false`
 disclosure, supplement attribution, groundedness) → one-shot answer repair only on hard failure →
@@ -96,6 +98,11 @@ asyncio.run(main())
 The `VirtualCA` facade exposes `.learn()`, `.query()`, `.ask()`, `.ask_stream()`, `.session()`,
 `.reset_session()`, `.stats()`, `.export_kb()`, `.import_kb()` and `.close()` (or use
 `async with VirtualCA() as app:`). `export_kb`/`import_kb` require `VirtualCA` to own its storage.
+`ask()`/`ask_stream()` also accept optional `max_tool_calls` (non-negative; `0` disables tools;
+omitted uses `SERVING_MAX_TOOL_CALLS`), optional `thinking_level`, and optional ephemeral
+`attachments` (a list of `virtual_ca.models.Attachment` text or raw-base64 image items) for the
+vision-capable `local-llm`; they use the same validation/limits as web Ask mode, bypass the LLM
+cache, and are never persisted to STM, traces or exports.
 For automation, `LearningAgent` and `ServingAgent` are also available directly under
 `virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
 

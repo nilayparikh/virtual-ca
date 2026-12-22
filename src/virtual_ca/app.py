@@ -14,10 +14,11 @@ from typing import Any
 
 from virtual_ca.clients.embeddings import EmbeddingsClient
 from virtual_ca.clients.llm import LLMClient
-from virtual_ca.config import Settings
+from virtual_ca.config import ReasoningEffort, Settings, ThinkingLevel
 from virtual_ca.learning.agent import LearningAgent, LearningReport
 from virtual_ca.models import (
     Answer,
+    Attachment,
     ContextBlock,
     DocumentRecord,
     HardFilters,
@@ -33,6 +34,7 @@ from virtual_ca.serving.agent import ServingAgent
 from virtual_ca.serving.events import AgentEvent
 from virtual_ca.serving.retrieval import MappingResolution
 from virtual_ca.serving.stm import STMService
+from virtual_ca.serving.validation import validate_reasoning_effort
 from virtual_ca.storage.factory import Storage, create_storage
 from virtual_ca.storage.local.transfer import KBExportReport, KBImportReport, KBTransferError
 from virtual_ca.storage.local.transfer import export_kb as export_kb_package
@@ -146,6 +148,20 @@ class VirtualCA:
             session_id=session_id,
         )
 
+    def _resolve_thinking(
+        self,
+        *,
+        thinking_level: ThinkingLevel | None,
+        reasoning_effort: ReasoningEffort | None,
+    ) -> tuple[ThinkingLevel | None, ReasoningEffort | None]:
+        if thinking_level is not None:
+            if reasoning_effort is not None:
+                raise ValueError("thinking_level cannot be combined with reasoning_effort")
+            return self.settings.resolve_thinking_level(thinking_level)
+        if reasoning_effort is not None:
+            return None, validate_reasoning_effort(reasoning_effort)
+        return self.settings.resolve_thinking_level(None)
+
     async def ask(
         self,
         question: str,
@@ -153,15 +169,31 @@ class VirtualCA:
         top_k: int | None = None,
         statute_code: str | None = None,
         session_id: str | None = None,
-        thinking_budget_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tool_calls: int | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> Answer:
-        """Grounded answer with citations, verification and STM update."""
+        """Grounded answer with citations, verification and STM update.
+
+        ``thinking_level`` resolves the configured Low/Mid/High gateway
+        ``reasoning_effort`` (no hard token cap); explicit ``reasoning_effort``
+        remains available for low-level callers. ``max_tool_calls`` overrides
+        ``SERVING_MAX_TOOL_CALLS`` for this turn (0 disables tools).
+        """
+        level, effort = self._resolve_thinking(
+            thinking_level=thinking_level,
+            reasoning_effort=reasoning_effort,
+        )
         return await self._serving_agent().ask(
             question,
             top_k=top_k,
             statute_code=statute_code,
             session_id=session_id,
-            thinking_budget_tokens=thinking_budget_tokens,
+            thinking_level=level,
+            reasoning_effort=effort,
+            max_tool_calls=max_tool_calls,
+            attachments=attachments,
         )
 
     async def ask_stream(
@@ -173,9 +205,16 @@ class VirtualCA:
         session_id: str | None = None,
         thinking: bool = False,
         stream: bool = True,
-        thinking_budget_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tool_calls: int | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Stream typed pipeline events for one grounded turn."""
+        level, effort = self._resolve_thinking(
+            thinking_level=thinking_level,
+            reasoning_effort=reasoning_effort,
+        )
         async for event in self._serving_agent().ask_stream(
             question,
             top_k=top_k,
@@ -183,7 +222,10 @@ class VirtualCA:
             session_id=session_id,
             thinking=thinking,
             stream=stream,
-            thinking_budget_tokens=thinking_budget_tokens,
+            thinking_level=level,
+            reasoning_effort=effort,
+            max_tool_calls=max_tool_calls,
+            attachments=attachments,
         ):
             yield event
 

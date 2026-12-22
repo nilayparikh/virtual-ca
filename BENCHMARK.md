@@ -37,7 +37,7 @@ embeddings.
 | Coverage (`pytest --cov --cov-report=term-missing`) | **90%** (11,005 statements, 789 missed; 3,938 branches, 534 partial; branch coverage enabled) |
 | Real-bundle integration regression (`tests/integration/test_reference_bundle.py`) | **7 passed** (proprietary reference bundle, gov bare Act, gov Rules 2026) |
 | Live gateway integration (`scripts/integration_check.py`, latest live run) | Models (`local-llm` listed) / chat+JSON+tool / streaming deltas / embeddings (2,560 dims) / mini-learn / query / streamed ask / session all passed; MCP Streamable HTTP smoke (official SDK client, ephemeral loopback port) passed: 10 tools, query 11 blocks, verified `ask` with 6 citations, STM session persisted (2 turns) and reset, capabilities resource; keys redacted |
-| Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, thinking-budget selector + presets and five-level text-size control in served assets and headless Chrome DOM/screenshot |
+| Local web UI smoke (`virtual-ca ui` + HTTP/SSE) | Static assets + headers/CSP, `/api/capabilities`, `/api/stats`, session create, query SSE (`turn_started,stage,stage,done`), live ask with `--allow-thinking` (`answer_delta`, `thinking`, `llm_call`, `tool_call/result`, `verification`, `stm_update`, terminal `done`) all passed; refinement smoke confirmed the model chip/note, independent Low/Mid/High thinking-level selector and five-level text-size control in served assets and headless Chrome DOM/screenshot |
 | MCP server smoke (`virtual-ca mcp` + official SDK client) | Stateless JSON `/mcp` initialize + `tools/list` (10 annotated tools), resources list/templates/read (8 resources), prompts list/get (3 templates), strict-arg rejection, content cap/`content_truncated` + full chunk resource, DNS-rebinding Host/Origin allowlists (421/403), 413 body limit, security headers, generic 500; live MCP test (`tests/integration/test_live_mcp.py`) passed with `VIRTUAL_CA_LIVE=1` |
 
 Additional coverage includes Docling marker restoration, dynamic embedding request budgeting,
@@ -51,9 +51,9 @@ The local web UI / streaming feature adds `MockTransport` SSE streaming tests (c
 deltas, fragmented tool calls, cache parity, non-SSE fallback), `ask_stream` event-order/thinking
 gate/ephemeral isolation/cancellation tests, FastAPI app tests (capabilities, sessions, SSE
 bridge, validation/limits, Origin guard, busy lock, generic 500, static assets + CSP/no-inline),
-SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. UI tests cover reasoning-budget
-`max_tokens` sizing/clamping/cache-key, agent budget forwarding + `trace.usage` token totals,
-capabilities/default/override/validation, static model/token/text-size/budget markup, and the safe
+SSE envelope/heartbeat tests, and CLI `ui` + uvicorn runner tests. UI tests cover reasoning-effort
+payload/cache-key, agent effort forwarding + `trace.usage` token totals,
+capabilities/default/override/validation, static model/token/text-size/thinking-level markup, and the safe
 markdown renderer (GFM pipe tables with alignment/escaped pipes/inline citations, blockquotes, and
 nested lists). The frontend is zero-build static files (no Node toolchain in CI). Mandatory/
 developmental Information Packs add 32 tests covering pack directory/zip loading and safety,

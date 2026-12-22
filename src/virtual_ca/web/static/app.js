@@ -1,7 +1,8 @@
 /* Virtual CA — local web UI (zero-build ES module, no dependencies).
    All model/document text is rendered through DOM text nodes; markdown
    rendering is intentionally minimal and safe (no raw HTML, http(s)-only
-   links). Model reasoning is shown as plain text only. */
+   links). LaTeX math is rendered to sanitized MathML with the bundled
+   KaTeX script. Model reasoning is shown as plain text only. */
 
 const STORAGE_KEYS = {
   session: 'virtual-ca.session.v1',
@@ -25,6 +26,37 @@ const TOGGLE_DEFAULTS = {
 const TOGGLE_KEYS = Object.keys(TOGGLE_DEFAULTS);
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const STATUTE_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
+
+// Mirrors virtual_ca.serving.attachments limits (server re-validates).
+const ATTACHMENT_LIMITS = {
+  maxCount: 4,
+  nameChars: 120,
+  maxTextChars: 20000,
+  maxTotalTextChars: 40000,
+  maxImageBytes: 4 * 1024 * 1024,
+  maxTotalImageBytes: 8 * 1024 * 1024,
+};
+const TEXT_ATTACHMENT_EXTENSIONS = {
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  json: 'application/json',
+  log: 'text/plain',
+  xml: 'application/xml',
+  yaml: 'application/yaml',
+  yml: 'application/yaml',
+};
+const IMAGE_ATTACHMENT_EXTENSIONS = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+const TEXT_ATTACHMENT_MEDIA_TYPES = new Set(Object.values(TEXT_ATTACHMENT_EXTENSIONS));
+const IMAGE_ATTACHMENT_MEDIA_TYPES = new Set(Object.values(IMAGE_ATTACHMENT_EXTENSIONS));
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SVG_ICON_SHAPES = {
   copy: [
@@ -72,6 +104,12 @@ const STAT_ORDER = [
   ['concepts', 'Concepts', false],
 ];
 
+const DEFAULT_THINKING_LEVELS = [
+  { level: 'low', label: 'Low', reasoning_effort: 'low' },
+  { level: 'mid', label: 'Mid', reasoning_effort: 'high' },
+  { level: 'high', label: 'High', reasoning_effort: 'max' },
+];
+
 const DEFAULT_CAPABILITIES = {
   app: 'virtual-ca',
   version: '?',
@@ -79,12 +117,13 @@ const DEFAULT_CAPABILITIES = {
   llm_model: '',
   streaming: true,
   thinking_allowed: false,
-  thinking_budget_presets: [65536, 98304, 131072, 196608, 262144],
+  thinking_levels: DEFAULT_THINKING_LEVELS,
   defaults: {
     mode: 'ask',
     stream: true,
     thinking: false,
-    thinking_budget_tokens: 65536,
+    thinking_level: 'low',
+    max_tool_calls: 4,
     top_k: 8,
     statute_code: null,
   },
@@ -116,6 +155,9 @@ const state = {
   turns: [],
   memoSeq: 0,
   resetting: false,
+  sending: false,
+  pendingAttachments: [],
+  attachmentSeq: 0,
   toastTimer: 0,
 };
 
@@ -240,35 +282,66 @@ function formatMs(value) {
   return `${Math.round(ms)} ms`;
 }
 
-function capabilityPresets() {
+function capabilityThinkingLevels() {
   const caps = state.caps;
-  if (caps && Array.isArray(caps.thinking_budget_presets) && caps.thinking_budget_presets.length) {
-    const parsed = caps.thinking_budget_presets
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value) && value > 0);
-    if (parsed.length) return parsed;
+  const source = caps && Array.isArray(caps.thinking_levels) ? caps.thinking_levels : [];
+  const levels = [];
+  for (const entry of source) {
+    if (!entry || typeof entry !== 'object') continue;
+    const level = String(entry.level || '').trim().toLowerCase();
+    if (!['low', 'mid', 'high'].includes(level)) continue;
+    const effort = String(entry.reasoning_effort || '').trim().toLowerCase();
+    levels.push({
+      level,
+      label: String(entry.label || level.charAt(0).toUpperCase() + level.slice(1)),
+      reasoning_effort: effort,
+    });
   }
-  return DEFAULT_CAPABILITIES.thinking_budget_presets.slice();
+  return levels.length ? levels : DEFAULT_THINKING_LEVELS.slice();
 }
 
-function formatBudget(tokens) {
-  const value = Number(tokens);
-  if (!Number.isFinite(value) || value <= 0) return '';
-  const maxPreset = Math.max(...capabilityPresets());
-  if (value >= maxPreset) return `MAX (${formatNumber(value)})`;
-  if (value % 1024 === 0) return `${Math.round(value / 1024)}K`;
-  return formatNumber(value);
+function thinkingLevelOption(level) {
+  return capabilityThinkingLevels().find((entry) => entry.level === level) || null;
 }
 
-function selectedThinkingBudget() {
-  const value = dom.budgetSelect ? Number(dom.budgetSelect.value) : NaN;
-  const presets = capabilityPresets();
-  if (Number.isFinite(value) && presets.includes(value)) return value;
+function defaultThinkingLevel() {
   const caps = state.caps;
   const defaults = caps && caps.defaults ? caps.defaults : DEFAULT_CAPABILITIES.defaults;
-  const fallback = Number(defaults.thinking_budget_tokens);
-  if (Number.isFinite(fallback) && presets.includes(fallback)) return fallback;
-  return presets[0];
+  const preferred = String(defaults.thinking_level || 'low').toLowerCase();
+  if (thinkingLevelOption(preferred)) return preferred;
+  return capabilityThinkingLevels()[0].level;
+}
+
+function thinkingLevelSummary(level, effort) {
+  const info = level ? thinkingLevelOption(level) : null;
+  const label = info ? info.label : level ? String(level) : '';
+  const effectiveEffort = effort || (info ? info.reasoning_effort : '');
+  const parts = [];
+  if (label) parts.push(label);
+  if (effectiveEffort) parts.push(`effort ${effectiveEffort}`);
+  return parts.join(' · ');
+}
+
+function renderThinkingLevelOptions() {
+  if (!dom.budgetSelect) return;
+  const levels = capabilityThinkingLevels();
+  const options = levels.map((info) => {
+    const option = document.createElement('option');
+    option.value = info.level;
+    option.textContent = info.label;
+    option.title = info.reasoning_effort
+      ? `${info.label}: gateway reasoning_effort ${info.reasoning_effort}`
+      : info.label;
+    return option;
+  });
+  dom.budgetSelect.replaceChildren(...options);
+  dom.budgetSelect.value = defaultThinkingLevel();
+}
+
+function selectedThinkingLevel() {
+  const value = dom.budgetSelect ? String(dom.budgetSelect.value || '').toLowerCase() : '';
+  if (thinkingLevelOption(value)) return value;
+  return defaultThinkingLevel();
 }
 
 function normalizeUsage(raw) {
@@ -573,6 +646,260 @@ async function fetchJSON(url, options) {
   return resp.json();
 }
 
+// ------------------------------------------------------- attachments (Ask)
+
+function sanitizeAttachmentName(name, fallback = 'attachment') {
+  const base = String(name || '').replace(/\\/g, '/').split('/').pop() || '';
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limited = cleaned.slice(0, ATTACHMENT_LIMITS.nameChars).trim();
+  return limited || fallback;
+}
+
+function formatFileSize(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value >= 1024 * 1024) {
+    const mb = value / (1024 * 1024);
+    return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+  }
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${Math.round(value)} B`;
+}
+
+function classifyAttachmentFile(file) {
+  const rawName = String((file && file.name) || '');
+  const dot = rawName.lastIndexOf('.');
+  const ext = dot >= 0 ? rawName.slice(dot + 1).toLowerCase() : '';
+  if (Object.prototype.hasOwnProperty.call(IMAGE_ATTACHMENT_EXTENSIONS, ext)) {
+    return { kind: 'image', mediaType: IMAGE_ATTACHMENT_EXTENSIONS[ext] };
+  }
+  if (Object.prototype.hasOwnProperty.call(TEXT_ATTACHMENT_EXTENSIONS, ext)) {
+    return { kind: 'text', mediaType: TEXT_ATTACHMENT_EXTENSIONS[ext] };
+  }
+  const browserType = String((file && file.type) || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (IMAGE_ATTACHMENT_MEDIA_TYPES.has(browserType)) {
+    return { kind: 'image', mediaType: browserType };
+  }
+  if (TEXT_ATTACHMENT_MEDIA_TYPES.has(browserType)) {
+    return { kind: 'text', mediaType: browserType };
+  }
+  return null;
+}
+
+function renderPendingAttachments() {
+  if (!dom.attachmentList) return;
+  clearNode(dom.attachmentList);
+  state.pendingAttachments.forEach((entry) => {
+    const remove = h('button', {
+      type: 'button',
+      class: 'attachment-chip-remove',
+      text: '\u00d7',
+      'aria-label': `Remove attachment ${entry.name}`,
+      title: `Remove ${entry.name}`,
+      onClick: () => removePendingAttachment(entry.id),
+    });
+    dom.attachmentList.appendChild(
+      h(
+        'div',
+        { class: 'attachment-chip', role: 'listitem' },
+        h('span', {
+          class: 'attachment-chip-kind',
+          text: entry.kind === 'image' ? 'Image' : 'Text',
+        }),
+        h('span', { class: 'attachment-chip-name', text: entry.name, title: entry.name }),
+        h('span', { class: 'attachment-chip-size', text: formatFileSize(entry.size) }),
+        remove
+      )
+    );
+  });
+}
+
+function updateAttachmentVisibility() {
+  if (!dom.attachmentBar) return;
+  const mode = dom.modeSelect ? dom.modeSelect.value : 'ask';
+  const enabled = Boolean(state.caps && state.caps.llm_enabled);
+  const show = mode === 'ask' && enabled;
+  dom.attachmentBar.hidden = !show;
+  const busy = Boolean(state.activeTurn) || state.resetting || state.sending || !state.ready;
+  if (dom.attachBtn) dom.attachBtn.disabled = busy;
+  if (dom.attachmentInput) dom.attachmentInput.disabled = busy || !show;
+}
+
+function removePendingAttachment(id) {
+  const before = state.pendingAttachments.length;
+  state.pendingAttachments = state.pendingAttachments.filter((entry) => entry.id !== id);
+  if (state.pendingAttachments.length === before) return;
+  renderPendingAttachments();
+  updateComposerState();
+  announce('Attachment removed.');
+}
+
+function addPendingFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (state.activeTurn || state.resetting || state.sending) {
+    toast('Wait for the current turn to finish before adding attachments.');
+    return;
+  }
+  if (!(dom.modeSelect && dom.modeSelect.value === 'ask')) {
+    toast('Attachments are supported in Ask mode only.');
+    return;
+  }
+  if (!(state.caps && state.caps.llm_enabled)) {
+    toast('Attachments require Ask mode with the LLM enabled.');
+    return;
+  }
+  let rejected = false;
+  let added = 0;
+  for (const file of files) {
+    if (state.pendingAttachments.length >= ATTACHMENT_LIMITS.maxCount) {
+      toast(`At most ${ATTACHMENT_LIMITS.maxCount} attachments are allowed per question.`);
+      rejected = true;
+      break;
+    }
+    const classified = classifyAttachmentFile(file);
+    if (!classified) {
+      const name = sanitizeAttachmentName(file && file.name, 'file');
+      toast(
+        `Unsupported file type for ${name}. Attach plain text (.txt, .md, .csv, .json, .log, .xml, .yaml) or PNG, JPEG, WebP or GIF images.`
+      );
+      rejected = true;
+      continue;
+    }
+    const name = sanitizeAttachmentName(
+      file && file.name,
+      classified.kind === 'image' ? 'image' : 'attachment'
+    );
+    const size = Number(file && file.size) || 0;
+    if (size <= 0) {
+      toast(`${name} is empty.`);
+      rejected = true;
+      continue;
+    }
+    if (classified.kind === 'image' && size > ATTACHMENT_LIMITS.maxImageBytes) {
+      toast(`${name} exceeds the 4 MB image limit.`);
+      rejected = true;
+      continue;
+    }
+    if (classified.kind === 'text' && size > ATTACHMENT_LIMITS.maxTextChars * 4) {
+      toast(`${name} exceeds the 20,000 character limit.`);
+      rejected = true;
+      continue;
+    }
+    if (classified.kind === 'image') {
+      const existing = state.pendingAttachments
+        .filter((entry) => entry.kind === 'image')
+        .reduce((sum, entry) => sum + entry.size, 0);
+      if (existing + size > ATTACHMENT_LIMITS.maxTotalImageBytes) {
+        toast('Total image attachments exceed the 8 MB limit.');
+        rejected = true;
+        continue;
+      }
+    }
+    state.attachmentSeq += 1;
+    state.pendingAttachments.push({
+      id: `att-${Date.now()}-${state.attachmentSeq}`,
+      file,
+      name,
+      kind: classified.kind,
+      mediaType: classified.mediaType,
+      size,
+    });
+    added += 1;
+  }
+  renderPendingAttachments();
+  updateAttachmentVisibility();
+  updateComposerState();
+  if (added) {
+    announce(`${added} attachment${added === 1 ? '' : 's'} added.`);
+  }
+}
+
+function clearPendingAttachments() {
+  if (!state.pendingAttachments.length) return;
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+  updateAttachmentVisibility();
+  updateComposerState();
+}
+
+function readFileWithReader(file, method) {
+  return new Promise((resolve, reject) => {
+    const name = sanitizeAttachmentName(file && file.name, 'file');
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read ${name}.`));
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    try {
+      reader[method](file);
+    } catch (_err) {
+      reject(new Error(`Could not read ${name}.`));
+    }
+  });
+}
+
+function readFileAsText(file) {
+  return readFileWithReader(file, 'readAsText');
+}
+
+function readFileAsDataURL(file) {
+  return readFileWithReader(file, 'readAsDataURL');
+}
+
+async function prepareAttachmentPayloads(entries) {
+  const payloads = [];
+  let totalTextChars = 0;
+  let totalImageBytes = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'image') {
+      if (entry.file.size > ATTACHMENT_LIMITS.maxImageBytes) {
+        throw new Error(`${entry.name} exceeds the 4 MB image limit.`);
+      }
+      totalImageBytes += entry.file.size;
+      if (totalImageBytes > ATTACHMENT_LIMITS.maxTotalImageBytes) {
+        throw new Error('Total image attachments exceed the 8 MB limit.');
+      }
+      const dataUrl = await readFileAsDataURL(entry.file);
+      const marker = ';base64,';
+      const index = dataUrl.indexOf(marker);
+      if (index < 0) throw new Error(`Could not encode image ${entry.name}.`);
+      const content = dataUrl.slice(index + marker.length);
+      if (!content) throw new Error(`Image ${entry.name} is empty.`);
+      payloads.push({
+        name: entry.name,
+        kind: 'image',
+        media_type: entry.mediaType,
+        content,
+      });
+    } else {
+      const content = await readFileAsText(entry.file);
+      if (!content.trim()) throw new Error(`Text attachment ${entry.name} is empty.`);
+      if (content.includes('\u0000')) {
+        throw new Error(`Text attachment ${entry.name} contains unsupported NUL characters.`);
+      }
+      if (content.length > ATTACHMENT_LIMITS.maxTextChars) {
+        throw new Error(`Text attachment ${entry.name} exceeds the 20,000 character limit.`);
+      }
+      totalTextChars += content.length;
+      if (totalTextChars > ATTACHMENT_LIMITS.maxTotalTextChars) {
+        throw new Error('Total text attachment content exceeds the 40,000 character limit.');
+      }
+      payloads.push({
+        name: entry.name,
+        kind: 'text',
+        media_type: entry.mediaType,
+        content,
+      });
+    }
+  }
+  return payloads;
+}
+
 // -------------------------------------------------------------- DOM caching
 
 function cacheDom() {
@@ -599,8 +926,14 @@ function cacheDom() {
   dom.composer = document.getElementById('composer');
   dom.modeSelect = document.getElementById('mode-select');
   dom.budgetSelect = document.getElementById('budget-select');
+  dom.maxToolCallsInput = document.getElementById('max-tool-calls-input');
   dom.statuteInput = document.getElementById('statute-input');
   dom.topkInput = document.getElementById('topk-input');
+  dom.attachmentBar = document.getElementById('attachment-bar');
+  dom.attachBtn = document.getElementById('attach-btn');
+  dom.attachmentInput = document.getElementById('attachment-input');
+  dom.attachmentList = document.getElementById('attachment-list');
+  dom.attachmentNote = document.getElementById('attachment-note');
   dom.composerInput = document.getElementById('composer-input');
   dom.sendBtn = document.getElementById('send-btn');
   dom.stopBtn = document.getElementById('stop-btn');
@@ -797,6 +1130,14 @@ function applyCapabilities() {
   const maxChars = caps.limits.message_chars || 8000;
   dom.composerInput.maxLength = maxChars;
   dom.topkInput.max = String(caps.limits.top_k || 50);
+  if (dom.maxToolCallsInput) {
+    const defaultMaxToolCalls = Number(caps.defaults && caps.defaults.max_tool_calls);
+    dom.maxToolCallsInput.placeholder = String(
+      Number.isFinite(defaultMaxToolCalls) && defaultMaxToolCalls >= 0
+        ? defaultMaxToolCalls
+        : 4
+    );
+  }
 
   const askOption = dom.modeSelect.querySelector('option[value="ask"]');
   if (askOption) {
@@ -809,16 +1150,7 @@ function applyCapabilities() {
     dom.modeSelect.value = 'query';
   }
 
-  if (dom.budgetSelect) {
-    const defaults = caps.defaults || {};
-    const defaultBudget = Number(defaults.thinking_budget_tokens);
-    if (Number.isFinite(defaultBudget)) {
-      const hasOption = Array.from(dom.budgetSelect.options).some(
-        (option) => Number(option.value) === defaultBudget
-      );
-      if (hasOption) dom.budgetSelect.value = String(defaultBudget);
-    }
-  }
+  renderThinkingLevelOptions();
 
   if (dom.thinkingGateCopy) {
     dom.thinkingGateCopy.textContent = caps.thinking_allowed
@@ -828,6 +1160,7 @@ function applyCapabilities() {
   syncToggleInputs();
   renderCapBadges();
   updateComposerHint();
+  updateAttachmentVisibility();
   updateTabVisibility();
   renderActivePanel();
 }
@@ -977,7 +1310,7 @@ function updateComposerHint() {
   const on = Boolean(state.caps && state.caps.thinking_allowed && state.toggles.thinking);
   dom.thinkingGateNote.hidden = !on;
   dom.thinkingGateNote.textContent = on
-    ? `Thinking diagnostics on · budget ${formatBudget(selectedThinkingBudget())} · ephemeral, unverified`
+    ? `Thinking diagnostics on · ${thinkingLevelSummary(selectedThinkingLevel())} · ephemeral, unverified`
     : '';
 }
 
@@ -1002,8 +1335,165 @@ function handleToggleChange(key, checked) {
 
 // ------------------------------------------------------- safe markdown view
 
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+const MATHML_TAGS = new Set([
+  'annotation',
+  'math',
+  'menclose',
+  'merror',
+  'mfenced',
+  'mfrac',
+  'mi',
+  'mmultiscripts',
+  'mn',
+  'mo',
+  'mpadded',
+  'mphantom',
+  'mprescripts',
+  'mroot',
+  'mrow',
+  'ms',
+  'mspace',
+  'msqrt',
+  'mstyle',
+  'msub',
+  'msubsup',
+  'msup',
+  'mtable',
+  'mtd',
+  'mtext',
+  'mtr',
+  'munder',
+  'munderover',
+  'none',
+  'semantics',
+]);
+const MATHML_ATTRS = new Set([
+  'accent',
+  'accentunder',
+  'bevelled',
+  'close',
+  'columnalign',
+  'columnlines',
+  'columnspan',
+  'columnspacing',
+  'denomalign',
+  'depth',
+  'dir',
+  'display',
+  'displaystyle',
+  'encoding',
+  'equalcolumns',
+  'equalrows',
+  'fence',
+  'form',
+  'frame',
+  'framespacing',
+  'height',
+  'largeop',
+  'linethickness',
+  'linebreak',
+  'lspace',
+  'mathbackground',
+  'mathcolor',
+  'mathsize',
+  'mathvariant',
+  'maxsize',
+  'minsize',
+  'movablelimits',
+  'notation',
+  'numalign',
+  'open',
+  'rowalign',
+  'rowlines',
+  'rowspacing',
+  'rowspan',
+  'rspace',
+  'scriptlevel',
+  'separator',
+  'separators',
+  'side',
+  'stretchy',
+  'subscriptshift',
+  'superscriptshift',
+  'symmetric',
+  'voffset',
+  'width',
+]);
+
+function sanitizeMathNode(node, ownerDocument) {
+  if (node.nodeType === 3) {
+    return ownerDocument.createTextNode(node.nodeValue ?? '');
+  }
+  if (node.nodeType !== 1) return null;
+  const tag = String(node.localName || '').toLowerCase();
+  if (!MATHML_TAGS.has(tag)) {
+    const fragment = ownerDocument.createDocumentFragment();
+    for (const child of Array.from(node.childNodes)) {
+      const clean = sanitizeMathNode(child, ownerDocument);
+      if (clean) fragment.appendChild(clean);
+    }
+    return fragment;
+  }
+  const element = ownerDocument.createElementNS(MATHML_NS, tag);
+  for (const attr of Array.from(node.attributes || [])) {
+    const name = String(attr.name || '').toLowerCase();
+    if (!MATHML_ATTRS.has(name)) continue;
+    element.setAttribute(name, attr.value);
+  }
+  for (const child of Array.from(node.childNodes)) {
+    const clean = sanitizeMathNode(child, ownerDocument);
+    if (clean) element.appendChild(clean);
+  }
+  return element;
+}
+
+function parseMathML(html) {
+  if (typeof DOMParser !== 'function') return null;
+  try {
+    const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    const math = parsed.querySelector('math');
+    if (!math) return null;
+    const clean = sanitizeMathNode(math, document);
+    if (!clean || clean.nodeType !== 1) return null;
+    if (String(clean.localName || '').toLowerCase() !== 'math') return null;
+    return clean;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function renderMathToken(parent, tex, displayMode, raw) {
+  const source = String(tex ?? '').trim();
+  const fallbackRaw = String(raw ?? source);
+  const wrapper = h('span', { class: displayMode ? 'math-display' : 'math-inline' });
+  const katex = typeof window !== 'undefined' ? window.katex : null;
+  let clean = null;
+  if (source && katex && typeof katex.renderToString === 'function') {
+    try {
+      const rendered = katex.renderToString(source, {
+        displayMode: Boolean(displayMode),
+        output: 'mathml',
+        throwOnError: true,
+        strict: 'ignore',
+        trust: false,
+      });
+      clean = parseMathML(rendered);
+    } catch (_err) {
+      clean = null;
+    }
+  }
+  if (clean) {
+    wrapper.appendChild(clean);
+  } else {
+    wrapper.classList.add('math-fallback');
+    wrapper.appendChild(h('code', { class: 'math-source', text: fallbackRaw }));
+  }
+  parent.appendChild(wrapper);
+}
+
 const INLINE_TOKEN_RE =
-  /(?<code>`[^`\n]+`)|(?<cite>\[(?<uid>[A-Za-z0-9_]+:[A-Za-z0-9_]+:[A-Za-z0-9._-]+)\])|(?<link>\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^\s)]+)\))|(?<triple>\*\*\*(?<tripleText>[^*\n]+)\*\*\*)|(?<bold>\*\*(?<boldText>[^*\n]+)\*\*)|(?<strike>~~(?<strikeText>[^~\n]+)~~)|(?<italic>(?<![\w*])\*(?!\s)(?<italicText>[^*\n]*?[^\s*])\*(?![\w*]))|(?<underItalic>(?<![\w_])_(?!\s)(?<underText>[^_\n]*?[^\s_])_(?![\w_]))/g;
+  /(?<code>`[^`\n]+`)|(?<bracketMath>\\\[(?<bracketMathText>(?:\\.|[^\\])+?)\\\])|(?<parenMath>\\\((?<parenMathText>(?:\\.|[^\\])+?)\\\))|(?<dollarDisplay>(?<!\\)\$\$(?<dollarDisplayText>(?:\\.|[^$])+?)\$\$)|(?<dollarMath>(?<!\\)\$(?!\s)(?<dollarMathText>(?:\\.|[^$\n])+?)(?<![\s\\])\$(?!\d))|(?<cite>\[(?<uid>[A-Za-z0-9_]+:[A-Za-z0-9_]+:[A-Za-z0-9._-]+)\])|(?<link>\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^\s)]+)\))|(?<triple>\*\*\*(?<tripleText>[^*\n]+)\*\*\*)|(?<bold>\*\*(?<boldText>[^*\n]+)\*\*)|(?<strike>~~(?<strikeText>[^~\n]+)~~)|(?<italic>(?<![\w*])\*(?!\s)(?<italicText>[^*\n]*?[^\s*])\*(?![\w*]))|(?<underItalic>(?<![\w_])_(?!\s)(?<underText>[^_\n]*?[^\s_])_(?![\w_]))/g;
 
 function renderInline(parent, text, options) {
   const source = String(text ?? '');
@@ -1017,6 +1507,14 @@ function renderInline(parent, text, options) {
     const groups = match.groups || {};
     if (groups.code) {
       parent.appendChild(h('code', { text: groups.code.slice(1, -1) }));
+    } else if (groups.bracketMath) {
+      renderMathToken(parent, groups.bracketMathText, true, match[0]);
+    } else if (groups.parenMath) {
+      renderMathToken(parent, groups.parenMathText, false, match[0]);
+    } else if (groups.dollarDisplay) {
+      renderMathToken(parent, groups.dollarDisplayText, true, match[0]);
+    } else if (groups.dollarMath) {
+      renderMathToken(parent, groups.dollarMathText, false, match[0]);
     } else if (groups.cite) {
       const uid = groups.uid;
       parent.appendChild(
@@ -1061,9 +1559,81 @@ function renderInline(parent, text, options) {
   }
 }
 
+function findUnescapedDelimiter(line, delimiter) {
+  let index = 0;
+  while (index < line.length) {
+    const found = line.indexOf(delimiter, index);
+    if (found < 0) return -1;
+    let backslashes = 0;
+    for (let cursor = found - 1; cursor >= 0 && line[cursor] === '\\'; cursor -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) return found;
+    index = found + delimiter.length;
+  }
+  return -1;
+}
+
+function parseDisplayMathBlock(lines, index) {
+  const line = lines[index] ?? '';
+  const indentMatch = /^\s{0,3}/.exec(line);
+  const trimmed = line.slice(indentMatch ? indentMatch[0].length : 0);
+  let opener = null;
+  let closer = null;
+  if (trimmed.startsWith('\\[')) {
+    opener = '\\[';
+    closer = '\\]';
+  } else if (trimmed.startsWith('$$')) {
+    opener = '$$';
+    closer = '$$';
+  } else {
+    return null;
+  }
+  const first = trimmed.slice(opener.length);
+  const sameLineClose = findUnescapedDelimiter(first, closer);
+  if (sameLineClose >= 0) {
+    const after = first.slice(sameLineClose + closer.length);
+    if (!after.trim()) {
+      return {
+        tex: first.slice(0, sameLineClose),
+        raw: line,
+        nextIndex: index + 1,
+      };
+    }
+    return null;
+  }
+  const collected = [first];
+  for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+    const current = lines[cursor];
+    const closePos = findUnescapedDelimiter(current, closer);
+    if (closePos >= 0) {
+      const after = current.slice(closePos + closer.length);
+      if (!after.trim()) {
+        collected.push(current.slice(0, closePos));
+        return {
+          tex: collected.join('\n'),
+          raw: lines.slice(index, cursor + 1).join('\n'),
+          nextIndex: cursor + 1,
+        };
+      }
+      return null;
+    }
+    collected.push(current);
+  }
+  return null;
+}
+
+function isDisplayMathBlockStart(line) {
+  if (!line) return false;
+  const indentMatch = /^\s{0,3}/.exec(line);
+  const trimmed = line.slice(indentMatch ? indentMatch[0].length : 0);
+  return trimmed.startsWith('\\[') || trimmed.startsWith('$$');
+}
+
 function isMarkdownBlockStart(line) {
   if (!line || !line.trim()) return true;
   if (/^\s*```/.test(line)) return true;
+  if (isDisplayMathBlockStart(line)) return true;
   if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
   if (/^\s{0,3}>\s?/.test(line)) return true;
   if (/^\s{0,3}[-*+]\s+/.test(line)) return true;
@@ -1264,6 +1834,12 @@ function renderMarkdown(container, source, options = {}) {
       container.appendChild(h('pre', null, h('code', { text: codeLines.join('\n') })));
       continue;
     }
+    const mathBlock = parseDisplayMathBlock(lines, i);
+    if (mathBlock) {
+      renderMathToken(container, mathBlock.tex, true, mathBlock.raw);
+      i = mathBlock.nextIndex;
+      continue;
+    }
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
     if (heading) {
       const tag = heading[1].length >= 4 ? 'h4' : 'h3';
@@ -1327,6 +1903,7 @@ function makeTurn(options) {
     turnId: null,
     mode: options.mode,
     question: options.question,
+    attachments: Array.isArray(options.attachments) ? options.attachments : [],
     status: 'streaming',
     draft: '',
     answer: null,
@@ -1453,8 +2030,29 @@ function activityText(turn) {
   return 'Working on the turn…';
 }
 
-function createUserMessage(text) {
-  return h('div', { class: 'message message-user' }, h('div', { class: 'user-bubble', text }));
+function createUserMessage(text, attachments = []) {
+  const bubble = h('div', { class: 'user-bubble' });
+  if (!attachments.length) {
+    bubble.textContent = text;
+    return h('div', { class: 'message message-user' }, bubble);
+  }
+  bubble.appendChild(h('div', { class: 'user-bubble-text', text }));
+  const list = h('div', {
+    class: 'user-attachments',
+    'aria-label': 'Attached documents',
+  });
+  attachments.forEach((entry) => {
+    const kind = entry.kind === 'image' ? 'Image' : 'Text';
+    list.appendChild(
+      h('span', {
+        class: 'user-attachment-pill',
+        text: `${kind} · ${entry.name}`,
+        title: entry.name,
+      })
+    );
+  });
+  bubble.appendChild(list);
+  return h('div', { class: 'message message-user' }, bubble);
 }
 
 function responseMarkdownForTurn(turn) {
@@ -2216,10 +2814,14 @@ function renderTracePanel(panel) {
   if (turn.mode === 'ask') {
     const usage = usageTotals(turn);
     const modelName = modelForTurn(turn);
-    const budgetTokens =
-      trace.thinking_budget_tokens !== undefined && trace.thinking_budget_tokens !== null
-        ? trace.thinking_budget_tokens
-        : turn.turnMeta && turn.turnMeta.thinking_budget_tokens;
+    const level =
+      trace.thinking_level !== undefined && trace.thinking_level !== null
+        ? String(trace.thinking_level)
+        : turn.turnMeta && turn.turnMeta.thinking_level;
+    const effort =
+      trace.reasoning_effort !== undefined && trace.reasoning_effort !== null
+        ? String(trace.reasoning_effort)
+        : turn.turnMeta && turn.turnMeta.reasoning_effort;
     const usageGrid = h(
       'div',
       { class: 'timing-grid usage-grid' },
@@ -2236,10 +2838,7 @@ function renderTracePanel(panel) {
         'LLM calls',
         usage && usage.llm_calls !== undefined ? formatNumber(usage.llm_calls) : ''
       ),
-      statCell(
-        'Thinking budget',
-        budgetTokens !== undefined && budgetTokens !== null ? formatBudget(budgetTokens) : ''
-      )
+      statCell('Thinking level', level || effort ? thinkingLevelSummary(level || '', effort) : '')
     );
     panel.appendChild(usageGrid);
   }
@@ -3103,23 +3702,26 @@ function processEnvelope(turn, envelope) {
 
   switch (type) {
     case 'turn_started': {
-      const budgetTokens = data.thinking_budget_tokens;
+      const level = data.thinking_level ? String(data.thinking_level) : null;
+      const effort = data.reasoning_effort ? String(data.reasoning_effort) : null;
       turn.turnMeta = {
         mode: data.mode || turn.mode,
         streaming: Boolean(data.streaming),
         thinking: Boolean(data.thinking),
-        thinking_budget_tokens:
-          budgetTokens !== undefined && budgetTokens !== null ? Number(budgetTokens) : null,
+        thinking_level: level,
+        reasoning_effort: effort,
       };
-      const budgetNote =
-        turn.turnMeta.mode === 'ask' && turn.turnMeta.thinking_budget_tokens
-          ? ` · budget ${formatBudget(turn.turnMeta.thinking_budget_tokens)}`
+      const levelNote =
+        turn.turnMeta.mode === 'ask' && (level || effort)
+          ? ` · ${thinkingLevelSummary(level || '', effort)}`
           : '';
+      const attached = Array.isArray(data.attachments) ? data.attachments.length : 0;
+      const attachmentNote = attached ? ` · attachments ${attached}` : '';
       pushTrace(
         turn,
         'turn',
         'Turn started',
-        `${turn.turnMeta.mode} · streaming ${turn.turnMeta.streaming ? 'on' : 'off'} · thinking ${turn.turnMeta.thinking ? 'on' : 'off'}${budgetNote}`,
+        `${turn.turnMeta.mode} · streaming ${turn.turnMeta.streaming ? 'on' : 'off'} · thinking ${turn.turnMeta.thinking ? 'on' : 'off'}${levelNote}${attachmentNote}`,
         data,
         ts
       );
@@ -3333,11 +3935,14 @@ function applyFreshSession(session) {
   state.memoSeq = 0;
   state.selectedTurn = null;
   state.turns = [];
+  state.pendingAttachments = [];
+  renderPendingAttachments();
   clearRenderedMessages();
   setSessionBanner('');
   dom.emptyState.hidden = false;
   closeInspector();
   renderActivePanel();
+  updateAttachmentVisibility();
   updateComposerState();
 }
 
@@ -3515,18 +4120,24 @@ function updateComposerForStage(turn, name, status, data) {
 function updateComposerState() {
   if (!dom.sendBtn) return;
   const busy = Boolean(state.activeTurn);
+  const sending = Boolean(state.sending);
   const hasText = Boolean(dom.composerInput.value.trim());
-  dom.sendBtn.disabled = busy || !state.ready || !hasText || state.resetting;
+  dom.sendBtn.disabled = busy || sending || !state.ready || !hasText || state.resetting;
   dom.sendBtn.hidden = busy;
   if (dom.stopBtn) {
     dom.stopBtn.hidden = !busy;
     if (busy) dom.stopBtn.disabled = false;
   }
-  if (dom.resetSession) dom.resetSession.disabled = Boolean(state.resetting);
-  if (dom.newSession) dom.newSession.disabled = Boolean(state.resetting);
+  if (dom.resetSession) dom.resetSession.disabled = Boolean(state.resetting) || sending;
+  if (dom.newSession) dom.newSession.disabled = Boolean(state.resetting) || sending;
+  if (dom.attachBtn) dom.attachBtn.disabled = busy || sending || !state.ready || state.resetting;
+  if (dom.attachmentInput) {
+    const show = Boolean(dom.attachmentBar && !dom.attachmentBar.hidden);
+    dom.attachmentInput.disabled = busy || sending || !state.ready || state.resetting || !show;
+  }
   if (Array.isArray(dom.promptChips)) {
     dom.promptChips.forEach((chip) => {
-      chip.disabled = busy || !state.ready || Boolean(state.resetting);
+      chip.disabled = busy || sending || !state.ready || Boolean(state.resetting);
     });
   }
 }
@@ -3540,8 +4151,14 @@ function updateComposerPlaceholder() {
   if (dom.budgetSelect) {
     dom.budgetSelect.disabled = query;
     dom.budgetSelect.title = query
-      ? 'Thinking budget applies to Ask mode only.'
-      : 'Reasoning token budget for Ask mode (passed to the gateway as reasoning_budget_tokens). MAX equals the model context window.';
+      ? 'Thinking level applies to Ask mode only.'
+      : 'Thinking level for Ask mode: Low/Mid/High select the gateway reasoning_effort tier.';
+  }
+  if (dom.maxToolCallsInput) {
+    dom.maxToolCallsInput.disabled = query;
+    dom.maxToolCallsInput.title = query
+      ? 'Max tool calls applies to Ask mode only.'
+      : 'Maximum tool calls in the Ask reasoning loop (0 disables tools). Blank uses SERVING_MAX_TOOL_CALLS.';
   }
 }
 
@@ -3570,7 +4187,7 @@ function stopActiveTurn(options = {}) {
 // --------------------------------------------------------------- send flow
 
 async function sendCurrentMessage() {
-  if (state.activeTurn || state.resetting) {
+  if (state.activeTurn || state.resetting || state.sending) {
     if (state.activeTurn) toast('A turn is already in progress. Stop it or wait for it to finish.');
     return;
   }
@@ -3606,6 +4223,19 @@ async function sendCurrentMessage() {
     }
     topK = parsed;
   }
+  let maxToolCalls = null;
+  if (mode === 'ask' && dom.maxToolCallsInput) {
+    const rawMaxCalls = dom.maxToolCallsInput.value.trim();
+    if (rawMaxCalls) {
+      const parsedMaxCalls = Number(rawMaxCalls);
+      if (!Number.isInteger(parsedMaxCalls) || parsedMaxCalls < 0) {
+        toast('Max tool calls must be an integer >= 0 (0 disables tools).');
+        dom.maxToolCallsInput.focus();
+        return;
+      }
+      maxToolCalls = parsedMaxCalls;
+    }
+  }
   let statute = dom.statuteInput.value.trim().toUpperCase();
   if (statute && !STATUTE_CODE_RE.test(statute)) {
     toast('Statute must be a short code such as ITA_2025.');
@@ -3614,32 +4244,54 @@ async function sendCurrentMessage() {
   }
   if (dom.statuteInput) dom.statuteInput.value = statute;
 
+  const attachmentsToSend = mode === 'ask' ? state.pendingAttachments.slice() : [];
+  if (mode === 'query' && state.pendingAttachments.length) {
+    toast('Attachments are supported in Ask mode only and will not be sent.');
+  }
+  let attachmentPayloads = [];
   let sessionId;
+  state.sending = true;
+  updateComposerState();
   try {
+    if (attachmentsToSend.length) {
+      attachmentPayloads = await prepareAttachmentPayloads(attachmentsToSend);
+    }
     sessionId = await ensureSession();
   } catch (err) {
     toast(friendlyError(err));
+    dom.composerInput.focus();
     return;
+  } finally {
+    state.sending = false;
+    updateComposerState();
   }
   if (!sessionId) return;
+
+  const attachmentMeta = attachmentPayloads.map((entry) => ({
+    name: entry.name,
+    kind: entry.kind,
+    media_type: entry.media_type,
+  }));
 
   const toggles = effectiveToggles();
   const streamingRequested = Boolean(state.toggles.streaming);
   const thinkingRequested = mode === 'ask' && Boolean(toggles.thinking);
-  const thinkingBudget = mode === 'ask' ? selectedThinkingBudget() : null;
-  const turn = makeTurn({ mode, question: text });
+  const thinkingLevel = mode === 'ask' ? selectedThinkingLevel() : null;
+  const thinkingInfo = thinkingLevel ? thinkingLevelOption(thinkingLevel) : null;
+  const turn = makeTurn({ mode, question: text, attachments: attachmentMeta });
   makeTurnFinished(turn);
   turn.turnMeta = {
     mode,
     streaming: mode === 'ask' && streamingRequested,
     thinking: thinkingRequested,
-    thinking_budget_tokens: thinkingBudget,
+    thinking_level: thinkingLevel,
+    reasoning_effort: thinkingInfo ? thinkingInfo.reasoning_effort : null,
   };
   state.activeTurn = turn;
   state.turns.push(turn);
 
   dom.emptyState.hidden = true;
-  const userNode = createUserMessage(text);
+  const userNode = createUserMessage(text, attachmentMeta);
   const assistantNode = createAssistantTurn(turn);
   dom.messages.appendChild(userNode);
   dom.messages.appendChild(assistantNode);
@@ -3648,6 +4300,11 @@ async function sendCurrentMessage() {
   scrollToBottom(true);
   dom.composerInput.value = '';
   adjustComposerRows();
+  if (mode === 'ask' && attachmentPayloads.length) {
+    state.pendingAttachments = [];
+    renderPendingAttachments();
+  }
+  updateAttachmentVisibility();
   updateComposerState();
   updateComposerStatus(
     mode === 'query' ? 'Retrieving context blocks…' : 'Starting turn…',
@@ -3665,8 +4322,10 @@ async function sendCurrentMessage() {
     statute_code: statute || null,
     stream: streamingRequested,
     thinking: thinkingRequested,
-    thinking_budget_tokens: thinkingBudget,
+    thinking_level: thinkingLevel,
   };
+  if (mode === 'ask' && maxToolCalls !== null) payload.max_tool_calls = maxToolCalls;
+  if (attachmentPayloads.length) payload.attachments = attachmentPayloads;
   let terminalReceived = false;
 
   try {
@@ -3916,12 +4575,54 @@ function bindEvents() {
   dom.statuteInput.addEventListener('blur', () => {
     dom.statuteInput.value = dom.statuteInput.value.trim().toUpperCase();
   });
-  dom.modeSelect.addEventListener('change', updateComposerPlaceholder);
+  dom.modeSelect.addEventListener('change', () => {
+    updateComposerPlaceholder();
+    updateAttachmentVisibility();
+    updateComposerState();
+  });
   if (dom.budgetSelect) dom.budgetSelect.addEventListener('change', updateComposerHint);
+
+  if (dom.attachBtn && dom.attachmentInput) {
+    dom.attachBtn.addEventListener('click', () => {
+      if (dom.attachBtn.disabled) return;
+      dom.attachmentInput.click();
+    });
+    dom.attachmentInput.addEventListener('change', () => {
+      addPendingFiles(dom.attachmentInput.files);
+      dom.attachmentInput.value = '';
+    });
+  }
+  dom.composer.addEventListener('dragover', (event) => {
+    if (!dom.attachmentBar || dom.attachmentBar.hidden) return;
+    if (!event.dataTransfer) return;
+    const types = Array.from(event.dataTransfer.types || []);
+    if (!types.includes('Files')) return;
+    event.preventDefault();
+    dom.composer.classList.add('is-dragging');
+  });
+  dom.composer.addEventListener('dragleave', (event) => {
+    if (event.target === dom.composer) dom.composer.classList.remove('is-dragging');
+  });
+  dom.composer.addEventListener('drop', (event) => {
+    dom.composer.classList.remove('is-dragging');
+    if (!dom.attachmentBar || dom.attachmentBar.hidden) return;
+    const files = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files : null;
+    if (!files || !files.length) return;
+    event.preventDefault();
+    addPendingFiles(files);
+  });
+  dom.composerInput.addEventListener('paste', (event) => {
+    if (!dom.attachmentBar || dom.attachmentBar.hidden) return;
+    const files =
+      event.clipboardData && event.clipboardData.files ? event.clipboardData.files : null;
+    if (!files || !files.length) return;
+    event.preventDefault();
+    addPendingFiles(files);
+  });
 
   dom.promptChips.forEach((chip) => {
     chip.addEventListener('click', () => {
-      if (state.activeTurn) {
+      if (state.activeTurn || state.sending) {
         toast('Wait for the current turn to finish or stop it first.');
         return;
       }
@@ -3993,6 +4694,7 @@ async function init() {
   adjustComposerRows();
   updateComposerPlaceholder();
   updateComposerState();
+  updateAttachmentVisibility();
   updateTabVisibility();
   renderActivePanel();
   updateComposerStatus('Connecting to local server…', true);

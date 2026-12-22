@@ -21,15 +21,16 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from pydantic import ValidationError
 
 from virtual_ca.clients.llm import LLMClient, LLMDelta, LLMDisabledError, LLMError, LLMResponse
-from virtual_ca.config import Settings
+from virtual_ca.config import ReasoningEffort, Settings, ThinkingLevel
 from virtual_ca.models import (
     Answer,
+    Attachment,
     ContextBlock,
     HardFilters,
     QueryResult,
@@ -39,6 +40,13 @@ from virtual_ca.models import (
     VerificationReport,
 )
 from virtual_ca.prompts import get_prompt
+from virtual_ca.serving.attachments import (
+    attachment_summaries,
+    build_repair_user_content,
+    build_user_message_content,
+    normalize_attachments,
+    repair_attachment_payload,
+)
 from virtual_ca.serving.context import render_context
 from virtual_ca.serving.events import AgentEvent, AgentEventSink
 from virtual_ca.serving.retrieval import MappingResolution, RetrievalEngine, RetrievalResult
@@ -50,6 +58,11 @@ from virtual_ca.serving.stm import (
     profile_to_dict,
 )
 from virtual_ca.serving.tools import TOOL_SCHEMAS, ServingTools
+from virtual_ca.serving.validation import (
+    validate_max_tool_calls,
+    validate_reasoning_effort,
+    validate_thinking_level,
+)
 from virtual_ca.serving.verifier import extract_citations_from_answer, verify_answer
 from virtual_ca.storage.factory import Storage
 
@@ -157,15 +170,27 @@ class ServingAgent:
         top_k: int | None = None,
         statute_code: str | None = None,
         session_id: str | None = None,
-        thinking_budget_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tool_calls: int | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> Answer:
-        """Retrieve, reason with bounded tools, verify, repair if needed, update STM."""
+        """Retrieve, reason with bounded tools, verify, repair if needed, update STM.
+
+        ``max_tool_calls`` overrides ``SERVING_MAX_TOOL_CALLS`` for this turn
+        (0 disables tools). Optional attachments are ephemeral user-supplied
+        text/image turn input (never persisted to STM or LLM cache; metadata-only
+        in trace).
+        """
         return await self._run_ask(
             question,
             top_k=top_k,
             statute_code=statute_code,
             session_id=session_id,
-            thinking_budget_tokens=thinking_budget_tokens,
+            thinking_level=thinking_level,
+            reasoning_effort=reasoning_effort,
+            max_tool_calls=max_tool_calls,
+            attachments=attachments,
         )
 
     async def ask_stream(
@@ -177,7 +202,10 @@ class ServingAgent:
         session_id: str | None = None,
         thinking: bool = False,
         stream: bool = True,
-        thinking_budget_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tool_calls: int | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Yield typed pipeline events for one turn, ending in ``done``/``error``.
 
@@ -186,9 +214,12 @@ class ServingAgent:
         session state, or logs. ``stream=False`` still emits stage/tool/verifier
         events but disables token streaming (the answer arrives in ``done``).
         Closing the iterator early cancels the turn and persists no partial
-        session update. ``thinking_budget_tokens`` caps model reasoning on the
-        answer hot path and repair call (never the post-turn updater) and is
-        passed to the gateway as ``reasoning_budget_tokens``.
+        session update. ``reasoning_effort`` selects the gateway effort tier
+        (no token-count hard cap is applied); ``thinking_level`` records the
+        configured low/mid/high label in trace/turn events. ``max_tool_calls``
+        overrides ``SERVING_MAX_TOOL_CALLS`` for this turn (0 disables tools).
+        Optional attachments are ephemeral Ask-mode text/image turn input passed
+        to the vision-capable model, never stored in session/cache.
         """
         queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
 
@@ -205,7 +236,10 @@ class ServingAgent:
                     emit=emit,
                     stream=stream,
                     thinking=thinking,
-                    thinking_budget_tokens=thinking_budget_tokens,
+                    thinking_level=thinking_level,
+                    reasoning_effort=reasoning_effort,
+                    max_tool_calls=max_tool_calls,
+                    attachments=attachments,
                 )
             except asyncio.CancelledError:
                 raise
@@ -243,12 +277,24 @@ class ServingAgent:
         emit: AgentEventSink | None = None,
         stream: bool = False,
         thinking: bool = False,
-        thinking_budget_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tool_calls: int | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> Answer:
         if not question.strip():
             raise ValueError("question must not be empty")
-        if thinking_budget_tokens is not None and thinking_budget_tokens <= 0:
-            raise ValueError("thinking_budget_tokens must be positive")
+        normalized_level = validate_thinking_level(thinking_level)
+        normalized_effort = validate_reasoning_effort(reasoning_effort)
+        normalized_max_tool_calls = validate_max_tool_calls(max_tool_calls)
+        effective_max_tool_calls = (
+            self._settings.serving_max_tool_calls
+            if normalized_max_tool_calls is None
+            else normalized_max_tool_calls
+        )
+        normalized_attachments = normalize_attachments(attachments)
+        has_attachments = bool(normalized_attachments)
+        attachment_meta = attachment_summaries(normalized_attachments) if has_attachments else []
         if not self._settings.llm_enabled:
             raise LLMDisabledError("LLM client is disabled (LLM_ENABLED=false)")
         stream_llm = stream and emit is not None
@@ -270,21 +316,32 @@ class ServingAgent:
             "llm_calls": llm_calls_meta,
             "features": {"streaming": stream_llm, "thinking": thinking_enabled},
         }
-        if thinking_budget_tokens is not None:
-            trace["thinking_budget_tokens"] = thinking_budget_tokens
+        if normalized_level is not None:
+            trace["thinking_level"] = normalized_level
+        if normalized_effort is not None:
+            trace["reasoning_effort"] = normalized_effort
+        trace["max_tool_calls"] = effective_max_tool_calls
+        if attachment_meta:
+            trace["attachments"] = attachment_meta
         warnings: list[str] = []
+        turn_started_data: dict[str, Any] = {
+            "question": question,
+            "session_id": session_id,
+            "mode": "ask",
+            "streaming": stream_llm,
+            "thinking": thinking_enabled,
+        }
+        if normalized_level is not None:
+            turn_started_data["thinking_level"] = normalized_level
+        if normalized_effort is not None:
+            turn_started_data["reasoning_effort"] = normalized_effort
+        if attachment_meta:
+            turn_started_data["attachments"] = attachment_meta
         await _emit(
             emit,
             AgentEvent(
                 type="turn_started",
-                data={
-                    "question": question,
-                    "session_id": session_id,
-                    "mode": "ask",
-                    "streaming": stream_llm,
-                    "thinking": thinking_enabled,
-                    "thinking_budget_tokens": thinking_budget_tokens,
-                },
+                data=turn_started_data,
             ),
         )
 
@@ -305,8 +362,15 @@ class ServingAgent:
 
         # --- 2. serving agent hot path (tools + final answer) ---------------
         llm = self._llm_client()
-        messages = _initial_messages(state, question, retrieval, self._stm)
-        max_tool_calls = self._settings.serving_max_tool_calls
+        max_tool_calls = effective_max_tool_calls
+        messages = _initial_messages(
+            state,
+            question,
+            retrieval,
+            self._stm,
+            max_tool_calls=max_tool_calls,
+            attachments=normalized_attachments,
+        )
         tool_calls_used = 0
         hot_calls = 0
         tools_for_call: list[dict[str, Any]] | None = TOOL_SCHEMAS if max_tool_calls > 0 else None
@@ -335,7 +399,8 @@ class ServingAgent:
                 tool_choice="auto" if tools_for_call else None,
                 stream=stream_llm,
                 on_delta=forwarder,
-                reasoning_budget_tokens=thinking_budget_tokens,
+                reasoning_effort=normalized_effort,
+                cache=not has_attachments,
             )
             hot_calls += 1
             meta = _call_meta(
@@ -491,6 +556,7 @@ class ServingAgent:
             self._storage.graph,
             profile=state.profile,
             reasoning=final_reasoning,
+            attachments=normalized_attachments,
         )
         timings["verification_ms"] = _ms(verification_started)
         await _emit(
@@ -523,7 +589,8 @@ class ServingAgent:
                 stream=stream_llm,
                 thinking=thinking_enabled,
                 call_index=hot_calls,
-                thinking_budget_tokens=thinking_budget_tokens,
+                reasoning_effort=normalized_effort,
+                attachments=normalized_attachments,
             )
             timings["repair_ms"] = _ms(repair_started)
             hot_calls += repair_calls
@@ -549,6 +616,7 @@ class ServingAgent:
                 self._storage.graph,
                 profile=state.profile,
                 reasoning=final_reasoning,
+                attachments=normalized_attachments,
             )
             await _emit(
                 emit,
@@ -726,9 +794,11 @@ class ServingAgent:
         stream: bool = False,
         thinking: bool = False,
         call_index: int = 0,
-        thinking_budget_tokens: int | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        attachments: Sequence[Attachment] | None = None,
     ) -> tuple[str | None, int, str | None, str | None, dict[str, Any] | None]:
-        payload = {
+        attachment_list = list(attachments or [])
+        payload: dict[str, Any] = {
             "question": question,
             "draft_answer": draft,
             "verified_context_blocks": [
@@ -749,9 +819,14 @@ class ServingAgent:
             "failures": [failure.model_dump(mode="json") for failure in verification.hard_failures],
             "profile": profile_to_dict(state.profile),
         }
-        messages = [
+        if attachment_list:
+            payload["attachments"] = repair_attachment_payload(attachment_list)
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": get_prompt(_REPAIR_PROMPT).system},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            {
+                "role": "user",
+                "content": build_repair_user_content(payload, attachment_list),
+            },
         ]
         # The repair call returns JSON, never answer prose, so only its reasoning
         # may be streamed (and only when thinking diagnostics are enabled).
@@ -772,7 +847,8 @@ class ServingAgent:
                 prompt_version=_REPAIR_PROMPT,
                 json_mode=True,
                 max_output_tokens=self._settings.llm_max_output_tokens,
-                reasoning_budget_tokens=thinking_budget_tokens,
+                reasoning_effort=reasoning_effort,
+                cache=not bool(attachment_list),
                 stream=repair_stream,
                 on_delta=forwarder,
             )
@@ -1000,8 +1076,11 @@ def _initial_messages(
     question: str,
     retrieval: RetrievalResult,
     stm: STMService,
+    *,
+    max_tool_calls: int,
+    attachments: Sequence[Attachment] | None = None,
 ) -> list[dict[str, Any]]:
-    base = get_prompt(_SERVING_PROMPT).system
+    base = get_prompt(_SERVING_PROMPT).system.replace("{max_tool_calls}", str(max_tool_calls))
     stm_context = stm.format_context(state)
     if retrieval.blocks:
         rendered = render_context(retrieval.blocks)
@@ -1019,7 +1098,7 @@ def _initial_messages(
     )
     return [
         {"role": "system", "content": system_content},
-        {"role": "user", "content": question},
+        {"role": "user", "content": build_user_message_content(question, attachments)},
     ]
 
 

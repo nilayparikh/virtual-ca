@@ -9,6 +9,8 @@ import pytest
 
 from tests.unit.serving.helpers import (
     DIM,
+    build_serving_kb,
+    identify_serving_prompt,
     make_lexical_embeddings,
     make_serving_llm,
     make_settings,
@@ -68,6 +70,57 @@ async def test_virtual_ca_facade_learn_query_ask_session_stats(tmp_path: Path) -
     await app.close()
     # Injected storage is not closed by the facade; close it explicitly.
     storage.close()
+
+
+async def test_virtual_ca_thinking_level_resolution_and_validation(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="thinkinglevel")
+    calls: list[dict[str, Any]] = []
+    llm = make_serving_llm(settings, _handler, calls=calls)
+    app = VirtualCA(
+        settings,
+        storage=storage,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    try:
+        answer = await app.ask(
+            "What does section 15 allow?",
+            thinking_level="low",
+            max_tool_calls=3,
+        )
+        assert answer.trace["thinking_level"] == "low"
+        assert answer.trace["max_tool_calls"] == 3
+        assert "thinking_budget_tokens" not in answer.trace
+        assert answer.trace["reasoning_effort"] == settings.thinking_reasoning_effort("low")
+        serving_call = next(
+            call for call in calls if identify_serving_prompt(call) == "serving_agent_system_v1"
+        )
+        assert "reasoning_budget_tokens" not in serving_call
+        assert serving_call["reasoning_effort"] == settings.thinking_reasoning_effort("low")
+        assert serving_call["max_tokens"] == settings.llm_max_output_tokens
+        assert "at most 3 tool calls" in serving_call["messages"][0]["content"]
+
+        with pytest.raises(ValueError, match="cannot be combined"):
+            await app.ask(
+                "What does section 15 allow?",
+                thinking_level="low",
+                reasoning_effort="high",
+            )
+        with pytest.raises(ValueError, match="thinking_level"):
+            await app.ask(
+                "What does section 15 allow?",
+                thinking_level="bogus",  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            await app.ask(
+                "What does section 15 allow?",
+                reasoning_effort="bogus",  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="max_tool_calls"):
+            await app.ask("What does section 15 allow?", max_tool_calls=-1)
+    finally:
+        await app.close()
+        storage.close()
 
 
 async def test_virtual_ca_facade_export_import_roundtrip(tmp_path: Path) -> None:

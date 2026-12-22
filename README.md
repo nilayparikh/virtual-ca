@@ -30,9 +30,10 @@ next question — no retraining — with citations and deterministic verificatio
 - **All-local embedded storage** — ChromaDB (vectors), NetworkX (graph), SQLite FTS5 (keyword
   search) and SQLite sessions under `LOCAL_KB_DIR`. No database server, Docker, or separate serving
   process; the embeddings/LLM gateway is the only network dependency.
-- **Optional transports** — local web UI (`virtual-ca ui`, [docs/WEB_UI.md](docs/WEB_UI.md)) and
-  MCP Streamable HTTP server (`virtual-ca mcp`, [docs/MCP.md](docs/MCP.md)). Both are Serving-only
-  and bind loopback by default.
+- **Optional transports** — local web UI (`virtual-ca ui`, [docs/WEB_UI.md](docs/WEB_UI.md),
+  including Ask-mode text/image attachments for the vision-capable LLM) and MCP Streamable HTTP
+  server (`virtual-ca mcp`, [docs/MCP.md](docs/MCP.md)). Both are Serving-only and bind loopback
+  by default.
 - **KB export/import** — move a learned KB as a directory or `.zip` with no re-embedding. See
   [docs/KB_TRANSFER.md](docs/KB_TRANSFER.md).
 

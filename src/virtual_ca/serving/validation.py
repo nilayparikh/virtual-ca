@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from virtual_ca.config import THINKING_BUDGET_PRESETS
+from virtual_ca.config import REASONING_EFFORTS, THINKING_LEVELS, ReasoningEffort, ThinkingLevel
 
 MAX_MESSAGE_CHARS = 8000
 MAX_TOP_K = 50
@@ -44,13 +44,34 @@ def normalize_statute_code(value: str | None) -> str | None:
     return normalized
 
 
-def validate_thinking_budget(value: int | None) -> int | None:
-    """Validate an optional thinking-budget preset, raising ``ValueError`` otherwise."""
+def validate_thinking_level(value: str | None) -> ThinkingLevel | None:
+    """Validate an optional thinking level (low/mid/high), raising ``ValueError``."""
     if value is None:
         return None
-    if value not in THINKING_BUDGET_PRESETS:
-        allowed = ", ".join(str(preset) for preset in THINKING_BUDGET_PRESETS)
-        raise ValueError(f"thinking_budget_tokens must be one of: {allowed}")
+    normalized = value.strip().lower()
+    if normalized not in THINKING_LEVELS:
+        allowed = ", ".join(THINKING_LEVELS)
+        raise ValueError(f"thinking_level must be one of: {allowed}")
+    return normalized
+
+
+def validate_reasoning_effort(value: str | None) -> ReasoningEffort | None:
+    """Validate an optional gateway reasoning effort tier."""
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized not in REASONING_EFFORTS:
+        allowed = ", ".join(REASONING_EFFORTS)
+        raise ValueError(f"reasoning_effort must be one of: {allowed}")
+    return normalized
+
+
+def validate_max_tool_calls(value: int | None) -> int | None:
+    """Validate an optional non-negative max tool-call budget."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("max_tool_calls must be a non-negative integer")
     return value
 
 

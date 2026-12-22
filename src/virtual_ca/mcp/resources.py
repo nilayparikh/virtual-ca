@@ -71,10 +71,11 @@ def capabilities_payload(virtual_ca: VirtualCA, settings: Settings) -> dict[str,
         "tools": list(TOOL_NAMES),
         "resources": [*RESOURCE_URIS, *RESOURCE_TEMPLATES],
         "prompts": list(PROMPT_NAMES),
-        "limits": limits_payload(),
+        "limits": limits_payload(settings),
         "defaults": {
             "top_k": settings.default_query_top_k,
-            "thinking_budget_tokens": limits_payload()["default_thinking_budget_tokens"],
+            "thinking_level": settings.llm_thinking_level,
+            "max_tool_calls": settings.serving_max_tool_calls,
         },
     }
 

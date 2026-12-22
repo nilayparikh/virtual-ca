@@ -20,11 +20,7 @@ from pydantic import AfterValidator, Field, ValidationError, WithJsonSchema
 from virtual_ca import __version__
 from virtual_ca.app import VirtualCA
 from virtual_ca.clients.llm import LLMDisabledError, LLMError
-from virtual_ca.config import (
-    DEFAULT_THINKING_BUDGET_TOKENS,
-    THINKING_BUDGET_PRESETS,
-    Settings,
-)
+from virtual_ca.config import THINKING_LEVELS, Settings
 from virtual_ca.mcp import (
     BLOCK_CONTENT_CHARS,
     MAX_REQUEST_BODY_BYTES,
@@ -40,7 +36,7 @@ from virtual_ca.serving.validation import (
     normalize_statute_code,
     validate_non_blank,
     validate_session_id,
-    validate_thinking_budget,
+    validate_thinking_level,
 )
 
 logger = logging.getLogger(__name__)
@@ -129,8 +125,8 @@ def _to_act_arg(value: str) -> str:
     return normalized
 
 
-def _budget_arg(value: int | None) -> int | None:
-    return validate_thinking_budget(value)
+def _thinking_level_arg(value: str | None) -> str | None:
+    return validate_thinking_level(value)
 
 
 def validate_uid(value: str) -> str:
@@ -189,23 +185,31 @@ OptionalStatute = Annotated[
     Field(description="Optional statute filter such as ITA_2025 or ITR_2026."),
     AfterValidator(_optional_statute),
 ]
+MaxToolCalls = Annotated[
+    int | None,
+    Field(
+        ge=0,
+        description="Optional maximum tool calls in the answer reasoning loop (0 disables tools).",
+    ),
+]
 TopK = Annotated[
     int,
     Field(ge=1, le=MAX_TOP_K, description="Maximum number of blocks/results to return."),
 ]
-ThinkingBudget = Annotated[
-    int | None,
-    Field(description="Optional reasoning-budget preset for the answer hot path."),
+ThinkingLevel = Annotated[
+    str | None,
+    Field(description="Optional thinking level for the answer hot path."),
     WithJsonSchema(
         {
-            "type": ["integer", "null"],
-            "enum": [*THINKING_BUDGET_PRESETS, None],
+            "type": ["string", "null"],
+            "enum": [*THINKING_LEVELS, None],
             "description": (
-                "Optional reasoning-budget preset (default 65536). Never returns reasoning."
+                "Optional thinking level (low/mid/high) selecting the configured "
+                "gateway reasoning effort. Never returns reasoning."
             ),
         }
     ),
-    AfterValidator(_budget_arg),
+    AfterValidator(_thinking_level_arg),
 ]
 IncludeTrace = Annotated[
     bool,
@@ -388,15 +392,16 @@ def pack_summary(record: InfoPackRecord) -> dict[str, Any]:
     }
 
 
-def limits_payload() -> dict[str, Any]:
+def limits_payload(settings: Settings) -> dict[str, Any]:
     """Advertised MCP limits (shared by ``get_stats`` and ``capabilities``)."""
     return {
         "message_chars": MAX_MESSAGE_CHARS,
         "top_k_max": MAX_TOP_K,
         "block_content_chars": BLOCK_CONTENT_CHARS,
         "max_body_bytes": MAX_REQUEST_BODY_BYTES,
-        "thinking_budget_presets": list(THINKING_BUDGET_PRESETS),
-        "default_thinking_budget_tokens": DEFAULT_THINKING_BUDGET_TOKENS,
+        "thinking_levels": settings.thinking_level_options(),
+        "default_thinking_level": settings.llm_thinking_level,
+        "default_max_tool_calls": settings.serving_max_tool_calls,
     }
 
 
@@ -470,16 +475,15 @@ def register_tools(
         session_id: OptionalSessionId = None,
         top_k: TopK = default_top_k,
         statute_code: OptionalStatute = None,
-        thinking_budget_tokens: ThinkingBudget = DEFAULT_THINKING_BUDGET_TOKENS,
+        thinking_level: ThinkingLevel = None,
+        max_tool_calls: MaxToolCalls = None,
         include_trace: IncludeTrace = False,
     ) -> dict[str, Any]:
         """Answer a question with a verified, cited grounded answer."""
         if not effective_settings.llm_enabled:
             raise ToolError(LLM_DISABLED_MESSAGE)
-        budget = (
-            thinking_budget_tokens
-            if thinking_budget_tokens is not None
-            else DEFAULT_THINKING_BUDGET_TOKENS
+        selected_level, _effort = effective_settings.resolve_thinking_level(
+            validate_thinking_level(thinking_level)
         )
         lock: asyncio.Lock | None = None
         if session_id is not None:
@@ -491,7 +495,8 @@ def register_tools(
                     top_k=top_k,
                     statute_code=statute_code,
                     session_id=session_id,
-                    thinking_budget_tokens=budget,
+                    thinking_level=selected_level,
+                    max_tool_calls=max_tool_calls,
                 )
             except LLMDisabledError as exc:
                 raise ToolError(LLM_DISABLED_MESSAGE) from exc
@@ -770,7 +775,7 @@ def register_tools(
             },
             "stats": virtual_ca.stats(),
             "packs": [pack_summary(record) for record in virtual_ca.list_packs()],
-            "limits": limits_payload(),
+            "limits": limits_payload(effective_settings),
         }
 
     for name in TOOL_NAMES:

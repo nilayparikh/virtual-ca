@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
 from tests.unit.mcp.helpers import REASONING, build_mcp_kb, make_settings, make_vca
 from tests.unit.serving.helpers import lexical_vector, make_chunk
 from virtual_ca import __version__
-from virtual_ca.config import DEFAULT_THINKING_BUDGET_TOKENS, THINKING_BUDGET_PRESETS
+from virtual_ca.config import DEFAULT_THINKING_LEVEL
 from virtual_ca.mcp import BLOCK_CONTENT_CHARS
 from virtual_ca.mcp.prompts import GUIDE_MARKDOWN, PROMPT_NAMES, SERVER_INSTRUCTIONS
 from virtual_ca.mcp.resources import RESOURCE_TEMPLATES, RESOURCE_URIS
@@ -105,14 +105,16 @@ async def test_capabilities_resource(serving_kb: Any) -> None:
         assert payload["prompts"] == list(PROMPT_NAMES)
         assert payload["defaults"] == {
             "top_k": settings.default_query_top_k,
-            "thinking_budget_tokens": DEFAULT_THINKING_BUDGET_TOKENS,
+            "thinking_level": DEFAULT_THINKING_LEVEL,
+            "max_tool_calls": settings.serving_max_tool_calls,
         }
         limits = payload["limits"]
         assert limits["block_content_chars"] == BLOCK_CONTENT_CHARS
         assert limits["message_chars"] == MAX_MESSAGE_CHARS
         assert limits["top_k_max"] == MAX_TOP_K
-        assert limits["thinking_budget_presets"] == list(THINKING_BUDGET_PRESETS)
-        assert limits["default_thinking_budget_tokens"] == DEFAULT_THINKING_BUDGET_TOKENS
+        assert limits["thinking_levels"] == settings.thinking_level_options()
+        assert limits["default_thinking_level"] == settings.llm_thinking_level
+        assert limits["default_max_tool_calls"] == settings.serving_max_tool_calls
         text = json.dumps(payload)
         assert REASONING not in text
         assert "reasoning_content" not in text

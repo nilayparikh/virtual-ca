@@ -7,8 +7,9 @@
   <meta name="description" content="Virtual CA — local Indian Income Tax GraphRAG bench with streaming answers, citations, trace and session memory.">
   <title>Virtual CA — Chamber Ledger</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261221b">
-  <script type="module" src="/static/app.js?v=20261221b"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261222g">
+  <script src="/static/vendor/katex.min.js?v=20261222g"></script>
+  <script type="module" src="/static/app.js?v=20261222g"></script>
 </head>
 <body>
   <a class="skip-link" href="#composer-input">Skip to question input</a>
@@ -127,7 +128,7 @@
           <div id="empty-state" class="empty-state">
             <p class="eyebrow">Chamber ledger &middot; grounded serving</p>
             <h2>Ask the bench.</h2>
-            <p class="empty-copy">Answers are grounded in the local knowledge base and checked by a deterministic verifier. Every claim carries a <code>[UID]</code> citation; mapped prior-law stubs are disclosed rather than invented.</p>
+            <p class="empty-copy">Answers are grounded in the local knowledge base and checked by a deterministic verifier. Every claim carries a <code>[UID]</code> citation; mapped prior-law stubs are disclosed rather than invented. In Ask mode you can also attach plain-text or image documents for the turn.</p>
             <div class="empty-prompts" aria-label="Example questions">
               <button type="button" class="prompt-chip" data-prompt="What does section 15 allow under the new regime?">What does section 15 allow under the new regime?</button>
               <button type="button" class="prompt-chip" data-prompt="Which section of the Income-tax Act, 2025 maps to section 80C of the 1961 Act?">Which 2025 section maps to old section 80C?</button>
@@ -146,15 +147,17 @@
                 <option value="query">Query &mdash; context only</option>
               </select>
             </label>
-            <label class="inline-field" for="budget-select" title="Reasoning token budget for Ask mode (passed to the gateway as reasoning_budget_tokens). MAX equals the model context window.">
-              <span>Thinking budget</span>
+            <label class="inline-field" for="budget-select" title="Thinking level for Ask mode (gateway reasoning_effort tier only).">
+              <span>Thinking</span>
               <select id="budget-select">
-                <option value="65536">64K</option>
-                <option value="98304">96K</option>
-                <option value="131072">128K</option>
-                <option value="196608">192K</option>
-                <option value="262144">MAX (262,144)</option>
+                <option value="low" selected>Low</option>
+                <option value="mid">Mid</option>
+                <option value="high">High</option>
               </select>
+            </label>
+            <label class="inline-field narrow" for="max-tool-calls-input" title="Maximum tool calls in the Ask reasoning loop (0 disables tools). Blank uses SERVING_MAX_TOOL_CALLS.">
+              <span>Max tool calls</span>
+              <input id="max-tool-calls-input" type="number" min="0" step="1" placeholder="4" inputmode="numeric">
             </label>
             <label class="inline-field" for="statute-input">
               <span>Statute</span>
@@ -164,6 +167,12 @@
               <span>Top K</span>
               <input id="topk-input" type="number" min="1" max="50" step="1" placeholder="8" inputmode="numeric">
             </label>
+          </div>
+          <div id="attachment-bar" class="composer-attachments" hidden>
+            <button id="attach-btn" class="ghost-btn small attach-btn" type="button" aria-describedby="attachment-note">Attach files</button>
+            <span id="attachment-note" class="attachment-note" title="Plain text up to 20,000 characters each (40,000 total); PNG, JPEG, WebP or GIF up to 4 MB each (8 MB total).">Text or image documents &middot; Ask mode &middot; up to 4</span>
+            <input id="attachment-input" class="sr-only" type="file" multiple tabindex="-1" aria-hidden="true" accept=".txt,.md,.markdown,.csv,.tsv,.json,.log,.xml,.yaml,.yml,text/plain,text/markdown,text/csv,text/tab-separated-values,application/json,application/xml,application/yaml,image/png,image/jpeg,image/webp,image/gif">
+            <div id="attachment-list" class="attachment-list" role="list" aria-label="Attached documents"></div>
           </div>
           <div class="composer-row">
             <label class="sr-only" for="composer-input">Your question</label>

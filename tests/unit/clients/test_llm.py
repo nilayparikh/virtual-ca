@@ -423,50 +423,39 @@ async def test_argument_validation() -> None:
         await client.chat(MESSAGES, prompt_version=" ")
     with pytest.raises(ValueError, match="messages"):
         await client.chat([], prompt_version="test_v1")
-    with pytest.raises(ValueError, match="reasoning_budget_tokens"):
-        await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=0)
-    with pytest.raises(ValueError, match="reasoning_budget_tokens"):
-        await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=-5)
 
 
-async def test_reasoning_budget_payload_raises_max_tokens() -> None:
+async def test_reasoning_effort_payload_default_override_and_validation() -> None:
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["payload"] = json.loads(request.content)
         return httpx.Response(200, json=chat_response("ok"))
 
-    settings = make_settings(llm_max_output_tokens=256)
+    settings = make_settings(llm_max_output_tokens=256, llm_reasoning_effort="medium")
     client = make_client(settings, handler)
-    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
-    payload = captured["payload"]
-    assert payload["reasoning_budget_tokens"] == 65536
-    # Budget + output reserve fits comfortably inside the default 262,144 window.
-    assert payload["max_tokens"] == 65536 + 256
 
-    await client.chat(MESSAGES, prompt_version="test_v1")
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_effort=" LOW ")
+    assert captured["payload"]["reasoning_effort"] == "low"
     assert "reasoning_budget_tokens" not in captured["payload"]
     assert captured["payload"]["max_tokens"] == 256
 
+    await client.chat(
+        MESSAGES, prompt_version="test_v1", reasoning_effort="max", max_output_tokens=1024
+    )
+    assert captured["payload"]["reasoning_effort"] == "max"
+    assert "reasoning_budget_tokens" not in captured["payload"]
+    assert captured["payload"]["max_tokens"] == 1024
 
-async def test_reasoning_budget_clamps_max_tokens_to_context_window() -> None:
-    captured: dict[str, Any] = {}
+    await client.chat(MESSAGES, prompt_version="test_v1")
+    assert captured["payload"]["reasoning_effort"] == "medium"
+    assert captured["payload"]["max_tokens"] == 256
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["payload"] = json.loads(request.content)
-        return httpx.Response(200, json=chat_response("ok"))
-
-    settings = make_settings(llm_max_output_tokens=256, llm_context_window_tokens=12000)
-    client = make_client(settings, handler)
-    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
-    payload = captured["payload"]
-    assert payload["reasoning_budget_tokens"] == 65536
-    assert 256 < payload["max_tokens"] < 65536 + 256
-    # Leaves the safety margin inside the configured context window.
-    assert payload["max_tokens"] <= 12000 - 4096
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        await client.chat(MESSAGES, prompt_version="test_v1", reasoning_effort="bogus")
 
 
-async def test_reasoning_budget_participates_in_cache_key() -> None:
+async def test_reasoning_effort_participates_in_cache_key() -> None:
     calls: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -475,14 +464,12 @@ async def test_reasoning_budget_participates_in_cache_key() -> None:
 
     cache = FakeLLMCache()
     client = make_client(make_settings(), handler, cache=cache)
-    await client.chat(MESSAGES, prompt_version="test_v1")
-    await client.chat(MESSAGES, prompt_version="test_v1")
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_effort="low")
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_effort="low")
     assert len(calls) == 1
-    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
-    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=65536)
+    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_effort="high")
     assert len(calls) == 2
-    await client.chat(MESSAGES, prompt_version="test_v1", reasoning_budget_tokens=131072)
-    assert len(calls) == 3
+    assert "reasoning_budget_tokens" not in calls[0]
 
 
 async def test_concurrency_semaphore_limits_in_flight() -> None:

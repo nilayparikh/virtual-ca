@@ -25,7 +25,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -33,7 +34,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from virtual_ca import __version__
 from virtual_ca.app import VirtualCA
-from virtual_ca.config import DEFAULT_THINKING_BUDGET_TOKENS, THINKING_BUDGET_PRESETS
+from virtual_ca.serving.attachments import MAX_CHAT_BODY_BYTES
 from virtual_ca.serving.events import AgentEvent
 from virtual_ca.web.schemas import (
     MAX_MESSAGE_CHARS,
@@ -43,6 +44,7 @@ from virtual_ca.web.schemas import (
     SessionDeletedResponse,
     SessionResponse,
     StatsResponse,
+    ThinkingLevelOption,
     validate_session_id,
 )
 from virtual_ca.web.streaming import iter_sse_frames
@@ -216,12 +218,14 @@ def create_app(
     *,
     allow_thinking: bool | None = None,
     heartbeat_seconds: float = 15.0,
-    max_body_bytes: int = 64 * 1024,
+    max_body_bytes: int = MAX_CHAT_BODY_BYTES,
 ) -> FastAPI:
     """Build the FastAPI app for one :class:`VirtualCA` instance.
 
     ``allow_thinking`` defaults to ``settings.web_allow_thinking`` and gates the
     ephemeral ``thinking`` event channel in addition to the per-request toggle.
+    ``max_body_bytes`` defaults to the Ask-mode attachment body cap
+    (:data:`~virtual_ca.serving.attachments.MAX_CHAT_BODY_BYTES`).
     """
     settings = virtual_ca.settings
     thinking_allowed = settings.web_allow_thinking if allow_thinking is None else allow_thinking
@@ -247,6 +251,22 @@ def create_app(
     app.state.heartbeat_seconds = heartbeat_seconds
     app.state.session_locks = session_locks
     app.add_middleware(WebGuardMiddleware, max_body_bytes=max_body_bytes)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Never echo request values (attachment text/base64 could be sensitive
+        # or huge); return only location/type/message.
+        errors = [
+            {
+                "loc": list(error.get("loc", ())),
+                "msg": str(error.get("msg", "invalid value")),
+                "type": str(error.get("type", "value_error")),
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     # ------------------------------------------------------------ static UI
 
@@ -277,12 +297,15 @@ def create_app(
             llm_enabled=settings.llm_enabled,
             llm_model=settings.llm_model,
             thinking_allowed=thinking_allowed,
-            thinking_budget_presets=list(THINKING_BUDGET_PRESETS),
+            thinking_levels=[
+                ThinkingLevelOption(**option) for option in settings.thinking_level_options()
+            ],
             defaults={
                 "mode": "ask",
                 "stream": True,
                 "thinking": False,
-                "thinking_budget_tokens": DEFAULT_THINKING_BUDGET_TOKENS,
+                "thinking_level": settings.llm_thinking_level,
+                "max_tool_calls": settings.serving_max_tool_calls,
                 "top_k": settings.default_query_top_k,
                 "statute_code": None,
             },
@@ -351,11 +374,7 @@ def create_app(
                     virtual_ca, payload, session_id
                 )
             else:
-                thinking_budget = (
-                    payload.thinking_budget_tokens
-                    if payload.thinking_budget_tokens is not None
-                    else DEFAULT_THINKING_BUDGET_TOKENS
-                )
+                thinking_level = payload.thinking_level or settings.llm_thinking_level
                 source = virtual_ca.ask_stream(
                     payload.message,
                     top_k=payload.top_k,
@@ -363,7 +382,9 @@ def create_app(
                     session_id=session_id,
                     thinking=thinking,
                     stream=payload.stream,
-                    thinking_budget_tokens=thinking_budget,
+                    thinking_level=thinking_level,
+                    max_tool_calls=payload.max_tool_calls,
+                    attachments=payload.attachments,
                 )
             turn_id = f"turn-{uuid.uuid4().hex[:12]}"
             frames = iter_sse_frames(

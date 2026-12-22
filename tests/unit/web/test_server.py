@@ -127,22 +127,26 @@ def test_chat_request_defaults_and_normalization() -> None:
     assert request.thinking is False
     assert request.session_id is None
     assert request.top_k is None
+    assert request.max_tool_calls is None
     assert request.statute_code is None
-    assert request.thinking_budget_tokens is None
+    assert request.thinking_level is None
 
     normalized = ChatRequest(
         message="hi",
         session_id="  sess_1  ",
         statute_code=" ita_2025 ",
         top_k=50,
+        max_tool_calls=0,
         mode="query",
         stream=False,
         thinking=True,
-        thinking_budget_tokens=262144,
+        thinking_level=" HIGH ",
     )
     assert normalized.session_id == "sess_1"
     assert normalized.statute_code == "ITA_2025"
-    assert normalized.thinking_budget_tokens == 262144
+    assert normalized.thinking_level == "high"
+    assert normalized.max_tool_calls == 0
+    assert ChatRequest(message="hi", max_tool_calls=7).max_tool_calls == 7
 
     assert ChatRequest(message="hi", statute_code="   ").statute_code is None
     assert validate_session_id("abc-123_XYZ") == "abc-123_XYZ"
@@ -171,14 +175,16 @@ def test_chat_request_validation_errors() -> None:
     for bad_statute in ("bad code", "a/b", "S" * 33, "ita 2025"):
         with pytest.raises(ValidationError):
             ChatRequest(message="hi", statute_code=bad_statute)
-    for bad_budget in (0, -65536, 50000, 262145):
+    for bad_level in ("extreme", "max", 3):
         with pytest.raises(ValidationError):
-            ChatRequest(message="hi", thinking_budget_tokens=bad_budget)
-    for preset in (65536, 98304, 131072, 196608, 262144):
-        assert (
-            ChatRequest(message="hi", thinking_budget_tokens=preset).thinking_budget_tokens
-            == preset
-        )
+            ChatRequest(message="hi", thinking_level=bad_level)  # type: ignore[arg-type]
+    for bad_max_calls in (-1, "five", 1.5, True):
+        with pytest.raises(ValidationError):
+            ChatRequest(message="hi", max_tool_calls=bad_max_calls)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        ChatRequest(message="hi", thinking_level="high", thinking_budget_tokens=8192)  # type: ignore[call-arg]
+    for level in ("low", "mid", "high"):
+        assert ChatRequest(message="hi", thinking_level=level).thinking_level == level
 
 
 # -------------------------------------------------------------------- static
@@ -201,21 +207,31 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         # app.js/styles.css response is still cached by a browser.
         assert re.search(r'<script[^>]*\bsrc="/static/app\.js\?v=[^"]+"', index.text)
         assert re.search(r'<link[^>]*\bhref="/static/styles\.css\?v=[^"]+"', index.text)
-        # Text-size selector (5 levels, M default) and thinking-budget presets.
+        # Bundled local math renderer (KaTeX) — no CDN or external script.
+        assert re.search(r'<script[^>]*\bsrc="/static/vendor/katex\.min\.js\?v=[^"]+"', index.text)
+        assert "cdn" not in index.text.lower()
+        # Text-size selector (5 levels, M default) and thinking-level selector.
         assert index.text.count('class="text-size-btn"') == 5
         assert 'data-text-size="md"' in index.text
         for size in ("xs", "sm", "md", "lg", "xl"):
             assert f'data-text-size="{size}"' in index.text
         assert 'id="budget-select"' in index.text
-        for preset in ("65536", "98304", "131072", "196608", "262144"):
-            assert f'value="{preset}"' in index.text
-        assert "Thinking budget" in index.text
+        assert 'id="max-tool-calls-input"' in index.text
+        assert "Max tool calls" in index.text
+        for level in ("low", "mid", "high"):
+            assert f'value="{level}"' in index.text
+        assert "Thinking" in index.text
 
         script = client.get("/static/app.js")
         assert script.status_code == 200
         assert "javascript" in script.headers["content-type"]
         assert script.headers["cache-control"] == "no-cache"
         _assert_security_headers(script)
+        assert "thinking_levels" in script.text
+        assert "selectedThinkingLevel" in script.text
+        assert "max_tool_calls" in script.text
+        assert "max-tool-calls-input" in script.text
+        assert "thinking_budget_presets" not in script.text
         for unsafe in (
             "innerHTML",
             "outerHTML",
@@ -244,6 +260,24 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         assert ".md-table-wrap" in styles.text
         assert "table.md-table" in styles.text
         assert ".answer-content blockquote" in styles.text
+        # Safe LaTeX-to-MathML rendering via bundled KaTeX (no raw HTML/inline styles).
+        assert "renderMathToken" in script.text
+        assert "parseMathML" in script.text
+        assert "sanitizeMathNode" in script.text
+        assert "parseDisplayMathBlock" in script.text
+        assert "output: 'mathml'" in script.text
+        assert ".math-display" in styles.text
+        assert ".math-inline" in styles.text
+        assert ".math-source" in styles.text
+        katex = client.get("/static/vendor/katex.min.js")
+        assert katex.status_code == 200
+        assert "javascript" in katex.headers["content-type"]
+        assert katex.headers["cache-control"] == "no-cache"
+        _assert_security_headers(katex)
+        assert "katex" in katex.text[:200]
+        license_file = client.get("/static/vendor/katex.LICENSE")
+        assert license_file.status_code == 200
+        assert "MIT License" in license_file.text
         # Client-side response copy/download actions and thinking-block copy icon.
         for marker in (
             "copyTextToClipboard",
@@ -311,12 +345,17 @@ def test_capabilities_and_stats(serving_kb: Any) -> None:
             "llm_model": virtual_ca.settings.llm_model,
             "streaming": True,
             "thinking_allowed": False,
-            "thinking_budget_presets": [65536, 98304, 131072, 196608, 262144],
+            "thinking_levels": [
+                {"level": "low", "label": "Low", "reasoning_effort": "low"},
+                {"level": "mid", "label": "Mid", "reasoning_effort": "high"},
+                {"level": "high", "label": "High", "reasoning_effort": "max"},
+            ],
             "defaults": {
                 "mode": "ask",
                 "stream": True,
                 "thinking": False,
-                "thinking_budget_tokens": 65536,
+                "thinking_level": "low",
+                "max_tool_calls": 4,
                 "top_k": virtual_ca.settings.default_query_top_k,
                 "statute_code": None,
             },
@@ -354,6 +393,135 @@ def test_capabilities_thinking_gate_override(serving_kb: Any) -> None:
     with TestClient(app) as client:
         payload = client.get("/api/capabilities").json()
     assert payload["thinking_allowed"] is True
+
+
+def test_capabilities_and_ask_use_configured_thinking_levels(serving_kb: Any) -> None:
+    storage, _base_settings = serving_kb
+    settings = make_settings(
+        llm_thinking_level="low",
+        llm_thinking_low_effort="medium",
+        llm_thinking_mid_effort="high",
+    )
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return GOOD_ANSWER
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_streaming_serving_llm(settings, handler, calls=calls, reasoning=REASONING)
+    virtual_ca = VirtualCA(
+        settings,
+        storage=storage,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    app = create_app(virtual_ca, heartbeat_seconds=0.0)
+    with TestClient(app) as client:
+        caps = client.get("/api/capabilities").json()
+        assert caps["defaults"]["thinking_level"] == "low"
+        assert caps["thinking_levels"] == [
+            {"level": "low", "label": "Low", "reasoning_effort": "medium"},
+            {"level": "mid", "label": "Mid", "reasoning_effort": "high"},
+            {"level": "high", "label": "High", "reasoning_effort": "max"},
+        ]
+        assert caps["limits"]["context_window_tokens"] == 262144
+
+        response = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-custom-thinking",
+            },
+        )
+        assert response.status_code == 200
+        events = _sse_events(response.text)
+        answer = events[-1]["data"]["answer"]
+        assert answer["trace"]["thinking_level"] == "low"
+        assert answer["trace"]["reasoning_effort"] == "medium"
+        assert "thinking_budget_tokens" not in answer["trace"]
+        assert calls[0]["reasoning_effort"] == "medium"
+        assert "reasoning_budget_tokens" not in calls[0]
+        assert calls[0]["max_tokens"] == settings.llm_max_output_tokens
+    assert app.state.session_locks == {}
+
+
+def test_capabilities_and_ask_use_configured_max_tool_calls(serving_kb: Any) -> None:
+    storage, _base_settings = serving_kb
+    settings = make_settings(serving_max_tool_calls=7)
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return GOOD_ANSWER
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_streaming_serving_llm(settings, handler, calls=calls, reasoning=REASONING)
+    virtual_ca = VirtualCA(
+        settings,
+        storage=storage,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    app = create_app(virtual_ca, heartbeat_seconds=0.0)
+    with TestClient(app) as client:
+        caps = client.get("/api/capabilities").json()
+        assert caps["defaults"]["max_tool_calls"] == 7
+
+        default_response = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-maxtools-default",
+            },
+        )
+        default_events = _sse_events(default_response.text)
+        default_answer = default_events[-1]["data"]["answer"]
+        assert default_answer["trace"]["max_tool_calls"] == 7
+        default_serving = next(
+            c for c in calls if identify_serving_prompt(c) == "serving_agent_system_v1"
+        )
+        assert "at most 7 tool calls" in default_serving["messages"][0]["content"]
+
+        calls.clear()
+        explicit_response = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-maxtools-explicit",
+                "max_tool_calls": 2,
+            },
+        )
+        explicit_events = _sse_events(explicit_response.text)
+        explicit_answer = explicit_events[-1]["data"]["answer"]
+        assert explicit_answer["trace"]["max_tool_calls"] == 2
+        explicit_serving = next(
+            c for c in calls if identify_serving_prompt(c) == "serving_agent_system_v1"
+        )
+        assert "at most 2 tool calls" in explicit_serving["messages"][0]["content"]
+
+        calls.clear()
+        disabled_response = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-maxtools-disabled",
+                "max_tool_calls": 0,
+            },
+        )
+        disabled_events = _sse_events(disabled_response.text)
+        disabled_answer = disabled_events[-1]["data"]["answer"]
+        assert disabled_answer["trace"]["max_tool_calls"] == 0
+        disabled_serving = next(
+            c for c in calls if identify_serving_prompt(c) == "serving_agent_system_v1"
+        )
+        assert "at most 0 tool calls" in disabled_serving["messages"][0]["content"]
+        assert "tools" not in disabled_serving
+    assert app.state.session_locks == {}
 
 
 def test_capabilities_llm_disabled_setting(serving_kb: Any) -> None:
@@ -650,7 +818,7 @@ def test_chat_ask_stream_false_omits_live_deltas(serving_kb: Any) -> None:
             assert REASONING not in json.dumps(event)
 
 
-def test_chat_ask_thinking_budget_default_and_override(serving_kb: Any) -> None:
+def test_chat_ask_thinking_level_default_and_override(serving_kb: Any) -> None:
     storage, _base_settings = serving_kb
     settings = make_settings()
     calls: list[dict[str, Any]] = []
@@ -682,9 +850,13 @@ def test_chat_ask_thinking_budget_default_and_override(serving_kb: Any) -> None:
         )
         assert default_response.status_code == 200
         default_events = _sse_events(default_response.text)
-        assert default_events[0]["data"]["thinking_budget_tokens"] == 65536
+        assert "thinking_budget_tokens" not in default_events[0]["data"]
+        assert default_events[0]["data"]["thinking_level"] == "low"
+        assert default_events[0]["data"]["reasoning_effort"] == "low"
         default_answer = default_events[-1]["data"]["answer"]
-        assert default_answer["trace"]["thinking_budget_tokens"] == 65536
+        assert "thinking_budget_tokens" not in default_answer["trace"]
+        assert default_answer["trace"]["thinking_level"] == "low"
+        assert default_answer["trace"]["reasoning_effort"] == "low"
         assert default_answer["trace"]["model"] == settings.llm_model
         assert default_answer["trace"]["usage"] == {
             "prompt_tokens": 40,
@@ -696,10 +868,12 @@ def test_chat_ask_thinking_budget_default_and_override(serving_kb: Any) -> None:
             "updater_llm_calls": 1,
         }
         assert identify_serving_prompt(calls[0]) == "serving_agent_system_v1"
-        assert calls[0]["reasoning_budget_tokens"] == 65536
-        assert calls[0]["max_tokens"] == 65536 + settings.llm_max_output_tokens
+        assert "reasoning_budget_tokens" not in calls[0]
+        assert calls[0]["reasoning_effort"] == "low"
+        assert calls[0]["max_tokens"] == settings.llm_max_output_tokens
         assert identify_serving_prompt(calls[1]) == "session_updater_v1"
         assert "reasoning_budget_tokens" not in calls[1]
+        assert calls[1]["reasoning_effort"] == "low"
 
         explicit_response = client.post(
             "/api/chat/stream",
@@ -707,20 +881,26 @@ def test_chat_ask_thinking_budget_default_and_override(serving_kb: Any) -> None:
                 "message": "What deduction does section 15 allow?",
                 "session_id": "web-budget-explicit",
                 "thinking": True,
-                "thinking_budget_tokens": 131072,
+                "thinking_level": "high",
             },
         )
         assert explicit_response.status_code == 200
         explicit_events = _sse_events(explicit_response.text)
-        assert explicit_events[0]["data"]["thinking_budget_tokens"] == 131072
+        assert "thinking_budget_tokens" not in explicit_events[0]["data"]
+        assert explicit_events[0]["data"]["thinking_level"] == "high"
+        assert explicit_events[0]["data"]["reasoning_effort"] == "max"
         explicit_answer = explicit_events[-1]["data"]["answer"]
-        assert explicit_answer["trace"]["thinking_budget_tokens"] == 131072
+        assert "thinking_budget_tokens" not in explicit_answer["trace"]
+        assert explicit_answer["trace"]["thinking_level"] == "high"
+        assert explicit_answer["trace"]["reasoning_effort"] == "max"
         assert explicit_answer["trace"]["usage"]["total_tokens"] == 60
         assert identify_serving_prompt(calls[2]) == "serving_agent_system_v1"
-        assert calls[2]["reasoning_budget_tokens"] == 131072
-        assert calls[2]["max_tokens"] == 131072 + settings.llm_max_output_tokens
+        assert "reasoning_budget_tokens" not in calls[2]
+        assert calls[2]["reasoning_effort"] == "max"
+        assert calls[2]["max_tokens"] == settings.llm_max_output_tokens
         assert identify_serving_prompt(calls[3]) == "session_updater_v1"
         assert "reasoning_budget_tokens" not in calls[3]
+        assert calls[3]["reasoning_effort"] == "low"
     assert app.state.session_locks == {}
 
 
@@ -734,8 +914,11 @@ def test_chat_validation_rejects_bad_payloads(serving_kb: Any) -> None:
             {"message": "hi", "top_k": 0},
             {"message": "hi", "top_k": 99},
             {"message": "hi", "session_id": "bad id"},
-            {"message": "hi", "thinking_budget_tokens": 50000},
-            {"message": "hi", "thinking_budget_tokens": 0},
+            {"message": "hi", "thinking_level": "extreme"},
+            {"message": "hi", "thinking_level": 1},
+            {"message": "hi", "max_tool_calls": -1},
+            {"message": "hi", "max_tool_calls": "two"},
+            {"message": "hi", "thinking_budget_tokens": 8192},
             {"message": "hi", "unexpected": True},
             {"message": "x" * (MAX_MESSAGE_CHARS + 1)},
         ):

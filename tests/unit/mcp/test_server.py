@@ -22,7 +22,7 @@ from tests.unit.mcp.helpers import (
     make_vca,
 )
 from virtual_ca import __version__
-from virtual_ca.config import DEFAULT_THINKING_BUDGET_TOKENS
+from virtual_ca.config import DEFAULT_THINKING_EFFORTS, DEFAULT_THINKING_LEVEL
 from virtual_ca.mcp import MAX_REQUEST_BODY_BYTES, MCP_PATH
 from virtual_ca.mcp.prompts import PROMPT_NAMES, SERVER_INSTRUCTIONS
 from virtual_ca.mcp.resources import RESOURCE_TEMPLATES, RESOURCE_URIS
@@ -221,7 +221,8 @@ async def test_sdk_client_roundtrip_tools_resources_prompts(serving_kb: Any) -> 
             assert REASONING not in serialized_answer
             assert "reasoning_content" not in serialized_answer.lower()
             assert len(calls) == 2
-            assert calls[0]["reasoning_budget_tokens"] == DEFAULT_THINKING_BUDGET_TOKENS
+            assert "reasoning_budget_tokens" not in calls[0]
+            assert calls[0]["reasoning_effort"] == DEFAULT_THINKING_EFFORTS[DEFAULT_THINKING_LEVEL]
 
             fetched = await session.call_tool("get_session", {"session_id": session_id})
             assert fetched.is_error is False

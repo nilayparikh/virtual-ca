@@ -146,7 +146,8 @@ Arguments (strict; same limits as web `ChatRequest`):
 | `session_id` | string, optional | `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; when supplied the session is loaded/created and STM is persisted; omitted = ephemeral (`session_id=null`, no STM write) |
 | `top_k` | integer, optional | 1–50; default `DEFAULT_QUERY_TOP_K` (8) |
 | `statute_code` | string, optional | normalized `[A-Z0-9][A-Z0-9_-]{0,31}` |
-| `thinking_budget_tokens` | integer, optional | one of `65536`, `98304`, `131072`, `196608`, `262144`; default `65536`; forwarded to the gateway as `reasoning_budget_tokens` for answer/repair calls only (never the session updater); reasoning is never returned |
+| `thinking_level` | string, optional | `low`, `mid` or `high`; default `LLM_THINKING_LEVEL` (`low`); resolved server-side to the configured gateway `reasoning_effort` for answer/repair calls only (never the session updater); reasoning is never returned |
+| `max_tool_calls` | integer, optional | `>= 0`; max tool calls in the answer reasoning loop (`0` disables tools); omitted uses `SERVING_MAX_TOOL_CALLS` (default `4`) |
 | `include_trace` | boolean, optional | default `false`; includes the existing `Answer.trace` (no reasoning text) |
 
 Result:
@@ -300,7 +301,7 @@ normally so the client can report it.
   (`{"type": "streamable-http", "path": "/mcp", "stateless": true, "json_response": true}`), `stats`
   (same object as `VirtualCA.stats()`), `packs` summaries and `limits`
   (`message_chars`, `top_k_max`, `block_content_chars`, `max_body_bytes`,
-  `thinking_budget_presets`, `default_thinking_budget_tokens`).
+  `thinking_levels`, `default_thinking_level`, `default_max_tool_calls`).
 
 ## Resources (8)
 
@@ -373,7 +374,8 @@ prompt inventory stays unchanged at six.
   loopback browser origins are rejected by the SDK allowlist.
 - **Request limits:** 256 KiB request body (`413` before parsing); `question`/`query` 1–8,000
   non-blank chars; `top_k` 1–50; strict session/statute patterns; `uid`/`section` ≤128 chars;
-  `filters` strict keys only; `include` enum only; `thinking_budget_tokens` presets only.
+  `filters` strict keys only; `include` enum only; `thinking_level` enum (`low`/`mid`/`high`) only;
+  `max_tool_calls` integer `>= 0` only.
 - **Headers:** every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 - **Errors:** validation failures are SDK/Pydantic tool errors (`isError=true`); anticipated
@@ -404,7 +406,7 @@ concurrent `ask` turns on the same `session_id`.
 | HTTP `413` | Request body exceeded 256 KiB; send smaller payloads. |
 | `ask` returns `LLM is disabled ...` | Server started with `LLM_ENABLED=false`; use `query_context`, `hybrid_search`, `get_chunk` or `resolve_mapping`, or enable the LLM. |
 | `session is already processing a turn` | Another `ask` is in flight for that `session_id`; wait, use a different session, or omit `session_id` for one-off calls. |
-| Long `ask` timeouts | `ask` runs the same bounded Serving loop (answer + optional repair + session update) as CLI/web; increase the client timeout for slow reasoning budgets (default `65536` tokens) or use `query_context`. |
+| Long `ask` timeouts | `ask` runs the same bounded Serving loop (answer + optional repair + session update) as CLI/web; use a lower `thinking_level` (`low`/`mid`), a lower `max_tool_calls`, increase the client timeout, or use `query_context`. |
 | `421`/bind failure on startup | Port in use (`exit 1`) or non-loopback host without `--allow-remote` (`exit 2`). |
 | Results look stale or KB is locked | Stop `virtual-ca ui`/`mcp` before CLI learning/pack/export/import; do not run both servers on the same `LOCAL_KB_DIR`. |
 

@@ -17,9 +17,13 @@ Set the endpoints to your own OpenAI-compatible gateway:
 | `EMBEDDING_API_KEY` | _(secret)_ | Gateway key: `Authorization: Bearer <key>`; never commit |
 | `LLM_BASE_URL` | `https://your-gateway.example/v1` | Your OpenAI-compatible chat base URL |
 | `LLM_MODEL` | `local-llm` | Learning + Serving reasoning model |
-| `LLM_CONTEXT_WINDOW_TOKENS` | `262144` | Model context window (prompt + completion incl. reasoning); sizes `max_tokens` for thinking-budget presets |
+| `LLM_CONTEXT_WINDOW_TOKENS` | `262144` | Model context window (e.g. 64K–256K; prompt + completion incl. reasoning); independent of thinking depth, which is controlled only by `reasoning_effort` |
+| `LLM_THINKING_LEVEL` | `low` | Default thinking level for Ask mode: `low`, `mid` or `high` |
+| `LLM_THINKING_LOW_EFFORT` / `LLM_THINKING_MID_EFFORT` / `LLM_THINKING_HIGH_EFFORT` | `low` / `high` / `max` | Gateway `reasoning_effort` tier per thinking level (no token-count hard cap) |
+| `LLM_REASONING_EFFORT` | `low` | Default `reasoning_effort` for calls without a level (learning, session updater); blank keeps the gateway/model default |
 | `LLM_API_KEY` | _(blank)_ | Optional override; falls back to `EMBEDDING_API_KEY` |
 | `LLM_MAX_CALLS_PER_DOC` | `1500` | Learning call budget guard (scales with sections + tables) |
+| `SERVING_MAX_TOOL_CALLS` | `4` | Max tool calls in the Ask reasoning loop (`0` disables tools); overridable per turn via Web UI / API / MCP `max_tool_calls` or CLI `--max-tool-calls` |
 | `LEARN_LLM_MODE` | `auto` | Default learning mode: `auto` / `off` / `full` |
 | `STM_MAX_TURNS` / `STM_SUMMARY_TRIGGER` | `8` / `12` | Session buffer size / rolling summary trigger |
 | `STM_DB_PATH` / `STM_TTL_HOURS` | `./.local_kb/sessions.db` / `72` | SQLite session store / expiry |

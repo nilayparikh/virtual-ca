@@ -50,20 +50,37 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   `[web]`) and MCP server (`virtual-ca mcp`, `[mcp]`) are additive Serving-only in-process
   transports over the same KB, loopback by default. Run only one serving transport per
   `LOCAL_KB_DIR`.
-- **Verification snapshot (2026-12-22):** **683 passed, 3 live-skipped** (live gateway tests gated on
+- **Verification snapshot (2026-12-22):** **713 passed, 3 live-skipped** (live gateway tests gated on
   `VIRTUAL_CA_LIVE=1`); coverage **90%**; `ruff check .`, `ruff format --check .` and strict `mypy`
   clean; golden eval **all 17 gates pass** (synthetic Hit@8 1.000, reference 0.963, gov rules/forms/
   schedules 1.000). Full suite requires `".[dev,web,mcp]"`. `scripts/integration_check.py` passes
   including optional MCP SDK smoke and live streaming checks.
+- **Ask-mode web attachments (text + image):** `POST /api/chat/stream` accepts optional ephemeral
+  `ChatRequest.attachments` (Ask mode only; Query rejects). Shared validation in
+  `serving/attachments.py`: ≤4 files; text 20,000 chars each / 40,000 total (allowed plain-text
+  media types); images raw-base64 PNG/JPEG/WebP/GIF with magic-byte check, 4 MiB decoded each /
+  8 MiB total; sanitized basenames. Text is delimited as untrusted user data; images become
+  OpenAI-compatible `image_url` data URLs for the vision-capable `local-llm`; those serving/repair
+  calls bypass the LLM cache; only metadata (`name`/`kind`/`media_type`/`bytes`) appears in
+  events/trace; content never enters STM, logs, errors or KB exports. Local UI has attach button,
+  drag/drop, paste, chips and user-bubble pills (Ask only). Verifier lets text attachments extend
+  the plaintext-mention pool, tolerates unchecked mentions when an image is attached, and accepts
+  attachment-grounded answers without KB citations with warnings; strict `[uid]`, mapping and
+  stub rules stay mandatory for KB blocks.
 - **Prompt inventory: 6 total** — 3 learning (`table_classifier_v1` batched ≤10, `table_facts_v1`,
   unified `section_enricher_v1`) + 3 serving (`serving_agent_system_v1`, `session_updater_v1`,
-  `answer_repair_v1`). No new internal prompts for UI/MCP/packs. `structure_repair_v1` deferred
-  behind golden eval gate (Hit@8 ≥ 0.90; deterministic pipeline already exceeds it).
+  `answer_repair_v1`). No new internal prompts for UI/MCP/packs/attachments (serving + repair
+  prompt text gained Ask-mode attachment rules and the serving prompt interpolates the configured
+  `max_tool_calls` budget). `structure_repair_v1` deferred behind golden eval
+  gate (Hit@8 ≥ 0.90; deterministic pipeline already exceeds it).
 - **Live local KB (`.local_kb`, git-ignored):** 3 documents committed (normalized proprietary
   bundle → bare Act 2025 → Rules 2026) — 13,909 chunks = vectors, 15,836 nodes, 20,487 edges,
   659 `MAPS_FROM` edges. Rules `--llm auto` run: 2,169 accepted / 357 rejected / 26 review
   (383-item queue). Model aliases: `local-embeddings` (Qwen3 Embedding 4B, 2,560 dims) and
-  `local-llm` (393,216 context, function calling/reasoning/structured output).
+  `local-llm` (Mistral 5 Nano Preview / NemoChonk-Nano-95B-A7B via the Basalt GoModel gateway,
+  reasoning-capable; native `reasoning_effort` tiers low/high/max, gateway also accepts
+  none/medium; no reasoning_budget_tokens cap is used; gateway metadata reports 393,216 context
+  though the HF card lists 1M).
 - `.env` exists locally (git-ignored) with the configured gateway key (`EMBEDDING_API_KEY`).
 - `custom/agents/anythingllm/` is a copy-only AnythingLLM custom skill package (not runtime code);
   it consumes the local MCP server and has its own README/INSTALL/smoke test. The skills retrieve
@@ -81,8 +98,9 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   `mcp` (official MCP Python SDK v2 `mcp>=2.3,<3`). CI installs `".[dev,web,mcp]"`. A missing
   `[mcp]` extra makes the MCP unit suite fail at import and the integration smoke skip; `ui`/`mcp`
   print lazy install hints when their extra is missing.
-- Node.js is NOT required: frontend is plain static files; optional syntax check can copy
-  `web/static/app.js` to a temp `.mjs` and run `node --check`.
+- Node.js is NOT required: frontend is plain static files plus locally vendored
+  `web/static/vendor/katex.min.js`; optional syntax check can copy `web/static/app.js` to a temp
+  `.mjs` and run `node --check`.
 
 ## Commands
 
@@ -126,8 +144,8 @@ virtual-ca/
 │   ├── documents/           # loader.py, formats.py, furniture.py, tables.py, segmentation.py, normalize.py, mapping_tables.py
 │   ├── learning/            # agent.py, extractors.py, chunks.py, committer.py, proposals.py, enrichment.py, validator.py
 │   ├── packs/               # models.py, paths.py, loader.py, unitizer.py, builder.py, agent.py
-│   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py, verifier.py, context.py, agent.py, events.py, validation.py
-│   ├── web/                 # __init__.py, schemas.py, streaming.py, server.py, runner.py, static/{index.html,styles.css,app.js,favicon.svg}
+│   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py, verifier.py, context.py, agent.py, events.py, validation.py, attachments.py
+│   ├── web/                 # __init__.py, schemas.py, streaming.py, server.py, runner.py, static/{index.html,styles.css,app.js,favicon.svg,vendor/katex.min.js}
 │   ├── mcp/                 # __init__.py, prompts.py, tools.py, resources.py, server.py, runner.py
 │   └── storage/             # protocols.py, factory.py, local/{chroma,networkx,sqlite_db,fts,packs,registry,ledger,llm_cache,sessions,transfer}.py
 └── tests/
@@ -156,10 +174,23 @@ virtual-ca/
   `(model, prompt_version, request)`. Never cache/replay `finish_reason=length`. Max output budget
   `4096` by default. Learning budget `LLM_MAX_CALLS_PER_DOC=1500`
   (`effective = max(cap, sections + tables + 50)`). Default `LEARN_LLM_MODE=auto`.
-- Context/thinking: `LLM_CONTEXT_WINDOW_TOKENS=262144`; `THINKING_BUDGET_PRESETS=(65536, 98304,
-  131072, 196608, 262144)` with default `65536`; mapped to gateway `reasoning_budget_tokens` for the
-  answer hot path + repair, never the session updater. `max_tokens = budget + output reserve`,
-  clamped under context window with conservative prompt estimate + 4,096 margin.
+- Context/thinking (independent): `LLM_CONTEXT_WINDOW_TOKENS=262144` (context 64K–256K; no
+  reasoning token cap). Thinking levels `low/mid/high` via `LLM_THINKING_LEVEL=low` (default)
+  map only to gateway `reasoning_effort`: `LLM_THINKING_LOW_EFFORT=low`,
+  `LLM_THINKING_MID_EFFORT=high`, `LLM_THINKING_HIGH_EFFORT=max` (all env-configurable; no
+  `LLM_THINKING_*_TOKENS`, no `reasoning_budget_tokens` sent). Served Ask calls forward
+  `reasoning_effort` for answer hot path + repair, never the session updater; `max_tokens`
+  remains the normal output reserve (`LLM_MAX_OUTPUT_TOKENS`). `LLM_REASONING_EFFORT=low`
+  (default) applies to unbudgeted learning/updater calls; blank restores the gateway/model
+  default. `LLMClient.chat` accepts optional `reasoning_effort`; Web/MCP requests use
+  `thinking_level` (`low|mid|high`) and capabilities advertise `thinking_levels` (`level`,
+  `label`, `reasoning_effort`) + `defaults.thinking_level`.
+- Max tool calls: `SERVING_MAX_TOOL_CALLS=4` (`0` disables tools) is the server default,
+  overridable per turn via optional `max_tool_calls` in `VirtualCA`/`ServingAgent`, Web
+  `ChatRequest` + UI, MCP `ask`, or CLI `ask`/`chat --max-tool-calls`; the serving prompt
+  interpolates the effective budget and trace/answering stage expose `max_tool_calls`.
+  Web capabilities advertise `defaults.max_tool_calls`; MCP limits advertise
+  `default_max_tool_calls` and capabilities defaults include `max_tool_calls`.
 - STM: `STM_MAX_TURNS=8`, `STM_SUMMARY_TRIGGER=12`, `STM_DB_PATH=./.local_kb/sessions.db`,
   `STM_TTL_HOURS=72`.
 - Web UI: `WEB_HOST=127.0.0.1`, `WEB_PORT=8000`, `WEB_ALLOW_THINKING=false`; flags `--host`,
@@ -189,7 +220,8 @@ virtual-ca/
   heading), `table_facts_v1` (rate/slab/compliance/form tables), unified `section_enricher_v1`
   (one structured call per section: contextual header + applicability + concepts + implicit links +
   summary + evidence). Serving — `serving_agent_system_v1` (reference resolution + planning + tool
-  choice + grounded answer; tool loop ≤ `SERVING_MAX_TOOL_CALLS=4`, 1–2 calls typical),
+  choice + grounded answer; tool loop ≤ `SERVING_MAX_TOOL_CALLS`, default `4`, prompt budget
+  interpolated, 1–2 calls typical),
   `session_updater_v1` (single post-turn call: profile slot deltas + rolling summary),
   `answer_repair_v1` (only after a hard deterministic verifier failure, once). No separate
   planner/resolver/slot prompts, no `faq`/`concept_note`; `structure_repair_v1` deferred.
@@ -301,8 +333,14 @@ virtual-ca/
   renders plain text only. `/` and `/static/*` use `Cache-Control: no-cache` (ETag) + versioned
   asset URLs; `/api/*` `no-store`. Strict CSP with no inline script/style/handlers; model/document
   text rendered via DOM text nodes + safe markdown (GFM tables, blockquotes, nested lists, etc.);
+  LaTeX math (`\[...\]`, `$$...$$`, `\(...\)`, `$...$`) rendered via bundled local KaTeX to
+  sanitized MathML (MathML allowlist, no inline styles; raw TeX fallback on parse errors);
   copy/download actions client-side only, hidden until finalized; thinking-block copy per block.
-  No CORS; mismatched Origin on mutating `/api/` → 403; per-session 409 lock; 64 KiB body limit;
+  Ask-mode text/image attachments (see Current state) are inline JSON on `ChatRequest.attachments`
+  (≤4; Query rejected 422), validated in schema + agent boundary, sent as delimited text + image
+  `image_url` data URLs, cache-bypassed, metadata-only in events/trace, never persisted; sanitized
+  422 details omit inputs. No CORS; mismatched Origin on mutating `/api/` → 403; per-session 409
+  lock; request body default 16 MiB (`max_body_bytes` for attachment base64; still 413 over cap);
   generic 500; Serving-only v1 (no learn/pack/export/import/review mutations).
 - **MCP server (optional `[mcp]`):** stateless JSON Streamable HTTP app at `/mcp` (default
   `127.0.0.1:8001`) plus `GET /` index; Serving-only/read-only: exactly 10 tools (`ask`,
@@ -312,7 +350,7 @@ virtual-ca/
   instructions; 6 internal prompts unchanged. Strict args (`extra="forbid"`), tool blocks capped
   1,600 chars with `content_truncated` + provenance/pack fields, full hydrated text only via
   `virtualca://chunks/{uid}`. `ask` is the only tool calling internal LLM (exact LLM-disabled
-  error, optional thinking-budget preset cap); never exposes reasoning. Per-session asyncio turn
+  error, optional thinking-level `reasoning_effort`); never exposes reasoning. Per-session asyncio turn
   locks (`session is already processing a turn`); sanitized `ToolError`s; 256 KiB body limit;
   SDK DNS-rebinding allowlist (`MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS` optional for remote;
   wildcard remote bind without allowlist disables SDK check with warning), 421 Host/403 Origin/413
@@ -333,7 +371,15 @@ virtual-ca/
   before forced reconcile/delete.
 - Verifier: loaded rule/form chunks override stale graph stub flags; genuine unloaded stubs still
   need disclosure; stub identifiers mentioned verbatim in loaded context text do not trigger
-  missing-stub-disclosure.
+  missing-stub-disclosure. Ask-mode attachments: text attachment content joins the verbatim
+  mention pool; image attachment presence tolerates unchecked plaintext mentions with a warning;
+  attachment-grounded answers without citations pass groundedness with a warning (strict `[uid]`,
+  mapping-status and stub disclosure still apply to KB citations).
+- Attachment validation/security: reject data-URL image content (must be raw base64), verify magic
+  bytes match `media_type`, bound count/chars/decoded bytes, sanitize display names; never echo
+  attachment content in 422 details (custom `RequestValidationError` handler keeps only
+  `loc`/`msg`/`type`); disable LLM cache for attachment serving/repair calls; keep attachment
+  content out of STM/events/traces/logs/exports; keep UI asset `?v=` bumped when changing files.
 - Never cache/replay truncated (`finish_reason=length`) LLM responses; repair uses the configured
   output budget and returns a warning + best-effort draft on invalid/truncated repair JSON.
 - `resolve_mapping` normalizes clause/subsection suffixes (`202(1)`, `10(10D)`) and child UIDs
@@ -372,11 +418,14 @@ virtual-ca/
   Small-to-Big hydration, soft applicability boost, STM slots/override/working-memory/rolling
   summary/isolation/TTL, hot path ≤2 calls; SSE delta/reasoning separation/fragmented tool args/
   malformed frames/pre-stream retry/mid-stream failure/empty-content reset/cache parity/non-SSE
-  fallback; `ask_stream` event order/parity/thinking gate/cancellation; thinking budget payload/
-  clamp/cache keys/agent forwarding/trace totals; FastAPI capabilities/stats/session CRUD/query/ask
-  SSE/validation limits/Origin guard/409/500/CSP/text-size/budget markup; CLI parser/gates/lazy
-  hints/runner paths; MCP SDK round-trip/tools/resources/prompts/session locks/LLM-disabled error/
-  content cap/full chunk/no reasoning/transport security/runner.
+  fallback; `ask_stream` event order/parity/thinking gate/cancellation; thinking-level/effort payload/
+  cache keys/agent forwarding/trace totals; Ask-mode attachments (text/image validation,
+  magic-byte checks, limits, multimodal message parts, cache bypass, metadata-only trace, no
+  content in STM/422, attachment-aware verifier/repair); FastAPI capabilities/stats/session
+  CRUD/query/ask SSE/validation limits/Origin guard/409/500/CSP/text-size/thinking-level +
+  max-tool-calls markup; CLI parser/gates/lazy hints/runner paths; MCP SDK
+  round-trip/tools/resources/prompts/session locks/LLM-disabled error/content cap/full chunk/
+  no reasoning/transport security/runner.
 - Mark external-service tests `@pytest.mark.integration`; live gateway calls also
   `@pytest.mark.live` and gated on `VIRTUAL_CA_LIVE=1`; never bake real keys into tests.
 - Golden eval release gate: Hit@8 ≥ 0.90; reference-bundle regression expects 536/536 mapping

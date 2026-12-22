@@ -33,25 +33,47 @@ responses remain `no-store`. An already-open tab just needs a reload.
 
 **What the page provides**
 
+- **Ask-mode attachments** — attach plain-text documents (`.txt`, `.md`, `.csv`, `.tsv`, `.json`,
+  `.log`, `.xml`, `.yaml`) and images (PNG, JPEG, WebP, GIF) via the **Attach files** button,
+  drag-and-drop, or clipboard paste. Selected files appear as removable chips with kind/size; the
+  user bubble records attachment pills. Limits mirror the server: at most 4 attachments; text
+  20,000 characters each (40,000 total); images 4 MB each (8 MB total), sent as raw base64 in
+  `ChatRequest.attachments`. Text is passed to the model inline and images as OpenAI-compatible
+  `image_url` data URLs to the vision-capable `llm_model`. Attachments work in Ask mode only
+  (hidden in Query mode); text/image content is validated on the server, never stored in session
+  history/traces/logs or the LLM cache, and only sanitized metadata (`name`, `kind`, `media_type`,
+  `bytes`) appears in `turn_started`/`trace`. Answers grounded only in attachments pass with a
+  warning; statutory claims still need KB `[uid]` citations.
 - **Chat (ask mode)** — grounded answers streamed token-by-token over Server-Sent Events
   (`POST /api/chat/stream`), with clickable `[uid]` citations, verification status and warnings,
   an in-place replacement when deterministic verification triggers `answer_repair_v1`, and a
   **Stop** control that aborts the request. The final `done` event is authoritative. Answers are
   rendered as safe markdown (headings, nested lists, links, emphasis, inline code, citations,
-  blockquotes and GitHub-style pipe tables with column alignment) using DOM text nodes only —
-  no raw HTML. Completed responses (including restored session history) expose **Copy** and
+  blockquotes, GitHub-style pipe tables with column alignment, and LaTeX math via locally bundled
+  KaTeX rendered to sanitized MathML) using DOM APIs only — no raw HTML or inline styles.
+  Math supports display `\[ ... \]` / `$$ ... $$` and inline `\( ... \)` / `$ ... $` delimiters
+  (code spans and fences stay literal; unparseable expressions fall back to raw TeX). Completed
+  responses (including restored session history) expose **Copy** and
   **Download** actions in the memo header: Copy writes the raw Markdown answer (with `[uid]`
   citations) to the clipboard, and Download (the save/export action) saves it as
   `virtual-ca-answer-<memo>-<date>.md`; Query memos export a Markdown digest of the question and
   retrieved blocks. Both actions are hidden until the turn is finalized and stay entirely in
   the browser.
 - **Query mode** - context-only retrieval with no LLM call, listing retrieved blocks that open
-  in the Sources panel. Advanced controls add `top_k` (1-50) and an optional statute filter.
-- **Thinking budget** - Ask-mode selector with `64K`, `96K`, `128K`, `192K` and
-  `MAX (262,144)` presets (default `64K`), sent to the gateway as `reasoning_budget_tokens`.
-  `max_tokens` is sized to fit the budget plus the answer reserve inside
-  `LLM_CONTEXT_WINDOW_TOKENS` (clamped using a conservative prompt estimate and safety margin);
-  the post-turn session updater call stays unbudgeted. The selector is disabled in Query mode.
+  in the Sources panel. Advanced controls add `top_k` (1-50), optional statute filter and
+  **Max tool calls** for Ask mode.
+- **Thinking level** - Ask-mode selector with **Low / Mid / High** levels (default `Low`),
+  configured by `LLM_THINKING_LEVEL` and `LLM_THINKING_*_EFFORT` (defaults: Low → gateway
+  `reasoning_effort=low`; Mid → `high`; High → `max`). Each request sends `thinking_level`; the
+  server forwards only `reasoning_effort` to the gateway — no `reasoning_budget_tokens` hard cap
+  is applied. This is independent of the model context window (`LLM_CONTEXT_WINDOW_TOKENS`,
+  shown in the composer/model chip and typically 64K–256K). `max_tokens` remains the normal
+  configured output reserve (`LLM_MAX_OUTPUT_TOKENS`). The post-turn session updater and learning
+  calls use `LLM_REASONING_EFFORT` (default `low`). The selector is disabled in Query mode.
+- **Max tool calls** - Ask-mode numeric control (blank = server default `SERVING_MAX_TOOL_CALLS`,
+  default `4`; `0` disables tools). Each request sends optional `max_tool_calls`, the prompt tells
+  the model the same budget, and the Trace shows `max_tool_calls=<n>` in the `answering` stage plus
+  `trace.max_tool_calls`. Disabled in Query mode.
 - **Inspector panels** — Activity / Trace timeline (stages, LLM calls, tool calls, verifier
   checks, timings), Sources & citations (provenance, stub and mapping badges; supplemental
   Information Pack units appear with the `info_unit` badge and `mandatory`/`developmental`
@@ -71,9 +93,10 @@ responses remain `no-store`. An already-open tab just needs a reload.
 - **Model and token accounting** - the header chip and composer note show the configured
   `LLM_MODEL` and its context window. Each completed answer displays total tokens used
   (answer + repair + session-updater calls), and Trace breaks down model, prompt → completion,
-  cached tokens, LLM call count and thinking budget. `/api/capabilities` advertises
-  `llm_model`, `thinking_budget_presets`, `defaults.thinking_budget_tokens` and
-  `limits.context_window_tokens`; `Answer.trace.usage` carries the aggregate totals.
+  cached tokens, LLM call count and thinking level/effort. `/api/capabilities` advertises
+  `llm_model`, `thinking_levels` (level, label, configured `reasoning_effort`),
+  `defaults.thinking_level`, `defaults.max_tool_calls` and `limits.context_window_tokens`;
+  `Answer.trace.usage` carries the aggregate totals.
 - **Sessions** — reuses short-term memory (`New session` creates a fresh session, `Reset` clears
   the current one). The session ID is remembered in `localStorage`; reloading restores STM
   turns/profile/summary but not earlier live diagnostics.
@@ -87,16 +110,22 @@ responses remain `no-store`. An already-open tab just needs a reload.
 - Same-origin only: no CORS; mutating `/api/` requests with a mismatched `Origin` are rejected
   (`403`); responses carry a strict Content-Security-Policy (no inline scripts/styles), plus
   `nosniff`, `DENY` framing and `no-referrer`. Request bodies and message lengths are bounded
-  (message up to 8,000 characters, body 64 KiB, `top_k` 1–50); unexpected errors return a generic
-  message and secrets are never exposed in capabilities or events.
+  (message up to 8,000 characters; default body 16 MiB for Ask attachments, still configurable via
+  `create_app(max_body_bytes=...)`, `413`; attachment limits above; `top_k` 1–50); validation error
+  responses include only `loc`/`msg`/`type` and never echo attachment text or base64; unexpected
+  errors return a generic message and secrets are never exposed in capabilities or events. Ask
+  attachments bypass the LLM cache (content is ephemeral), while metadata-only summaries appear
+  in live events/trace.
 - v1 scope is Serving only: chat/query, stats, sessions and toggles. Learning (including
   Information Pack learn/remove/reset), KB export/import and review mutations are intentionally
   CLI-only (they close or replace embedded storage).
 - Library entry point: `VirtualCA.ask_stream()` yields typed `AgentEvent`s (`turn_started`,
   `stage`, `thinking`, `llm_call`, `answer_delta`, `answer_reset`, `tool_call`, `tool_result`,
   `verification`, `stm_update`, `warning`, `error`, `done`); `ask()` and `ask_stream()` accept
-  optional `thinking_budget_tokens` (forwarded to `LLMClient.chat` as
-  `reasoning_budget_tokens`).
+  `thinking_level` (`low`/`mid`/`high`, resolved to the configured gateway `reasoning_effort`
+  tier) as well as explicit `reasoning_effort` (forwarded to `LLMClient.chat`; no token-count
+  hard cap). Both also accept optional `max_tool_calls` (non-negative; `0` disables tools;
+  omitted uses `SERVING_MAX_TOOL_CALLS`).
 
 **MCP server:** the optional `virtual-ca mcp` command serves the same Serving Agent over MCP
 Streamable HTTP on `http://127.0.0.1:8001/mcp` (see [MCP.md](MCP.md)). It never exposes thinking
