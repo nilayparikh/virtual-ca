@@ -16,9 +16,11 @@
  * reasoning/thinking content.
  */
 
-const MAX_OUTPUT_CHARS = 24000;
-const MAX_BLOCK_CHARS = 16000;
+const MAX_OUTPUT_CHARS = 20000;
+const MAX_BLOCK_CHARS = 12000;
 const MAX_SEARCH_RESULTS = 8;
+const MAX_BATCH_UIDS = 6;
+const MAX_BATCH_NEIGHBORHOOD = 4;
 
 const ALLOWED_NEIGHBORHOOD = [
   "provisos",
@@ -72,6 +74,85 @@ function logSafely(context, message) {
 function oneLine(value, maxLength = 220) {
   const text = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
   return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
+}
+
+function splitRefTokens(raw) {
+  const rawValues = Array.isArray(raw) ? raw : [raw];
+  const parts = [];
+  for (const entry of rawValues) {
+    if (Array.isArray(entry)) {
+      parts.push(...splitRefTokens(entry));
+      continue;
+    }
+    if (entry == null) continue;
+    for (const piece of String(entry).split(/[\s,;]+/)) {
+      const trimmed = piece.trim();
+      if (trimmed) parts.push(trimmed);
+    }
+  }
+  return parts;
+}
+
+function parseUidList(raw, mcp, maxCount = MAX_BATCH_UIDS) {
+  const unique = [...new Set(splitRefTokens(raw))];
+  if (unique.length === 0) {
+    // Let validateUid produce the standard "'uid' is required" message.
+    mcp.validateUid("");
+  }
+  const selected = unique.slice(0, maxCount);
+  return {
+    uids: selected.map((uid) => mcp.validateUid(uid)),
+    omitted: Math.max(0, unique.length - selected.length),
+  };
+}
+
+function parseRefList(raw, maxCount = MAX_BATCH_UIDS) {
+  const unique = [...new Set(splitRefTokens(raw))];
+  const selected = unique.slice(0, maxCount);
+  return {
+    refs: selected.map((ref) => {
+      if (ref.length > 128) {
+        const error = new Error("'section' must be at most 128 characters.");
+        error.code = "validation";
+        throw error;
+      }
+      return ref;
+    }),
+    omitted: Math.max(0, unique.length - selected.length),
+  };
+}
+
+async function runPool(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  async function runner() {
+    for (;;) {
+      const current = nextIndex++;
+      if (current >= items.length) return;
+      try {
+        results[current] = { ok: true, value: await worker(items[current], current) };
+      } catch (error) {
+        results[current] = { ok: false, error };
+      }
+    }
+  }
+  const runners = [];
+  const count = Math.min(Math.max(1, limit), items.length);
+  for (let i = 0; i < count; i += 1) runners.push(runner());
+  await Promise.all(runners);
+  return results;
+}
+
+function isHeadingOnlySectionBlock(block) {
+  if (!block || block.entity_type !== "section") return false;
+  const text = typeof block.content === "string" ? block.content.trim() : "";
+  if (!text || text.length > 140) return false;
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length !== 2) return false;
+  return /^\d{1,3}[A-Z]{0,4}\.?$/.test(lines[1]);
 }
 
 function blockFlagLine(block, extraFlags = []) {
@@ -274,61 +355,121 @@ function friendlyActionError(mcp, error) {
   return mcp.describeError(error);
 }
 
-async function actionChunk(context, mcp, url, args) {
-  const uid = mcp.validateUid(args.uid);
-  const full = mcp.asBool(args.full, true);
-  let data;
-  let sourceNote;
+async function fetchChunkPayload(url, mcp, uid, full) {
   if (full) {
     try {
-      data = await mcp.readFullChunk(url, uid, 25000);
-      sourceNote = "full untruncated hydrated resource (virtualca://chunks/{uid})";
+      const data = await mcp.readFullChunk(url, uid, 25000);
+      return { data, source: "full untruncated hydrated resource (virtualca://chunks/{uid})" };
     } catch (error) {
       if (error && (error.kind === "connection" || error.kind === "timeout" || error.kind === "http")) {
         throw error;
       }
       // Fall back to the tool (capped at 1600 chars per block) on older/non-resource servers.
-      data = await mcp.callTool(url, "get_chunk", { uid }, 25000);
-      sourceNote = "get_chunk tool (blocks capped at 1600 chars); full resource read failed";
+      const data = await mcp.callTool(url, "get_chunk", { uid }, 25000);
+      return { data, source: "get_chunk tool (blocks capped at 1600 chars); full resource read failed" };
     }
-  } else {
-    data = await mcp.callTool(url, "get_chunk", { uid }, 25000);
-    sourceNote = "get_chunk tool (blocks capped at 1600 chars by MCP)";
   }
+  const data = await mcp.callTool(url, "get_chunk", { uid }, 25000);
+  return { data, source: "get_chunk tool (blocks capped at 1600 chars by MCP)" };
+}
 
-  const rawBlocks = Array.isArray(data && data.blocks) ? data.blocks : [];
-  if (rawBlocks.length === 0) {
-    return `Virtual CA KB Lookup (chunk) found no blocks for ${uid}.`;
+async function expandHeadingOnlySection(url, mcp, block) {
+  if (!isHeadingOnlySectionBlock(block)) return [];
+  try {
+    const result = await mcp.callTool(
+      url,
+      "get_section_neighborhood",
+      { uid: block.uid, hops: 1, include: ["subsections", "provisos"] },
+      25000,
+    );
+    const blocks = Array.isArray(result && result.blocks) ? result.blocks : [];
+    return blocks.filter((item) => item && typeof item.uid === "string" && item.uid !== block.uid);
+  } catch (_error) {
+    return [];
   }
-  // Requested UID first, then hydrated parent/siblings as returned, deduped by UID.
+}
+
+async function actionChunk(context, mcp, url, args) {
+  const parsed = parseUidList(args.uid, mcp, MAX_BATCH_UIDS);
+  const full = mcp.asBool(args.full, true);
+  const batch = parsed.uids.length > 1;
+  const fetched = await runPool(parsed.uids, 3, async (uid) => {
+    const payload = await fetchChunkPayload(url, mcp, uid, full);
+    return { uid, ...payload };
+  });
+  if (!batch && !fetched[0].ok) throw fetched[0].error;
+
   const ordered = [];
   const seen = new Set();
-  const requested = rawBlocks.find((block) => block && block.uid === uid);
-  if (requested) {
-    ordered.push(requested);
-    seen.add(requested.uid);
+  const sources = new Set();
+  const errors = [];
+  for (let index = 0; index < fetched.length; index += 1) {
+    const uid = parsed.uids[index];
+    const outcome = fetched[index];
+    if (!outcome.ok) {
+      errors.push(`- ${uid}: ${mcp.describeError(outcome.error)}`);
+      continue;
+    }
+    const { data, source } = outcome.value;
+    sources.add(source);
+    const rawBlocks = Array.isArray(data && data.blocks) ? data.blocks : [];
+    if (rawBlocks.length === 0) continue;
+    const requested = rawBlocks.find((block) => block && block.uid === uid);
+    const local = [];
+    if (requested) local.push(requested);
+    if (requested && full && isHeadingOnlySectionBlock(requested)) {
+      const expanded = await expandHeadingOnlySection(url, mcp, requested);
+      if (expanded.length > 0) {
+        sources.add("neighborhood sub-units");
+        local.push(...expanded);
+      }
+    }
+    for (const block of rawBlocks) local.push(block);
+    for (const block of local) {
+      if (!block || typeof block.uid !== "string" || seen.has(block.uid)) continue;
+      seen.add(block.uid);
+      ordered.push(block);
+    }
   }
-  for (const block of rawBlocks) {
-    if (!block || typeof block.uid !== "string" || seen.has(block.uid)) continue;
-    seen.add(block.uid);
-    ordered.push(block);
+
+  if (ordered.length === 0) {
+    if (!batch) return `Virtual CA KB Lookup (chunk) found no blocks for ${parsed.uids[0]}.`;
+    const lines = [
+      "# Virtual CA chunk lookup",
+      `Requested UIDs (${parsed.uids.length}; max ${MAX_BATCH_UIDS} per call): ${parsed.uids.join(", ")}`,
+      ...errors,
+      "No blocks returned.",
+    ];
+    return lines.join("\n");
   }
 
   const lines = [];
+  const sourceNote = [...sources].join("; ") || "no data";
+  const hydratedUids = ordered.map((block) => block.uid).join(", ");
   lines.push("# Virtual CA chunk lookup");
-  lines.push(`Requested UID: ${uid}`);
-  lines.push(`Hydrated blocks: ${ordered.length} (requested unit first) | source: ${sourceNote}`);
-  lines.push(
-    `Hydrated UIDs: ${(data && Array.isArray(data.hydrated_uids) ? data.hydrated_uids : ordered.map((b) => b.uid)).join(", ")}`,
-  );
+  if (!batch) {
+    lines.push(`Requested UID: ${parsed.uids[0]}`);
+    lines.push(`Hydrated blocks: ${ordered.length} (requested unit first) | source: ${sourceNote}`);
+    lines.push(`Hydrated UIDs: ${hydratedUids}`);
+  } else {
+    lines.push(
+      `Requested UIDs (${parsed.uids.length}; max ${MAX_BATCH_UIDS} per call): ${parsed.uids.join(", ")} | full=${full}`,
+    );
+    lines.push(`Hydrated blocks: ${ordered.length} (requested units first) | source: ${sourceNote}`);
+    lines.push(`Hydrated UIDs: ${hydratedUids}`);
+  }
+  if (parsed.omitted > 0) {
+    lines.push(`[${parsed.omitted} extra requested UID(s) omitted; max ${MAX_BATCH_UIDS} UIDs per call.]`);
+  }
+  for (const errorLine of errors) lines.push(errorLine);
   lines.push("");
   const outcome = appendBlocks(lines, ordered, {
-    perBlockChars: full ? 20000 : 1800,
+    perBlockChars: full ? MAX_BLOCK_CHARS : 1800,
     totalBudgetChars: MAX_OUTPUT_CHARS - 1200,
   });
   if (outcome.truncatedUids.length > 0) {
     lines.push(
-      `[Note: excerpted for output budget: ${outcome.truncatedUids.join(", ")}. Request a more specific UID if you need another block.]`,
+      `[Excerpted for output budget: ${outcome.truncatedUids.join(", ")}. Make at most one targeted batched chunk call if a needed condition is missing.]`,
     );
     lines.push("");
   }
@@ -343,135 +484,177 @@ async function actionMapping(context, mcp, url, args) {
   if (!sectionRaw) {
     return "Virtual CA KB Lookup (mapping) error: 'section' is required (e.g. 111A, 80C, or a section UID). Provide from_act/to_act to force a direction.";
   }
-  if (sectionRaw.length > 128) {
-    return "Virtual CA KB Lookup (mapping) error: 'section' must be at most 128 characters.";
+  let parsedRefs;
+  try {
+    parsedRefs = parseRefList(sectionRaw, MAX_BATCH_UIDS);
+  } catch (error) {
+    return `Virtual CA KB Lookup (mapping) error: ${friendlyActionError(mcp, error)}`;
+  }
+  if (parsedRefs.refs.length === 0) {
+    return "Virtual CA KB Lookup (mapping) error: 'section' is required (e.g. 111A, 80C, or a section UID). Provide from_act/to_act to force a direction.";
   }
   const hasFrom = mcp.asString(args.from_act).trim() !== "";
   const hasTo = mcp.asString(args.to_act).trim() !== "";
-  let attempts = [];
-
+  let explicitFrom = null;
+  let explicitTo = null;
   if (hasFrom || hasTo) {
-    let fromAct;
-    let toAct;
-    if (hasFrom && hasTo) {
-      fromAct = mcp.normalizeActCode(args.from_act, "from_act");
-      toAct = mcp.normalizeActCode(args.to_act, "to_act");
-    } else if (hasFrom) {
-      fromAct = mcp.normalizeActCode(args.from_act, "from_act");
-      toAct = fromAct === "ITA_1961" ? "ITA_2025" : fromAct === "ITA_2025" ? "ITA_1961" : fromAct === "ITR_1962" ? "ITR_2026" : fromAct === "ITR_2026" ? "ITR_1962" : "";
-      if (!toAct) {
-        return "Virtual CA KB Lookup (mapping) error: could not infer to_act for this from_act; provide both from_act and to_act (e.g. ITA_1961 → ITA_2025 or ITR_1962 → ITR_2026).";
+    try {
+      if (hasFrom && hasTo) {
+        explicitFrom = mcp.normalizeActCode(args.from_act, "from_act");
+        explicitTo = mcp.normalizeActCode(args.to_act, "to_act");
+      } else if (hasFrom) {
+        explicitFrom = mcp.normalizeActCode(args.from_act, "from_act");
+        explicitTo =
+          explicitFrom === "ITA_1961" ? "ITA_2025"
+            : explicitFrom === "ITA_2025" ? "ITA_1961"
+              : explicitFrom === "ITR_1962" ? "ITR_2026"
+                : explicitFrom === "ITR_2026" ? "ITR_1962"
+                  : "";
+        if (!explicitTo) {
+          return "Virtual CA KB Lookup (mapping) error: could not infer to_act for this from_act; provide both from_act and to_act (e.g. ITA_1961 → ITA_2025 or ITR_1962 → ITR_2026).";
+        }
+      } else {
+        explicitTo = mcp.normalizeActCode(args.to_act, "to_act");
+        explicitFrom =
+          explicitTo === "ITA_1961" ? "ITA_2025"
+            : explicitTo === "ITA_2025" ? "ITA_1961"
+              : explicitTo === "ITR_1962" ? "ITR_2026"
+                : explicitTo === "ITR_2026" ? "ITR_1962"
+                  : "";
+        if (!explicitFrom) {
+          return "Virtual CA KB Lookup (mapping) error: could not infer from_act for this to_act; provide both from_act and to_act (e.g. ITA_1961 → ITA_2025 or ITR_1962 → ITR_2026).";
+        }
       }
-    } else {
-      toAct = mcp.normalizeActCode(args.to_act, "to_act");
-      fromAct = toAct === "ITA_1961" ? "ITA_2025" : toAct === "ITA_2025" ? "ITA_1961" : toAct === "ITR_1962" ? "ITR_2026" : toAct === "ITR_2026" ? "ITR_1962" : "";
-      if (!fromAct) {
-        return "Virtual CA KB Lookup (mapping) error: could not infer from_act for this to_act; provide both from_act and to_act (e.g. ITA_1961 → ITA_2025 or ITR_1962 → ITR_2026).";
-      }
+    } catch (error) {
+      return `Virtual CA KB Lookup (mapping) error: ${friendlyActionError(mcp, error)}`;
     }
-    attempts = [{ section: sectionRaw, from_act: fromAct, to_act: toAct, label: `${fromAct} → ${toAct}` }];
-  } else {
-    // Auto: try current→prior first, then old→new; letter-suffixed tokens are more
-    // likely old-Act references, so try old→new first for those.
-    const looksOld = /[A-Za-z]/.test(sectionRaw.replace(/^[^:]+:/, "")) && !/^ITA_2025:SEC:/i.test(sectionRaw);
-    const first = looksOld
-      ? { from_act: "ITA_1961", to_act: "ITA_2025" }
-      : { from_act: "ITA_2025", to_act: "ITA_1961" };
-    const second = looksOld
-      ? { from_act: "ITA_2025", to_act: "ITA_1961" }
-      : { from_act: "ITA_1961", to_act: "ITA_2025" };
-    attempts = [
-      { section: sectionRaw, from_act: first.from_act, to_act: first.to_act, label: `${first.from_act} → ${first.to_act}` },
-      { section: sectionRaw, from_act: second.from_act, to_act: second.to_act, label: `${second.from_act} → ${second.to_act}` },
-    ];
   }
 
-  const results = [];
-  let foundPayload = null;
-  for (const attempt of attempts) {
-    try {
-      const payload = await mcp.callTool(
-        url,
-        "resolve_mapping",
-        { section: attempt.section, from_act: attempt.from_act, to_act: attempt.to_act },
-        15000,
-      );
-      results.push({ ...attempt, payload, error: null });
-      if (!foundPayload && payload && payload.found === true) foundPayload = payload;
-      if (hasFrom || hasTo) break;
-      if (payload && payload.found === true) break;
-    } catch (error) {
-      results.push({ ...attempt, payload: null, error: mcp.describeError(error) });
-      if (hasFrom || hasTo) break;
+  const batch = parsedRefs.refs.length > 1;
+  const resolved = await runPool(parsedRefs.refs, 3, async (ref) => {
+    let attempts = [];
+    if (hasFrom || hasTo) {
+      attempts = [
+        {
+          section: ref,
+          from_act: explicitFrom,
+          to_act: explicitTo,
+          label: `${explicitFrom} → ${explicitTo}`,
+        },
+      ];
+    } else {
+      // Auto: try current→prior first, then old→new; letter-suffixed tokens are more
+      // likely old-Act references, so try old→new first for those.
+      const looksOld = /[A-Za-z]/.test(ref.replace(/^[^:]+:/, "")) && !/^ITA_2025:SEC:/i.test(ref);
+      const first = looksOld
+        ? { from_act: "ITA_1961", to_act: "ITA_2025" }
+        : { from_act: "ITA_2025", to_act: "ITA_1961" };
+      const second = looksOld
+        ? { from_act: "ITA_2025", to_act: "ITA_1961" }
+        : { from_act: "ITA_1961", to_act: "ITA_2025" };
+      attempts = [
+        { section: ref, from_act: first.from_act, to_act: first.to_act, label: `${first.from_act} → ${first.to_act}` },
+        { section: ref, from_act: second.from_act, to_act: second.to_act, label: `${second.from_act} → ${second.to_act}` },
+      ];
     }
-  }
+    const results = [];
+    for (const attempt of attempts) {
+      try {
+        const payload = await mcp.callTool(
+          url,
+          "resolve_mapping",
+          { section: attempt.section, from_act: attempt.from_act, to_act: attempt.to_act },
+          15000,
+        );
+        results.push({ ...attempt, payload, error: null });
+        if (hasFrom || hasTo) break;
+        if (payload && payload.found === true) break;
+      } catch (error) {
+        results.push({ ...attempt, payload: null, error: mcp.describeError(error) });
+        if (hasFrom || hasTo) break;
+      }
+    }
+    return results;
+  });
+  if (!batch && !resolved[0].ok) throw resolved[0].error;
 
   const lines = [];
   lines.push("# Virtual CA section mapping");
-  lines.push(`Section: ${oneLine(sectionRaw, 120)} | mode: ${hasFrom || hasTo ? "explicit direction" : "auto direction"}`);
-  lines.push("");
-  for (const result of results) {
-    if (result.error) {
-      lines.push(`## ${result.label}`);
-      lines.push(`Lookup error: ${result.error}`);
-      lines.push("");
-      continue;
-    }
-    const payload = result.payload || {};
-    lines.push(`## ${result.label}`);
-    lines.push(`found: ${Boolean(payload.found)}`);
-    if (!payload.found) {
-      lines.push("No mapping row exists for this section in this direction.");
-      lines.push("");
-      continue;
-    }
-    lines.push(`status: ${payload.status || "n/a"} | mapping_statuses: ${(payload.mapping_statuses || []).join(", ") || "n/a"}`);
-    if (payload.source_uid) {
-      lines.push(`source: ${payload.source_uid} (source_has_full_text=${Boolean(payload.source_has_full_text)})`);
-    }
-    lines.push("mappings:");
-    for (const mapping of payload.mappings || []) {
-      const parts = [
-        `old=${mapping.old_uid}`,
-        `new=${mapping.new_uid}`,
-        `mapping_type=${mapping.mapping_type}`,
-        `direction_target_has_full_text=${Boolean(mapping.has_full_text)}`,
-      ];
-      if (mapping.raw_reference) parts.push(`raw_reference=${mapping.raw_reference}`);
-      if (mapping.remarks) parts.push(`remarks=${oneLine(mapping.remarks, 200)}`);
-      lines.push(`- ${parts.join(" | ")}`);
-    }
-    const targetBlocks = (Array.isArray(payload.blocks) ? payload.blocks : []).filter(
-      (block) => block && !block.stub && block.has_full_text !== false,
+  const mode = hasFrom || hasTo ? "explicit direction" : "auto direction";
+  if (!batch) {
+    lines.push(`Section: ${oneLine(parsedRefs.refs[0], 120)} | mode: ${mode}`);
+  } else {
+    lines.push(
+      `Sections (${parsedRefs.refs.length}; max ${MAX_BATCH_UIDS} per call): ${parsedRefs.refs.map((ref) => oneLine(ref, 80)).join(", ")} | mode: ${mode} (per ref)`,
     );
-    if (targetBlocks.length > 0) {
+  }
+  if (parsedRefs.omitted > 0) {
+    lines.push(`[${parsedRefs.omitted} extra requested section(s) omitted; max ${MAX_BATCH_UIDS} refs per call.]`);
+  }
+  lines.push("");
+  for (let index = 0; index < parsedRefs.refs.length; index += 1) {
+    const ref = parsedRefs.refs[index];
+    const outcome = resolved[index];
+    if (!outcome.ok) {
+      lines.push(`## ${batch ? `${ref} — ` : ""}lookup error`);
+      lines.push(`Lookup error: ${mcp.describeError(outcome.error)}`);
       lines.push("");
-      lines.push(`Mapped full-text blocks (${targetBlocks.length}):`);
-      lines.push("");
-      const outcome = appendBlocks(lines, targetBlocks, {
-        perBlockChars: 1600,
-        totalBudgetChars: 11000,
-      });
-      if (outcome.skipped > 0) lines.push(`[${outcome.skipped} mapped block(s) omitted for size.]`);
-      const shownTarget = targetBlocks[0];
-      if (shownTarget && shownTarget.content && shownTarget.content.trim().length < 140) {
+      continue;
+    }
+    for (const result of outcome.value) {
+      const heading = batch ? `${ref} — ${result.label}` : `${result.label}`;
+      lines.push(`## ${heading}`);
+      if (result.error) {
+        lines.push(`Lookup error: ${result.error}`);
+        lines.push("");
+        continue;
+      }
+      const payload = result.payload || {};
+      lines.push(`found: ${Boolean(payload.found)}`);
+      if (!payload.found) {
+        lines.push("No mapping row exists for this section in this direction.");
+        lines.push("");
+        continue;
+      }
+      lines.push(
+        `status: ${payload.status || "n/a"} | mapping_statuses: ${(payload.mapping_statuses || []).join(", ") || "n/a"}`,
+      );
+      if (payload.source_uid) {
+        lines.push(`source: ${payload.source_uid} (source_has_full_text=${Boolean(payload.source_has_full_text)})`);
+      }
+      lines.push("mappings:");
+      for (const mapping of payload.mappings || []) {
+        const parts = [
+          `old=${mapping.old_uid}`,
+          `new=${mapping.new_uid}`,
+          `mapping_type=${mapping.mapping_type}`,
+          `direction_target_has_full_text=${Boolean(mapping.has_full_text)}`,
+        ];
+        if (mapping.raw_reference) parts.push(`raw_reference=${mapping.raw_reference}`);
+        if (mapping.remarks) parts.push(`remarks=${oneLine(mapping.remarks, 160)}`);
+        lines.push(`- ${parts.join(" | ")}`);
+      }
+      const rawBlocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+      const targetBlocks = rawBlocks.filter(
+        (block) => block && !block.stub && block.has_full_text !== false,
+      );
+      if (targetBlocks.length > 0) {
         lines.push(
-          `[Tip: mapped section blocks may contain only the heading; use action="neighborhood" uid="${shownTarget.uid}" or action="chunk" uid="${shownTarget.uid}" for its sub-sections/provisos.]`,
+          `full_text_targets: ${targetBlocks.map((block) => block.uid).slice(0, 8).join(", ")} (use action="chunk" with comma-separated uid if text is needed)`,
+        );
+      } else if (rawBlocks.length > 0) {
+        lines.push(
+          "No full-text mapped blocks returned (only stub/empty blocks). Full prior-law or mapped text may not be loaded; disclose has_full_text=false instead of filling from memory.",
         );
       }
-    } else if ((payload.blocks || []).length > 0) {
       lines.push("");
-      lines.push(
-        "No full-text mapped blocks returned (only stub/empty blocks). Full prior-law or mapped text may not be loaded; disclose has_full_text=false instead of filling from memory.",
-      );
     }
-    lines.push("");
   }
   return lines.join("\n").trimEnd();
 }
 
 async function actionNeighborhood(context, mcp, url, args) {
-  const uid = mcp.validateUid(args.uid);
+  const parsed = parseUidList(args.uid, mcp, MAX_BATCH_NEIGHBORHOOD);
   const hops = mcp.asInt(args.hops, 1, 1, 2);
   let include;
   try {
@@ -479,25 +662,62 @@ async function actionNeighborhood(context, mcp, url, args) {
   } catch (error) {
     return `Virtual CA KB Lookup (neighborhood) error: ${friendlyActionError(mcp, error)}`;
   }
-  const toolArgs = { uid, hops };
-  if (include !== null) toolArgs.include = include;
-  const result = await mcp.callTool(url, "get_section_neighborhood", toolArgs, 25000);
-  const blocks = Array.isArray(result && result.blocks) ? result.blocks : [];
-  if (blocks.length === 0) {
-    return `Virtual CA KB Lookup (neighborhood) found no related blocks for ${uid}.`;
+  const batch = parsed.uids.length > 1;
+  const fetched = await runPool(parsed.uids, 3, async (uid) => {
+    const toolArgs = { uid, hops };
+    if (include !== null) toolArgs.include = include;
+    const result = await mcp.callTool(url, "get_section_neighborhood", toolArgs, 25000);
+    return Array.isArray(result && result.blocks) ? result.blocks : [];
+  });
+  if (!batch && !fetched[0].ok) throw fetched[0].error;
+
+  const blocks = [];
+  const seen = new Set();
+  const errorLines = [];
+  for (let index = 0; index < parsed.uids.length; index += 1) {
+    const uid = parsed.uids[index];
+    const outcome = fetched[index];
+    if (!outcome.ok) {
+      errorLines.push(`- ${uid}: ${mcp.describeError(outcome.error)}`);
+      continue;
+    }
+    for (const block of outcome.value) {
+      if (!block || typeof block.uid !== "string" || seen.has(block.uid)) continue;
+      seen.add(block.uid);
+      blocks.push(block);
+    }
+  }
+  if (!batch && blocks.length === 0) {
+    return `Virtual CA KB Lookup (neighborhood) found no related blocks for ${parsed.uids[0]}.`;
   }
   const lines = [];
   lines.push("# Virtual CA section neighborhood");
-  lines.push(`UID: ${uid} | hops: ${hops} | include: ${include ? include.join(", ") : "all categories"}`);
+  if (!batch) {
+    lines.push(
+      `UID: ${parsed.uids[0]} | hops: ${hops} | include: ${include ? include.join(", ") : "all categories"}`,
+    );
+  } else {
+    lines.push(
+      `UIDs (${parsed.uids.length}; max ${MAX_BATCH_NEIGHBORHOOD} per call): ${parsed.uids.join(", ")} | hops: ${hops} | include: ${include ? include.join(", ") : "all categories"}`,
+    );
+  }
+  if (parsed.omitted > 0) {
+    lines.push(`[${parsed.omitted} extra requested UID(s) omitted; max ${MAX_BATCH_NEIGHBORHOOD} UIDs per call.]`);
+  }
+  for (const errorLine of errorLines) lines.push(errorLine);
   lines.push(`Blocks: ${blocks.length}`);
   lines.push("");
+  if (blocks.length === 0) {
+    lines.push("No blocks returned.");
+    return lines.join("\n");
+  }
   const outcome = appendBlocks(lines, blocks, {
     perBlockChars: 1600,
-    totalBudgetChars: 15000,
+    totalBudgetChars: 14000,
   });
   if (outcome.truncatedUids.length > 0) {
     lines.push(
-      `[Note: excerpted for output budget: ${outcome.truncatedUids.join(", ")}. Use action="chunk" uid="<UID>" full=true for untruncated text.]`,
+      `[Excerpted for output budget: ${outcome.truncatedUids.join(", ")}.]`,
     );
     lines.push("");
   }

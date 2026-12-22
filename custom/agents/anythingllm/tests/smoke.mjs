@@ -121,6 +121,11 @@ async function main() {
   check("lookup chunk full: includes Sl. 4 specified security row", typeof out === "string" && out.includes("ITA_2025:SEC:73") && out.includes("specified security or sweat equity shares") && out.includes("Fair market value taken into account"));
   out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: "ITA_2025:SEC:202", full: false });
   check("lookup chunk compact: includes section 202 slab table", typeof out === "string" && out.includes("Upto ` 400000 | Nil") && out.includes("get_chunk tool"));
+  out = await lookup.handler.call(lookupCtx, { action: "chunk", uid: "ITA_2025:SEC:202, ITA_2025:SEC:516", full: false });
+  check(
+    "lookup chunk batched: both requested UIDs returned in one call",
+    typeof out === "string" && out.includes("ITA_2025:SEC:202") && out.includes("ITA_2025:SEC:516") && out.includes("Requested UIDs (2") && out.length <= 20500,
+  );
 
   out = await lookup.handler.call(lookupCtx, { action: "mapping", section: "111A" });
   check("lookup mapping 111A auto: direct to ITA_2025:SEC:196", typeof out === "string" && out.includes("ITA_1961 → ITA_2025") && out.includes("status: direct") && out.includes("ITA_2025:SEC:196"));
@@ -128,9 +133,19 @@ async function main() {
   check("lookup mapping 80C: split to ITA_2025:SEC:123", typeof out === "string" && out.includes("status: split") && out.includes("ITA_2025:SEC:123"));
   out = await lookup.handler.call(lookupCtx, { action: "mapping", section: "202" });
   check("lookup mapping 202 auto: direct from old 115BAC", typeof out === "string" && out.includes("ITA_1961:SEC:115BAC") && out.includes("ITA_2025:SEC:202"));
+  out = await lookup.handler.call(lookupCtx, { action: "mapping", section: "111A,80C" });
+  check(
+    "lookup mapping batched: both mappings resolved in one call",
+    typeof out === "string" && out.includes("Sections (2") && out.includes("ITA_2025:SEC:196") && out.includes("ITA_2025:SEC:123") && out.includes("status: direct") && out.includes("status: split"),
+  );
 
   out = await lookup.handler.call(lookupCtx, { action: "neighborhood", uid: "ITA_2025:SEC:196", include: "subsections,xrefs" });
   check("lookup neighborhood 196: includes subsection 196-1 and relations", typeof out === "string" && out.includes("ITA_2025:SUB:196-1") && out.includes("relations:"));
+  out = await lookup.handler.call(lookupCtx, { action: "neighborhood", uid: "ITA_2025:SEC:196,ITA_2025:SEC:198", include: "subsections" });
+  check(
+    "lookup neighborhood batched: both UIDs return blocks",
+    typeof out === "string" && out.includes("UIDs (2; max 4 per call)") && out.includes("ITA_2025:SUB:196-1") && out.includes("ITA_2025:SUB:198-1"),
+  );
 
   out = await lookup.handler.call(lookupCtx, { action: "search", query: "Health and Education Cess", filters: "statute_code=ITA_2025,entity_type=subsection", top_k: 3 });
   check("lookup search filtered: returns cess subsection with score", typeof out === "string" && out.includes("ITA_2025:SUB:536-15") && out.includes("score="));
@@ -154,7 +169,7 @@ async function main() {
   });
   const elapsed = Date.now() - started;
   check("research full: string return", typeof out === "string");
-  check("research full: bounded length", out.length > 2000 && out.length <= 40000, `length=${out.length}`);
+  check("research full: output bounded to compact dossier", out.length > 2000 && out.length <= 30500, `length=${out.length}`);
   check("research full: dossier sections", ["# Virtual CA Tax Research", "## Section mappings", "## Coverage checks", "## Statutory evidence", "## Warnings and gaps", "## How to use this dossier"].every((header) => out.includes(header)));
   check("research full: evidence blocks present", (out.match(/\[EVIDENCE uid=/g) || []).length >= 15);
   for (const uid of [

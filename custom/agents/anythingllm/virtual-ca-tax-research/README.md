@@ -19,8 +19,8 @@ AnythingLLM custom agent skill that gathers a controlled, citation-rich statutor
 
 1. `get_stats` — verifies connectivity and records KB counts, packs and server LLM status (no secrets).
 2. Runs targeted `hybrid_search` queries based on detected topics plus one `query_context` on the full question. Topics: new-regime slabs (202), ESOP/sweat-equity perquisite + cost of acquisition (17/73), salary/standard deduction (19), STCG listed equity (111A/196), LTCG listed equity (112A/198), dividend (92/93), interest/other sources, surcharge/marginal relief (First Schedule/536), rebate/marginal relief (87A/156), cess (536(15)/(16)), rounding (516), holding period (2(101)).
-3. Resolves section references with `resolve_mapping` (explicit refs try reverse direction if the first fails), fetches current-Act section families with `get_section_neighborhood` (subsections/provisos), and reads `virtualca://chunks/{uid}` resources to replace MCP-truncated top blocks with full untruncated content (then caps each block to 2,200 chars for the dossier).
-4. Ranks blocks by query relevance, mapped target/section membership, topic coverage and authority tier; excludes stub blocks (`has_full_text=false`) from evidence content (mapping lines still record them); keeps output bounded (`MAX_EVIDENCE_BLOCKS=26`, `MAX_EVIDENCE_CHARS=26000`, final safety slice ~38,000 chars).
+3. Resolves section references with `resolve_mapping` (explicit refs try reverse direction if the first fails), fetches current-Act section families with `get_section_neighborhood` (subsections/provisos), and reads `virtualca://chunks/{uid}` resources to replace MCP-truncated top blocks with full untruncated content (then caps each block to 2,000 chars for the dossier).
+4. Ranks blocks by query relevance, mapped target/section membership, topic coverage and authority tier; excludes stub blocks (`has_full_text=false`) from evidence content (mapping lines still record them), omits heading-only section lead blocks (operative text lives in child sub-sections), and keeps output bounded (`MAX_EVIDENCE_BLOCKS=18`, `MAX_EVIDENCE_CHARS=13500`, final safety slice 30,000 chars).
 5. Performs topic coverage checks on the emitted evidence (`[covered]` / `[GAP]`) and returns sections: **Section mappings**, **Coverage checks**, **Statutory evidence**, **Warnings and gaps**, **How to use this dossier**.
 
 ## Output guarantees
@@ -37,5 +37,5 @@ See `plugin.json` `examples`; the first example is the FY 2026-27 / AY 2027-28 n
 ## Notes
 
 - Current local KB does not include the First Schedule surcharge rate-table rows in chunk text; the surcharge topic is reported as a `[GAP]` while the marginal-relief formula/related clauses may still appear. The recommended system prompt instructs the agent to treat such inputs as unverified rather than invent them.
-- If a block is marked `excerpted=true` or `mcp_truncated=true`, follow up with `virtual-ca-kb-lookup` `action="chunk"` and `full=true` for the exact UID.
+- If a block is marked `excerpted=true` or `mcp_truncated=true`, do not automatically expand it. Only when a specific condition or rate needed for the calculation is actually missing, make at most one batched `virtual-ca-kb-lookup` `action="chunk"` call with comma-separated UIDs (max 6) and `full=true`.
 - `handler.js` requires `mcp-client.js` in the same folder; keep both files together when copying.

@@ -5,7 +5,7 @@
   "name": "Virtual CA KB Lookup",
   "schema": "skill-1.0.0",
   "version": "1.0.0",
-  "description": "Targeted follow-up lookup against the local Virtual CA MCP knowledge base. Actions: chunk (full hydrated text of one UID via untruncated MCP resource), mapping (old/current Act section mapping with auto direction), neighborhood (related rules, forms, cross-references, notes, mappings, pack units), search (filtered hybrid search), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Use after Virtual CA Tax Research flags a gap or for one precise lookup.",
+  "description": "Targeted follow-up lookup against the local Virtual CA MCP knowledge base. Actions: chunk (full hydrated text; accepts comma-separated uid list, max 6), mapping (old/current Act section mapping with auto/explicit direction; accepts comma-separated section list, max 6), neighborhood (related rules, forms, cross-references, notes, mappings, pack units; accepts comma-separated uid list, max 4), search (filtered hybrid search), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Use at most one batched batch call after Virtual CA Tax Research flags a specific missing condition.",
   "license": "MIT",
   "setup_args": {
     "VIRTUAL_CA_MCP_URL": {
@@ -21,12 +21,12 @@
   },
   "examples": [
     {
-      "prompt": "Show the full untruncated text of Virtual CA chunk ITA_2025:SEC:73.",
-      "call": "{\"action\":\"chunk\",\"uid\":\"ITA_2025:SEC:73\",\"full\":true}"
+      "prompt": "Show the full untruncated text of Virtual CA chunks ITA_2025:SEC:73 and ITA_2025:SUB:196-1-b-i in one batched lookup.",
+      "call": "{\"action\":\"chunk\",\"uid\":\"ITA_2025:SEC:73,ITA_2025:SUB:196-1-b-i\",\"full\":true}"
     },
     {
-      "prompt": "Map old Income-tax Act 1961 section 111A to the Income-tax Act 2025.",
-      "call": "{\"action\":\"mapping\",\"section\":\"111A\"}"
+      "prompt": "Map old Income-tax Act 1961 sections 111A and 80C to the Income-tax Act 2025 in one batched call.",
+      "call": "{\"action\":\"mapping\",\"section\":\"111A,80C\"}"
     },
     {
       "prompt": "Get the subsections and cross-references around ITA_2025:SEC:196.",
@@ -41,7 +41,7 @@
         "type": "string"
       },
       "uid": {
-        "description": "Exact chunk/stub UID for action=chunk or action=neighborhood, e.g. ITA_2025:SEC:202 or ITA_2025:SUB:196-1-b-i.",
+        "description": "Exact chunk/stub UID(s) for action=chunk or action=neighborhood, e.g. ITA_2025:SEC:202 or ITA_2025:SUB:196-1-b-i. Accepts comma-separated UIDs in one call (max 6 for chunk, max 4 for neighborhood).",
         "type": "string"
       },
       "full": {
@@ -49,7 +49,7 @@
         "type": "boolean"
       },
       "section": {
-        "description": "action=mapping only: section number or UID to resolve, e.g. 111A, 80C, 202, or ITA_2025:SEC:196.",
+        "description": "action=mapping only: section number or UID to resolve, e.g. 111A, 80C, 202, or ITA_2025:SEC:196. Accepts comma-separated sections in one call (max 6).",
         "type": "string"
       },
       "from_act": {

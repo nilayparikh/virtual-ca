@@ -124,7 +124,7 @@ Keep your existing Virtual CA MCP server configuration in AnythingLLM if you wan
 
 Open [SYSTEM_PROMPT.md](SYSTEM_PROMPT.md), copy its full contents, and paste it into the system prompt used for the workspace where you run `@agent` (in AnythingLLM: workspace **Settings → Chat Settings / Agent Settings → System Prompt**; labels vary slightly by version). If your build has no separate agent prompt, use the workspace system prompt or prepend the prompt text to the first `@agent` message.
 
-The prompt is what keeps the agent controlled: research first, cite exact `[uid]` values, follow up gaps with the lookup skill, show a step-wise computation, disclose stubs/mapping/pack flags, never expose reasoning, and label missing statutory inputs as unverified.
+The prompt is what keeps the agent controlled: research once, cite exact `[uid]` values, do not re-fetch evidence already shown or chase listed `[GAP]`s, allow at most one batched lookup for a specific missing condition, show a step-wise computation, disclose stubs/mapping/pack flags, never expose reasoning, label missing statutory inputs as unverified, and keep the answer concise (target ≤1,100 words, hard ceiling ~1,600 words / 10,000 chars).
 
 ## 6. Test inside AnythingLLM
 
@@ -137,8 +137,10 @@ Start an agent chat with `@agent` (or the tools menu) and try:
 Expected behavior:
 
 1. The agent calls **Virtual CA Tax Research** with a question + sections; the skill returns a dossier with mappings, coverage checks, evidence blocks and warnings (in the current KB the surcharge rate tiers appear as a `[GAP]` because the First Schedule rate table text is not in the loaded chunks).
-2. The agent may call **Virtual CA KB Lookup** for truncated/full UIDs or exact conditions.
-3. Final answer cites exact `[uid]` values, separates special-rate capital gains from slab income, shows steps, and explicitly flags unverified surcharge rates rather than inventing them.
+2. The agent should not call **Virtual CA KB Lookup** unless a specific condition/rate needed for the calculation is missing; if it does, use one batched call (comma-separated UIDs/sections).
+3. Final answer is concise (target ≤1,100 words; hard ceiling ~1,600 words / 10,000 chars), cites exact `[uid]` values, separates special-rate capital gains from slab income, shows steps, and explicitly flags unverified surcharge rates rather than inventing them.
+
+Recommended AnythingLLM runtime limits to prevent runaway tool loops: set `AGENT_MAX_TOOL_CALLS=4` (and keep `GENERIC_OPEN_AI_MAX_TOKENS` moderate, e.g. 16384–32768, so thinking + answer cannot balloon) in the AnythingLLM storage `.env`, then restart AnythingLLM. The skill prompt already enforces a 1-research + ≤1-batched-lookup budget; the env cap is a safety net.
 
 Quick direct tool checks if the agent doesn't call the skills:
 
@@ -157,6 +159,7 @@ This runs both `handler.js` files directly against your running Virtual CA MCP s
 
 - **Update:** overwrite the two skill folders with the new copies; in an active agent chat run `/exit` and reload the page.
 - **Remove:** delete `virtual-ca-tax-research/` and `virtual-ca-kb-lookup/` from `plugins/agent-skills/`; reload AnythingLLM. No AnythingLLM database or Virtual CA KB changes are made by these skills.
+- **Updating the saved workspace prompt:** AnythingLLM stores the workspace prompt in its database, so editing `SYSTEM_PROMPT.md` on disk does not update an existing workspace. Re-paste the updated prompt into the workspace's Agent/Chat Settings (or update `workspaces.openAiPrompt` in `anythingllm.db` while AnythingLLM is stopped) and restart/reload.
 
 ## 9. Troubleshooting
 
@@ -170,5 +173,6 @@ This runs both `handler.js` files directly against your running Virtual CA MCP s
 | Skill edits not taking effect | Run `/exit` in the active agent chat and reload the AnythingLLM page (handler.js is re-required on load; an active agent session holds the old module). |
 | `ask` action says LLM unavailable/failed | Server LLM is disabled or gateway model is wrong. Use `virtual-ca-tax-research` or lookup `search`/`chunk`/`neighborhood`/`mapping` (no server LLM needed); check Virtual CA `LLM_ENABLED`/`LLM_MODEL`. |
 | Dossier shows `[GAP]` for surcharge | The loaded KB chunks do not contain the First Schedule/Finance Act surcharge rate table rows. Do not invent them; confirm the rates from the official Finance Act or load a properly parsed Finance Act/First Schedule document into Virtual CA, then re-run. |
-| Agent ignores skills / uses raw MCP | Keep the system prompt from `SYSTEM_PROMPT.md`; disable extra unrelated tools or raw Virtual CA MCP tools in the agent skill list while keeping the MCP server configured; check `Max Tool Calls` in AnythingLLM Agent Skills settings. |
-| Output too large for the agent context | Use `statute_code`/`sections` to narrow, or ask the agent to use **Virtual CA KB Lookup** for specific UIDs. The skills already cap output; you can lower `MAX_EVIDENCE_BLOCKS`/`MAX_EVIDENCE_CHARS` in `virtual-ca-tax-research/handler.js` if needed. |
+| Agent ignores skills / uses raw MCP / loops on single lookups | Keep the system prompt from `SYSTEM_PROMPT.md`; disable extra unrelated tools or raw Virtual CA MCP tools in the agent skill list while keeping the MCP server configured; set `AGENT_MAX_TOOL_CALLS=4` in AnythingLLM storage `.env` and restart; check `Max Tool Calls` in AnythingLLM Agent Skills settings; re-paste the updated prompt into the workspace settings (prompt edits on disk are not auto-synced to the workspace). |
+| Output too large or agent answers too long | Use `statute_code`/`sections` to narrow, ensure the updated `SYSTEM_PROMPT.md` (with length limits) is pasted into the workspace, and lower `GENERIC_OPEN_AI_MAX_TOKENS` in AnythingLLM storage `.env` (restart required). The skills already cap output (research ≤30k chars; lookup ≤20k chars); you can lower `MAX_EVIDENCE_BLOCKS`/`MAX_EVIDENCE_CHARS`/`MAX_FINAL_CHARS` in `virtual-ca-tax-research/handler.js` if needed. |
+| Stored/API response contains a huge hidden-reasoning block before the final answer | AnythingLLM's `generic-openai` provider wraps gateway `reasoning_content` in think-style tags inside `textResponse` for its reasoning UI; this is not skill/MCP output. The final answer after the block is still capped by the prompt. Lower the reasoning budget in the gateway/model configuration (Virtual CA's UI supports `reasoning_budget_tokens`, but AnythingLLM's provider does not forward it) or use a non-reasoning model. |

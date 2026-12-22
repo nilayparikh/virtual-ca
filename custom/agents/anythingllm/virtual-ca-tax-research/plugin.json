@@ -5,7 +5,7 @@
   "name": "Virtual CA Tax Research",
   "schema": "skill-1.0.0",
   "version": "1.0.0",
-  "description": "Primary controlled research tool for Indian income-tax questions and computations. Call this FIRST before computing or quoting tax rules: it runs multiple targeted queries against the local Virtual CA MCP knowledge base, resolves old-Act (ITA_1961) to current-Act (ITA_2025) section mappings, fetches mapped section families and full truncated text, then returns a compact evidence dossier with exact [uid] citations, coverage checks, gaps and stub/mapping/pack flags. Uses deterministic retrieval only (no server-side answer LLM).",
+  "description": "Primary controlled research tool for Indian income-tax questions and computations. Call this ONCE FIRST before computing or quoting tax rules: it runs multiple targeted queries against the local Virtual CA MCP knowledge base, resolves old-Act (ITA_1961) to current-Act (ITA_2025) section mappings, fetches mapped section families and truncated text, then returns a compact, bounded evidence dossier (≤30,000 chars) with exact [uid] citations, coverage checks, gaps and stub/mapping/pack flags. Uses deterministic retrieval only (no server-side answer LLM).",
   "license": "MIT",
   "setup_args": {
     "VIRTUAL_CA_MCP_URL": {

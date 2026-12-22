@@ -12,12 +12,13 @@
  * model reasoning/thinking content.
  */
 
-const MAX_EVIDENCE_BLOCKS = 26;
-const MAX_EVIDENCE_CHARS = 26000;
-const MAX_BLOCK_CHARS = 2200;
-const MAX_FULL_READS = 10;
+const MAX_EVIDENCE_BLOCKS = 18;
+const MAX_EVIDENCE_CHARS = 13500;
+const MAX_BLOCK_CHARS = 2000;
+const MAX_FULL_READS = 8;
 const MAX_SECTION_REFS = 12;
 const MAX_QUERIES = 18;
+const MAX_FINAL_CHARS = 30000;
 
 const TIER_ORDER = [
   "current_act",
@@ -462,6 +463,23 @@ function previewSingleLine(value, maxLength = 220) {
   return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
 }
 
+/**
+ * Section lead chunks often contain only the heading and section number; the
+ * operative text lives in child SubSection chunks. Printing those leads as if
+ * they were empty evidence invites redundant lookup calls.
+ */
+function isHeadingOnlySection(block, content) {
+  if (!block || block.entity_type !== "section") return false;
+  const text = String(content || "").trim();
+  if (!text || text.length > 140) return false;
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length !== 2) return false;
+  return /^\d{1,3}[A-Z]{0,4}\.?$/.test(lines[1]);
+}
+
 // ---------------------------------------------------------------------------
 // Skill runtime
 // ---------------------------------------------------------------------------
@@ -743,6 +761,7 @@ module.exports.runtime = {
       const selected = [];
       let usedChars = 0;
       let omittedForBudget = 0;
+      let headingOnlySkipped = 0;
       let fullReads = 0;
       for (const candidate of candidates) {
         if (selected.length >= MAX_EVIDENCE_BLOCKS) break;
@@ -750,6 +769,10 @@ module.exports.runtime = {
         let block = entry.block;
         let content = typeof block.content === "string" ? block.content.trim() : "";
         if (!content) continue;
+        if (isHeadingOnlySection(block, content)) {
+          headingOnlySkipped += 1;
+          continue;
+        }
 
         let excerpted = false;
         let fullLoaded = false;
@@ -774,7 +797,7 @@ module.exports.runtime = {
           content = content.slice(0, MAX_BLOCK_CHARS).trimEnd();
           excerpted = true;
         }
-        const headerEstimate = 300;
+        const headerEstimate = 200;
         const remaining = MAX_EVIDENCE_CHARS - usedChars;
         if (remaining <= headerEstimate + 200) {
           omittedForBudget += 1;
@@ -794,7 +817,7 @@ module.exports.runtime = {
         });
         usedChars += content.length + headerEstimate;
       }
-      const budgetSkippedCount = candidates.length - selected.length - 0;
+      const otherSkippedCount = Math.max(0, candidates.length - selected.length - headingOnlySkipped);
 
       // Output order: authority tier, then priority within the tier.
       selected.sort((a, b) => {
@@ -870,16 +893,18 @@ module.exports.runtime = {
             .map((mapping) => {
               const raw = mapping && mapping.raw_reference;
               const oldSection = String((mapping && mapping.old_uid) || "").split(":").pop();
-              const extraRaw = raw && raw !== oldSection ? `, raw_ref=${raw}` : "";
-              const remarks = mapping && mapping.remarks ? `, remarks=${mcp.sanitizeText(mapping.remarks, 120)}` : "";
-              return `${mapping.old_uid} → ${mapping.new_uid} [${mapping.mapping_type}${extraRaw}${remarks}; direction_target_full_text=${Boolean(mapping.has_full_text)}]`;
+              const extraRaw = raw && raw !== oldSection ? `; raw_ref=${raw}` : "";
+              const remarks = mapping && mapping.remarks ? `; remarks=${mcp.sanitizeText(mapping.remarks, 100)}` : "";
+              return `${mapping.old_uid} → ${mapping.new_uid} [${mapping.mapping_type}${extraRaw}${remarks}; target_full_text=${Boolean(mapping.has_full_text)}]`;
             })
             .join("; ");
           const statuses = Array.isArray(payload.mapping_statuses)
             ? payload.mapping_statuses.join(", ")
             : "";
+          const statusText = payload.status || "n/a";
+          const extraStatuses = statuses && statuses !== statusText ? ` (${statuses})` : "";
           mappingLines.push(
-            `- \`${record.ref}\` (${dirLabel}): found=true | status=${payload.status || "n/a"} | statuses=${statuses || "n/a"} | ${mapText || "no mapping rows"}${payload.source_uid ? ` | source=${payload.source_uid} (source_has_full_text=${Boolean(payload.source_has_full_text)})` : ""}`,
+            `- \`${record.ref}\` (${dirLabel}): status=${statusText}${extraStatuses} | ${mapText || "no mapping rows"}${payload.source_uid ? ` | source=${payload.source_uid} source_full_text=${Boolean(payload.source_has_full_text)}` : ""}`,
           );
         }
         if (record.directUid) {
@@ -902,15 +927,17 @@ module.exports.runtime = {
       for (const item of selected) {
         const block = item.block;
         const flagParts = [
+          `entity=${block.entity_type || "unknown"}`,
           `full_text=${block.has_full_text !== false}`,
           `stub=${Boolean(block.stub)}`,
-          `mcp_truncated=${Boolean(block.content_truncated)}`,
-          `excerpted=${item.excerpted}`,
           `track=${block.track || "statutory"}`,
-          `pack=${block.pack_id || "none"}`,
-          `mapping_type=${block.mapping_type || "none"}`,
         ];
-        if (block.entity_type) flagParts.unshift(`entity=${block.entity_type}`);
+        if (block.mapping_type && block.mapping_type !== "none") {
+          flagParts.push(`mapping_type=${block.mapping_type}`);
+        }
+        if (block.pack_id) flagParts.push(`pack=${block.pack_id}`);
+        if (item.excerpted) flagParts.push("excerpted=true");
+        if (block.content_truncated) flagParts.push("mcp_truncated=true");
         if (block.statute_code) flagParts.push(`statute=${block.statute_code}`);
         if (block.authority_tier) flagParts.push(`tier=${block.authority_tier}`);
         if (block.mapping_remarks) flagParts.push(`mapping_remarks=${mcp.sanitizeText(block.mapping_remarks, 100)}`);
@@ -918,13 +945,8 @@ module.exports.runtime = {
           `[EVIDENCE uid=${block.uid} | ${flagParts.join(" | ")}]`,
         );
         lines.push(`title: ${previewSingleLine(block.title || "", 200)}`);
-        lines.push(`sources: ${[...item.entry.sources].join(", ")}`);
+        lines.push(`sources: ${[...item.entry.sources].slice(0, 5).join(", ")}`);
         lines.push(item.content);
-        if (item.excerpted || block.content_truncated) {
-          lines.push(
-            `[excerpt${item.excerpted ? "ed" : ""}; use Virtual CA KB Lookup action="chunk" uid="${block.uid}" full=true for complete hydrated text]`,
-          );
-        }
         lines.push("[/EVIDENCE]");
         lines.push("");
       }
@@ -937,23 +959,28 @@ module.exports.runtime = {
           `- ${skippedStubs.size} stub/prior-Act block(s) with has_full_text=false were excluded from evidence content (mappings record them); disclose that full prior-law text is not loaded.`,
         );
       }
+      if (headingOnlySkipped > 0) {
+        warningLines.push(
+          `- ${headingOnlySkipped} heading-only section lead block(s) omitted as redundant; the operative sub-section evidence is included where retrieved.`,
+        );
+      }
       const truncatedUids = selected
         .filter((item) => item.excerpted || item.block.content_truncated)
         .map((item) => item.block.uid);
       if (truncatedUids.length > 0) {
         const shown = truncatedUids.slice(0, 8);
         warningLines.push(
-          `- Truncated/excerpted evidence: ${shown.join(", ")}${truncatedUids.length > shown.length ? `, and ${truncatedUids.length - shown.length} more` : ""}. Use Virtual CA KB Lookup action="chunk" uid="<UID>" full=true for untruncated hydrated text.`,
+          `- Excerpted evidence: ${shown.join(", ")}${truncatedUids.length > shown.length ? `, and ${truncatedUids.length - shown.length} more` : ""}. Excerpts are usually sufficient; only if a specific needed condition/rate is cut off, make one batched Virtual CA KB Lookup action="chunk" call (comma-separated uid, max 6, full=true).`,
         );
       }
-      if (candidates.length > selected.length) {
+      if (otherSkippedCount > 0) {
         warningLines.push(
-          `- ${candidates.length - selected.length} lower-ranked candidate block(s) were omitted to keep this dossier compact (budget=${MAX_EVIDENCE_CHARS} chars, max_blocks=${MAX_EVIDENCE_BLOCKS}; omitted_for_budget=${omittedForBudget}, total_candidates=${candidates.length}, budget_skipped=${budgetSkippedCount}).`,
+          `- ${otherSkippedCount} lower-ranked candidate block(s) omitted for size (max_blocks=${MAX_EVIDENCE_BLOCKS}, evidence_budget=${MAX_EVIDENCE_CHARS} chars, total_candidates=${candidates.length}).`,
         );
       }
       if (gapCount > 0) {
         warningLines.push(
-          `- ${gapCount} topic coverage gap(s) are listed above. Do not fill missing statutory rates, thresholds or conditions from memory; ask the user or extend the KB, or label any provisional input as unverified.`,
+          `- ${gapCount} listed coverage gap(s) are KB limitations. Do not search repeatedly for them; state the missing input as unverified and ask the user to confirm it or load the source document.`,
         );
       }
       const supplemental = selected.filter(
@@ -969,15 +996,14 @@ module.exports.runtime = {
       lines.push(warningLines.join("\n"));
       lines.push("");
       lines.push("## How to use this dossier");
-      lines.push("- Cite exact [uid] values from the evidence blocks above; never invent UIDs or section numbers.");
-      lines.push("- Resolve any [GAP], truncation or missing detail with Virtual CA KB Lookup (chunk full=true, neighborhood, mapping, search, ask) before finalizing a computation.");
-      lines.push("- Build the computation head-wise, keep special-rate capital gains separate from slab-rate income, then apply rebate, surcharge/marginal relief, cess, rounding and taxes paid in the order supported by the evidence.");
-      lines.push("- Disclose stubs (has_full_text=false), mapping status for split/merged/omitted mappings, and supplemental pack attribution when discussed.");
-      lines.push("- Evidence dossier from the local Virtual CA KB; educational/reference information only, not legal or tax advice.");
+      lines.push("- Answer from this dossier now. Do not call lookup merely to expand excerpted blocks, re-fetch UIDs already shown, or search again for listed gaps.");
+      lines.push("- At most one batched Virtual CA KB Lookup call (up to 6 comma-separated uid or section references) only when a specific condition or rate needed for the calculation is missing; then finalize.");
+      lines.push("- Cite exact [uid] values; keep special-rate capital gains separate from slab-rate income; apply rebate, surcharge/marginal relief, cess, rounding and taxes paid in the evidenced order; disclose stubs, mapping status (split/merged/omitted) and pack attribution.");
+      lines.push("- For amendment footnotes (\"Substituted for ...\"), the main provision text is the operative current text and the footnote is history; do not loop to reconcile. Evidence dossier from the local Virtual CA KB — educational/reference information only, not legal or tax advice.");
 
       let output = lines.join("\n");
-      if (output.length > 38000) {
-        output = `${output.slice(0, 37800).trimEnd()}\n\n[Output truncated for size; retrieve specific UIDs with Virtual CA KB Lookup.]`;
+      if (output.length > MAX_FINAL_CHARS) {
+        output = `${output.slice(0, MAX_FINAL_CHARS - 200).trimEnd()}\n\n[Output truncated for size; answer with the available UIDs or make one batched lookup for a specific missing condition.]`;
       }
       introspectSafely(
         this,

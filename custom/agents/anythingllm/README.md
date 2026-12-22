@@ -44,26 +44,26 @@ Call this **first** for any Indian income-tax question or computation. It is det
 1. Calls `get_stats` for KB status.
 2. Detects topics (new-regime slabs, ESOP/sweat equity, salary/standard deduction, STCG/111A/196, LTCG/112A/198, dividend, interest, surcharge/marginal relief, rebate/87A/156, cess, rounding, holding period) and runs targeted `hybrid_search` queries plus one `query_context` on the full question.
 3. Resolves section references with `resolve_mapping` (letter-suffixed tokens such as `111A`, `112A`, `80C`, `87A` default to old Act → new Act; numeric tokens default to current → prior; use `old:` / `new:` prefixes or UIDs for explicit control), fetches mapped section families with `get_section_neighborhood`, and reads `virtualca://chunks/{uid}` resources to replace truncated top blocks with full untruncated text (then caps each block for output).
-4. Deduplicates, ranks, caps output (24k chars / 26 blocks), runs topic coverage checks, and emits:
+4. Deduplicates, ranks, caps output (`MAX_EVIDENCE_BLOCKS=18`, `MAX_EVIDENCE_CHARS=13500`, `MAX_BLOCK_CHARS=2000`, final safety slice `MAX_FINAL_CHARS=30000`), omits heading-only section lead blocks whose operative text lives in child sub-sections, runs topic coverage checks, and emits:
    - **Section mappings** (direction, status, mapped UIDs, full-text flags);
    - **Coverage checks** (`[covered]` / `[GAP]` per triggered topic);
-   - **Statutory evidence** blocks delimited by `[EVIDENCE uid=...]` with provenance and `has_full_text`/`stub`/`mcp_truncated`/`excerpted`/`track`/`pack`/`mapping_type` flags;
-   - **Warnings and gaps** (stubs excluded, truncated UIDs, omitted lower-ranked blocks, coverage gaps, supplemental pack attribution);
-   - **How to use this dossier** guardrails.
+   - **Statutory evidence** blocks delimited by `[EVIDENCE uid=...]` with compact provenance and `has_full_text`/`stub`/`mcp_truncated`/`excerpted`/`track`/`pack`/`mapping_type` flags (excerpted/truncated flags appear only when applicable);
+   - **Warnings and gaps** (stubs excluded, heading-only leads omitted, excerpted UIDs, omitted lower-ranked blocks, coverage gaps, supplemental pack attribution);
+   - **How to use this dossier** stop rules (answer from the dossier; at most one batched lookup for a specific missing condition; cite exact UIDs and disclose stubs/mappings/packs).
 
 Parameters: `question` (required), `statute_code` (optional hard filter such as `ITA_2025`), `sections` (optional comma-separated references), `top_k` (2–8, default 5).
 
 ### `virtual-ca-kb-lookup` — controlled follow-up
 
-Use after the dossier flags a gap/truncation or for one exact lookup. One `action` per call:
+Use after the dossier is retrieved, and only for a specific missing condition or rate. Prefer **one batched call** (up to 6 UIDs/sections for `chunk`/`mapping`, up to 4 for `neighborhood`), not one call per UID. One `action` per call:
 
 | `action` | Required | Optional | What it returns |
 |---|---|---|---|
-| `chunk` | `uid` | `full` (default `true`) | Requested UID first, then hydrated parent/siblings; `full=true` reads the untruncated `virtualca://chunks/{uid}` resource (falls back to `get_chunk`). |
-| `mapping` | `section` | `from_act`, `to_act` | Section mapping; omit direction for auto-detection; supports `ITA_2025↔ITA_1961` and `ITR_2026↔ITR_1962`. |
-| `neighborhood` | `uid` | `include`, `hops` | Related subsections/rules/forms/xrefs/notes/mappings/pack units via `get_section_neighborhood`. |
+| `chunk` | `uid` (comma-separated, max 6) | `full` (default `true`) | Each requested UID first, then hydrated parent/siblings; `full=true` reads the untruncated `virtualca://chunks/{uid}` resource (falls back to `get_chunk`). Heading-only section blocks expand to their sub-sections when available. |
+| `mapping` | `section` (comma-separated, max 6) | `from_act`, `to_act` | Section mapping(s); omit direction for auto-detection; supports `ITA_2025↔ITA_1961` and `ITR_2026↔ITR_1962`. |
+| `neighborhood` | `uid` (comma-separated, max 4) | `include`, `hops` | Related subsections/rules/forms/xrefs/notes/mappings/pack units via `get_section_neighborhood`. |
 | `search` | `query` | `top_k`, `filters`, `statute_code` | Filtered `hybrid_search` results with scores; filters accept only deterministic keys `statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`. |
-| `ask` | `query` | `top_k`, `statute_code`, `session_id` | Optional Virtual CA server-side verified answer with citations, verification, sources and usage (calls the server LLM; may take longer and fails cleanly if the server LLM is unavailable). |
+| `ask` | `query` | `top_k`, `statute_code`, `session_id` | Optional Virtual CA server-side verified answer with citations, verification, sources and usage (calls the server LLM; may take longer and fails cleanly if the server LLM is unavailable). Not needed for the normal research → answer workflow. |
 | `stats` | — | — | KB counts, packs, LLM gate/model, transport and limits (no secrets). |
 
 Parameters and examples are declared in `virtual-ca-kb-lookup/plugin.json`. Invalid UIDs, filters, include categories, actions, or blank inputs return a clear error string; nothing throws to AnythingLLM.
@@ -82,7 +82,7 @@ See **[INSTALL.md](INSTALL.md)** for exact copy commands and UI steps. Short ver
 - **Read-only KB:** the skills only call retrieval/mapping/session-read tools (plus optional `ask`); none of them valid skill calls learn, mutate packs, export/import or edit the KB. `ask` is optional and is the only action that calls the server LLM; it never exposes reasoning.
 - **Exact citations:** outputs carry tool-returned UIDs and flags; the prompt forbids invented UIDs/section numbers.
 - **No reasoning leakage:** skills never request or print `reasoning_content`, `thinking`, `trace`, or `stm_delta`.
-- **Bounded I/O:** printing tools cap blocks/characters (research ≤ ~38k chars with ~26k evidence content; lookup outputs capped around 24k chars); errors are short sanitized strings; no stack traces returned to the agent.
+- **Bounded I/O:** printing tools cap blocks/characters (research ≤30k chars with 13.5k evidence content and ≤18 blocks; lookup ≤20k chars with a 12k per-block cap); errors are short sanitized strings; no stack traces returned to the agent. The system prompt enforces a strict budget of one research call plus at most one batched lookup call per turn, and a concise final answer (target ≤1,100 words, hard ceiling ~1,600 words / 10,000 chars).
 - **Honest gaps:** coverage checks flag missing evidence. In the current KB the Finance Act 2026 First Schedule surcharge rate tables are not present in chunk text, so the dossier reports a `[GAP]` for surcharge rate tiers/thresholds (the marginal-relief formula text and related clauses may still be retrieved). The prompt instructs the agent to treat unverified rates separately rather than invent them. If you later load a corrected Finance Act/First Schedule document into Virtual CA, the coverage check will pass automatically when rate text is present.
 - **No external network calls beyond your configured Virtual CA MCP URL.** No CDN, no npm packages, no telemetry.
 
@@ -96,9 +96,12 @@ node custom/agents/anythingllm/tests/smoke.mjs
 
 The smoke test exercises validation errors, all lookup actions, the full FY 2026-27 / AY 2027-28 ESOP + STCG + LTCG + dividend/interest scenario, mapping controls, and output invariants (`string` return type, no reasoning fields, expected UIDs/flags). It is independent of AnythingLLM and does not modify anything.
 
+Live reference run inside AnythingLLM (`@agent` on the full FY 2026-27 computation, with the recommended prompt and `AGENT_MAX_TOOL_CALLS=4`): 2 tool calls total (research + one batched 6-UID lookup), 473 s (down from 1,041 s and ~26 calls before), 24,843 completion tokens (down from 54,427), and a 4,175-character / 617-word final answer with conditional computation, `[GAP]` surcharge disclosure, mapping statuses and 14 verified `[uid]` citations.
+
 ## Notes and limits
 
 - Custom skills are supported in AnythingLLM Desktop (1.6.5+) and self-hosted Docker/local; they are **not available on AnythingLLM Cloud**.
 - Virtual CA embedded storage is single-process: run only one serving transport (`virtual-ca mcp` **or** `virtual-ca ui`) against the same `LOCAL_KB_DIR`. The MCP server is loopback by default and has no authentication; only use remote binds on trusted networks.
 - The `ask` action calls Virtual CA's internal LLM gateway; if that LLM is misconfigured or disabled, the action returns a clean fallback message. `virtual-ca-tax-research` and all other lookup actions do not need the server LLM and remain fully usable.
+- AnythingLLM's `generic-openai` provider wraps any gateway `reasoning_content` into think-style tags inside its stored/streamed `textResponse` for its own reasoning UI. The skills never request or print reasoning, and the final answer after that wrapper is length-controlled by the prompt; to reduce raw reasoning latency/text, lower the reasoning budget in the gateway/model configuration (Virtual CA's own UI exposes `reasoning_budget_tokens`, but AnythingLLM's provider does not forward that field).
 - These skills provide educational/reference research support from your loaded KB; they are not legal or tax advice.

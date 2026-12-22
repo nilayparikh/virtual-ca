@@ -1,6 +1,6 @@
 # Virtual CA KB Lookup (`virtual-ca-kb-lookup`)
 
-AnythingLLM custom agent skill for targeted follow-up lookups against the local Virtual CA MCP server. Use it after **Virtual CA Tax Research** reports a gap/truncation, or when you need one exact lookup.
+AnythingLLM custom agent skill for targeted follow-up lookups against the local Virtual CA MCP server. Use it after **Virtual CA Tax Research** only when a specific condition or rate needed for the calculation is missing — and batch multiple UIDs/sections into one call instead of issuing one call per UID.
 
 ## Configuration
 
@@ -11,9 +11,9 @@ AnythingLLM custom agent skill for targeted follow-up lookups against the local 
 | Parameter | Type | Used by | Description |
 |---|---|---|---|
 | `action` | string | all | One of `chunk`, `mapping`, `neighborhood`, `search`, `ask`, `stats`. |
-| `uid` | string | chunk, neighborhood | Exact UID such as `ITA_2025:SEC:202` or `ITA_2025:SUB:196-1-b-i`. |
+| `uid` | string | chunk, neighborhood | Exact UID(s) such as `ITA_2025:SEC:202` or `ITA_2025:SUB:196-1-b-i`. Comma/space-separated lists are batched in one call (max 6 for `chunk`, max 4 for `neighborhood`). |
 | `full` | boolean | chunk | `true` (default) reads untruncated hydrated text from `virtualca://chunks/{uid}`; `false` uses `get_chunk` (1,600-char block cap). |
-| `section` | string | mapping | Section number or UID to resolve, e.g. `111A`, `80C`, `202`, `ITA_2025:SEC:196`. |
+| `section` | string | mapping | Section number or UID to resolve, e.g. `111A`, `80C`, `202`, `ITA_2025:SEC:196`. Comma/space-separated lists are batched in one call (max 6). |
 | `from_act` | string | mapping | Source statute code (`ITA_2025`, `ITA_1961`, `ITR_2026`, `ITR_1962`). |
 | `to_act` | string | mapping | Target statute code. Omit both for auto direction. |
 | `include` | string | neighborhood | Comma-separated categories from `provisos`, `subsections`, `rules`, `forms`, `xrefs`, `notes`, `mapping`, `supplements`. Omit for all. |
@@ -26,10 +26,10 @@ AnythingLLM custom agent skill for targeted follow-up lookups against the local 
 
 ## Actions
 
-- **`chunk`** — reads `virtualca://chunks/{uid}` for full untruncated hydrated blocks (requested UID first, then parent/siblings). Falls back to `get_chunk` if the resource read is unavailable. Output capped around 24k chars; per-block cap 20k for `full=true`.
-- **`mapping`** — calls `resolve_mapping`. Auto-direction prefers old → new for letter-suffixed tokens (`111A`, `80C`, ...) and current → prior for numeric tokens (`202`, `196`, ...); tries the reverse direction if the preferred one has no mapping. Prints direction, `found`, status/statuses, mapped UIDs, `mapping_type`, `raw_reference`, `remarks`, source/target full-text flags, and any non-stub mapped blocks (with a tip to use `neighborhood`/`chunk` when a mapped section block contains only the heading).
-- **`neighborhood`** — calls `get_section_neighborhood` and prints blocks with relation summaries and flags (capped for output).
-- **`search`** — calls `hybrid_search` with strict deterministic filters only; prints scores, returned count, and `embedding_degraded` status.
+- **`chunk`** — reads `virtualca://chunks/{uid}` for full untruncated hydrated blocks (requested UIDs first, then parent/siblings). Accepts up to 6 comma-separated UIDs per call and fetches them concurrently. Heading-only section blocks expand to their sub-sections when available. Falls back to `get_chunk` if the resource read is unavailable. Output capped at 20k chars; per-block cap 12k for `full=true`.
+- **`mapping`** — calls `resolve_mapping` for each of up to 6 comma-separated sections in one call (concurrent, ordered results). Auto-direction prefers old → new for letter-suffixed tokens (`111A`, `80C`, ...) and current → prior for numeric tokens (`202`, `196`, ...); tries the reverse direction if the preferred one has no mapping. Prints direction, `found`, status/statuses, mapped UIDs, `mapping_type`, `raw_reference`, `remarks`, source/target full-text flags and mapped full-text target UIDs.
+- **`neighborhood`** — calls `get_section_neighborhood` for up to 4 comma-separated UIDs in one call and prints blocks with relation summaries and flags (capped at 20k chars).
+- **`search`** — calls `hybrid_search` with strict deterministic filters only; prints scores, returned count, and `embedding_degraded` status (capped at 20k chars).
 - **`ask`** — optional call to Virtual CA `ask` (server LLM). Formats the verified answer, citations, verification, warnings, sources and token usage only — never trace/reasoning/STM internals. If the server LLM is disabled or fails, returns a clear fallback message recommending retrieval actions.
 - **`stats`** — calls `get_stats` and prints compact KB counts, packs, LLM gate/model, transport and limits.
 
@@ -44,8 +44,8 @@ AnythingLLM custom agent skill for targeted follow-up lookups against the local 
 
 See `plugin.json` `examples`:
 
-- `{"action":"chunk","uid":"ITA_2025:SEC:73","full":true}`
-- `{"action":"mapping","section":"111A"}`
+- `{"action":"chunk","uid":"ITA_2025:SEC:73,ITA_2025:SUB:196-1-b-i","full":true}`
+- `{"action":"mapping","section":"111A,80C"}`
 - `{"action":"neighborhood","uid":"ITA_2025:SEC:196","include":"subsections,xrefs"}`
 
 ## Files

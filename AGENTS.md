@@ -393,8 +393,8 @@ virtual-ca/
 │                            # packs/ — 7 illustrative mandatory/developmental packs (6 pack_ids) + README.md
 ├── scripts/                 # integration_check.py (live gateway + optional real bundle + optional
 │                            # MCP SDK smoke), learn_reference_bundle.py, probe_reference_bundle.py
-├── custom/agents/anythingllm/  # copy-only AnythingLLM custom agent skill package (not installed
-│                            # into AnythingLLM storage): virtual-ca-tax-research (retrieval dossier),
+├── custom/agents/anythingllm/  # AnythingLLM custom agent skill package (copy into AnythingLLM
+│                            # storage; local installs synced): virtual-ca-tax-research (retrieval dossier),
 │                            # virtual-ca-kb-lookup (targeted follow-up/ask), SYSTEM_PROMPT.md,
 │                            # INSTALL.md, README.md, tests/smoke.mjs
 ├── src/virtual_ca/
@@ -1779,6 +1779,15 @@ original `.zip` and one-off `sanitize_bundle.py` live under
     `mini_learn_ask` verified with 2 citations / 0 repairs, `mcp_smoke` verified `ask` with 6
     citations).
 
+- **2026-12-22 — AnythingLLM tax-agent workflow tuning (batched lookup, tool/length budgets)**
+
+  - Updated `custom/agents/anythingllm/SYSTEM_PROMPT.md`: strict per-turn budget of one research call plus at most one batched lookup call (2 tool calls total), no expansion/re-fetch of already-shown evidence or listed `[GAP]`s, and a concise answer target of ≤1,100 words (hard ceiling ~1,600 words / 10,000 chars).
+  - Updated `virtual-ca-kb-lookup/handler.js`: `chunk`/`mapping` accept up to 6 comma-separated UIDs/sections per call, `neighborhood` up to 4; compact per-block caps (lookup output ≤20k chars, per-block cap 12k) and `ask` documented as optional only. Updated `virtual-ca-tax-research/handler.js`: 18 evidence blocks / 13.5k evidence chars / 2k per block / 30k final slice, and heading-only section lead blocks omitted when operative text lives in child sub-units. Synced `plugin.json`, READMEs, `README.md`, `INSTALL.md` (including measured live-run notes and the AnythingLLM reasoning-wrapper caveat) and extended `tests/smoke.mjs` assertions.
+  - Verification: `node --check` passed on both handlers and smoke harness; `node tests/smoke.mjs` live MCP smoke passed (all assertions; 18,821 chars / 4,019 ms). Installed skill copies under AnythingLLM `storage/plugins/agent-skills/` are byte-identical to source (handler/plugin/README SHA-256 checked).
+  - Installed AnythingLLM runtime limits (`AGENT_MAX_TOOL_CALLS=4`, `GENERIC_OPEN_AI_MAX_TOKENS=32768` in AnythingLLM storage `.env`), updated workspace 15 `openAiPrompt` in `anythingllm.db` to the exact 9,380-char/57-line prompt (SHA-256 prefix `1046e6ea3869`), restarted AnythingLLM, and kept a consistent DB/env/skills backup.
+  - Live API `@agent` run on the same full FY 2026-27 computation as chat 197: 473.2 s metrics / 482.4 s wall (from 1,040.7 s), completion 24,843 tokens (from 54,427), prompt 36,743 (from 429,693), visible final answer 4,175 chars / 617 words (from 7,063 chars), exactly 2 tool calls (research + one batched lookup of 6 UIDs) vs ~26 calls/max-tool warnings. Logs confirm both skills attached, reranker 40→15 tools in 3.7 s, and no max-tool-call warnings; visible answer includes conditional computation, `[GAP]` surcharge disclosure, mapping statuses and `[uid]` citations. Deterministic audit: all 14 cited `[uid]` values resolve to full-text chunks in `.local_kb`, graph mapping types match, prior-Act targets are stubs, and arithmetic/rounding reconciles.
+  - Raw AnythingLLM response still contains a 77,155-char wrapped reasoning block before the final answer (total stored text 81,345 chars; AnythingLLM adds think tags): diagnosed as AnythingLLM's own `GenericOpenAiLLM.handleStream` wrapping gateway `reasoning_content` for its reasoning UI, not skill/MCP leakage (skills never request/print reasoning). Gateway accepts `reasoning_budget_tokens` (64 → 65 reasoning tokens) but ignores `reasoning_effort` and advertises no `reasoning_efforts`, so AnythingLLM's per-chat reasoning control is unavailable without vendor/provider changes; vendor files were left unmodified.
+
 - **2026-12-22 — AnythingLLM custom agent skills package (`custom/agents/anythingllm/`)**
   - Added copy-only AnythingLLM custom skill package (no changes to Virtual CA runtime or AnythingLLM storage):
     `virtual-ca-tax-research` (hubId `virtual-ca-tax-research`; deterministic retrieval dossier over the
@@ -1828,4 +1837,4 @@ original `.zip` and one-off `sanitize_bundle.py` live under
 - [x] Information Packs (mandatory/developmental) - plan + 7 example fixtures (`PLAN.md`, `data/examples/packs/`), generic pack pipeline (`packs/`), `pack` CLI, `info_packs` registry (schema v2), replacement/rollback, remove/hard reset/session pruning, serving authority/expansion/verifier integration, KB transfer, docs + tests (579 passed, 2 live-skipped)
 - [x] MCP server (Streamable HTTP) - optional `[mcp]` extra, `virtual-ca mcp` CLI, stateless JSON `/mcp` app with SDK DNS-rebinding allowlist + `--allow-remote` gate, 10 Serving-only strict tools (incl. grounded `ask`, sessions, stats), 8 resources (incl. full `chunks/{uid}`), 3 static prompt templates, no reasoning exposure, shared validation helpers, docs (`docs/MCP.md` + ARCHITECTURE §5.5/README/AGENTS/BENCHMARK), integration MCP smoke + live test, full verification
 - [x] Model alias config - default/`.env` model IDs updated to `local-embeddings` (Qwen3 Embedding 4B, identical vectors) and `local-llm`; tests/docs updated, existing `.local_kb` query/ask/UI SSE validated, stale UI/MCP processes restarted, 683 passed + live integration PASS
-- [x] AnythingLLM custom agent skills - copy-only package under `custom/agents/anythingllm/` (virtual-ca-tax-research + virtual-ca-kb-lookup, SYSTEM_PROMPT/README/INSTALL, live smoke test) using local Virtual CA MCP retrieval/full-chunk resources; no AnythingLLM installation performed
+- [x] AnythingLLM custom agent skills - package under `custom/agents/anythingllm/` (virtual-ca-tax-research + virtual-ca-kb-lookup, SYSTEM_PROMPT/README/INSTALL, live smoke test) using local Virtual CA MCP retrieval/full-chunk resources; installed/synced locally in AnythingLLM storage with runtime limits and workspace prompt; live API `@agent` run verified
