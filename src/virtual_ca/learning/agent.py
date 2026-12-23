@@ -318,21 +318,26 @@ class LearningAgent:
             warnings.extend(parsed.warnings)
             mappings = parsed.mappings
             forms: list[FormSpan] = []
+            schedules = detect_schedules(doc.blocks)
+            schedule_boundary = schedules[0].start_block if schedules else None
             if unit_kind == "rule":
                 forms = detect_forms(doc.blocks)
                 region_end = first_rule_region_boundary(doc.blocks)
                 segmentation = segment_rule_units(doc.blocks, region_end_block=region_end)
             elif mappings:
                 expected: list[int] | None = sorted({m.new_section_number for m in mappings})
-                segmentation = segment_sections(doc.blocks, expected=expected)
+                segmentation = segment_sections(
+                    doc.blocks, expected=expected, region_end_block=schedule_boundary
+                )
             else:
                 # Bare Act without mapping tables: domain profile expectation.
                 expected = list(range(1, 537)) if statute_code == "ITA_2025" else None
-                segmentation = segment_bare_units(doc.blocks, expected=expected)
+                segmentation = segment_bare_units(
+                    doc.blocks, expected=expected, region_end_block=schedule_boundary
+                )
             warnings.extend(segmentation.warnings)
 
             chapters = stitch_chapter_titles(doc.blocks, detect_chapters(doc.blocks))
-            schedules = detect_schedules(doc.blocks)
 
             section_texts: dict[str, str] = {}
             lead_by_section: dict[str, str] = {}

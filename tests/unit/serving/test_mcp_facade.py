@@ -93,6 +93,9 @@ async def test_section_neighborhood_and_resolve_mapping_helpers() -> None:
         assert split.payload["mapping_statuses"] == ["split"]
         assert [block.uid for block in split.blocks] == [
             "ITA_2025:SEC:20",
+            "ITA_2025:SUB:20-1",
+            "ITA_2025:SUB:20-2",
+            "ITA_2025:SUB:20-3",
             "ITA_1961:SEC:20",
             "ITA_1961:SEC:21",
         ]
@@ -103,12 +106,20 @@ async def test_section_neighborhood_and_resolve_mapping_helpers() -> None:
         assert [block.uid for block in merged.blocks] == [
             "ITA_1961:SEC:44",
             "ITA_2025:SEC:25",
+            "ITA_2025:SUB:25-1",
+            "ITA_2025:SUB:25-2",
             "ITA_2025:SEC:26",
+            "ITA_2025:SUB:26-1",
+            "ITA_2025:SUB:26-2",
         ]
 
         new_mapping = virtual_ca.resolve_mapping("30", "ITA_2025", "ITA_1961")
         assert new_mapping.payload["status"] == "new"
-        assert [block.uid for block in new_mapping.blocks] == ["ITA_2025:SEC:30"]
+        assert [block.uid for block in new_mapping.blocks] == [
+            "ITA_2025:SEC:30",
+            "ITA_2025:SUB:30-1",
+            "ITA_2025:SUB:30-2",
+        ]
 
         unsupported = virtual_ca.resolve_mapping("10", "ITA_2025", "ITA_2025")
         assert unsupported.payload["found"] is False

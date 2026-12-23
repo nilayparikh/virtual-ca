@@ -57,8 +57,19 @@ responses remain `no-store`. An already-open tab just needs a reload.
   **Download** actions in the memo header: Copy writes the raw Markdown answer (with `[uid]`
   citations) to the clipboard, and Download (the save/export action) saves it as
   `virtual-ca-answer-<memo>-<date>.md`; Query memos export a Markdown digest of the question and
-  retrieved blocks. Both actions are hidden until the turn is finalized and stay entirely in
-  the browser.
+  retrieved blocks; a visible pre-repair tab exports as `virtual-ca-pre-repair-<memo>-<date>.md`.
+  Both actions are hidden until the turn is finalized and stay entirely in the browser.
+- **Pre-repair vs final verified answer tabs** — when initial deterministic verification triggers
+  `answer_repair_v1` and changes the answer, the completed Ask memo shows an inline two-tab
+  switcher: **Pre-repair draft** and **Final verified** (or **Final · needs review** when final
+  verification still fails). The pre-repair tab shows the draft before repair with a notice that
+  it is unverified and not the saved answer, so you can compare what grounding/repair added or
+  corrected. Tabs support click plus Left/Right/Home/End keyboard switching, ARIA tab/tabpanel
+  roles and roving tabindex; selection is per memo and does not scroll the conversation. Tabs
+  stay hidden for un-repaired turns and for repair failures that leave the answer unchanged.
+  Copy/Download follow the visible tab. The server sends a one-time `answer_snapshot` event
+  (`{stage: "pre_repair", text}`) when repair starts and carries `Answer.pre_repair_answer` in
+  the authoritative `done` payload (both streaming and non-streaming requests).
 - **Query mode** - context-only retrieval with no LLM call, listing retrieved blocks that open
   in the Sources panel. Advanced controls add `top_k` (1-50), optional statute filter and
   **Max tool calls** for Ask mode.
@@ -97,9 +108,44 @@ responses remain `no-store`. An already-open tab just needs a reload.
   `llm_model`, `thinking_levels` (level, label, configured `reasoning_effort`),
   `defaults.thinking_level`, `defaults.max_tool_calls` and `limits.context_window_tokens`;
   `Answer.trace.usage` carries the aggregate totals.
-- **Sessions** — reuses short-term memory (`New session` creates a fresh session, `Reset` clears
-  the current one). The session ID is remembered in `localStorage`; reloading restores STM
+- **Sessions** — reuses server short-term memory (`New session` creates a fresh session, `Reset`
+  confirms, clears the server session, deletes any matching browser-saved copy, and starts a new
+  session). The last-active session ID is remembered in `localStorage`; reloading restores STM
   turns/profile/summary but not earlier live diagnostics.
+- **Browser-saved sessions (client-side only)** — **Save session** stores a compact Ask-only
+  transcript snapshot in `localStorage` (`virtual-ca.savedSessions.v2`, up to 30 entries and about
+  1.5M serialized characters): completed question/answer pairs, optional distinct pre-repair
+  draft (so restored memos keep their answer tabs), cited UIDs, verification flag and timestamps;
+  Query turns, trace, sources, thinking, raw events and attachments are never saved. Existing
+  `virtual-ca.savedSessions.v1` data is read and migrated to v2 on load; the legacy key is removed
+  after a successful v2 write. There is one entry per server session ID; after the first explicit
+  save, completed Ask turns
+  auto-update that entry (the button shows **Saved** / **Save changes**);
+  **Delete saved copy** removes only the browser copy. The saved-sessions dropdown restores a
+  snapshot immediately and sets it as the active session, then background-checks
+  `GET /api/sessions/{id}` to show whether server STM is still active or appears
+  expired/reset/different; earlier visible turns are not re-sent to the model, so continuing on a
+  fresh server session starts from the new question. `New session` auto-saves an unsaved current
+  conversation first; `Reset` also removes the matching browser copy. Storage data is treated as
+  untrusted and validated on load; quota/blocked-storage/corrupt-data failures show a toast and
+  never report a session as saved. No server endpoint or storage change is involved; server STM
+  restores contain only the final answer, so restored tabs are available only from browser
+  snapshots.
+- **Knowledge-graph explorer (`/graph`, read-only)** — the **Graph** link in the chat header
+  opens a separate zero-build explorer page over the same local graph. Search nodes by UID,
+  title or identifier (node-label filter, up to 50 results) and load a bounded 1–2 hop
+  neighborhood with optional edge-type filters. The canvas supports pan, wheel zoom, node
+  drag, click-to-select nodes/edges and double-click/node-button expansion (merged into the
+  current view); stubs are dashed, `MAPS_FROM` mapping types are shown, and every view marks
+  truncation when limits are hit. The inspector drawer shows selected node/edge properties
+  (node label/statute/stub/full-text/mapping badges, provenance, incident edges) and can fetch
+  a capped hydrated text preview (`Load hydrated text`) for the selected UID. Read-only GET
+  endpoints: `/api/graph/overview`, `/api/graph/search`, `/api/graph/neighborhood`,
+  `/api/graph/chunk`. Server caps: search default 20 / max 50; neighborhood max 250 nodes and
+  600 edges; hydrated preview max 12 blocks at 4,000 characters each; property strings max
+  2,000 characters and `source_path` is dropped. No LLM call, no session/KB write, no whole-graph
+  dump, and no secrets/source paths/hashes/sessions/thinking; the page shares the same CSP,
+  theme and text-size localStorage keys as the chat UI and has no vector-explorer view yet.
 - **KB docket and appearance** — knowledge-base statistics from `/api/stats`, light/dark theme,
   keyboard-friendly composer, responsive layout, and reduced-motion support.
 
@@ -116,12 +162,17 @@ responses remain `no-store`. An already-open tab just needs a reload.
   errors return a generic message and secrets are never exposed in capabilities or events. Ask
   attachments bypass the LLM cache (content is ephemeral), while metadata-only summaries appear
   in live events/trace.
-- v1 scope is Serving only: chat/query, stats, sessions and toggles. Learning (including
+- Browser-saved sessions are stored unencrypted in this browser's `localStorage`; they are not sent
+  to the server as history and can be removed with **Delete saved copy** or **Reset** (exports/KB
+  packages do not include them). Clearing browser storage removes them.
+- v1 scope is Serving only: chat/query, stats, sessions, toggles and the read-only graph
+  explorer (`/graph`). Learning (including
   Information Pack learn/remove/reset), KB export/import and review mutations are intentionally
   CLI-only (they close or replace embedded storage).
 - Library entry point: `VirtualCA.ask_stream()` yields typed `AgentEvent`s (`turn_started`,
-  `stage`, `thinking`, `llm_call`, `answer_delta`, `answer_reset`, `tool_call`, `tool_result`,
-  `verification`, `stm_update`, `warning`, `error`, `done`); `ask()` and `ask_stream()` accept
+  `stage`, `thinking`, `llm_call`, `answer_snapshot`, `answer_delta`, `answer_reset`, `tool_call`,
+  `tool_result`, `verification`, `stm_update`, `warning`, `error`, `done`); `ask()` and
+  `ask_stream()` accept
   `thinking_level` (`low`/`mid`/`high`, resolved to the configured gateway `reasoning_effort`
   tier) as well as explicit `reasoning_effort` (forwarded to `LLMClient.chat`; no token-count
   hard cap). Both also accept optional `max_tool_calls` (non-negative; `0` disables tools;

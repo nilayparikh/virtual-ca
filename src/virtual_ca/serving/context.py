@@ -9,7 +9,8 @@ statutory text is wrapped in untrusted-data delimiters.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from datetime import date
 from typing import Any, cast
 
 from virtual_ca.documents.normalize import parse_uid
@@ -108,7 +109,12 @@ def authority_rank(tier: AuthorityTier) -> int:
     return AUTHORITY_ORDER.index(tier)
 
 
-def chunk_to_block(chunk: Chunk, *, stub: bool | None = None) -> ContextBlock:
+def chunk_to_block(
+    chunk: Chunk,
+    *,
+    stub: bool | None = None,
+    effective_date: date | None = None,
+) -> ContextBlock:
     """Convert a canonical chunk to a provenance-rich context block."""
     metadata = chunk.metadata
     is_stub = (not metadata.has_full_text) if stub is None else stub
@@ -126,6 +132,7 @@ def chunk_to_block(chunk: Chunk, *, stub: bool | None = None) -> ContextBlock:
         mapping_type=metadata.mapping_type,
         mapping_remarks=metadata.mapping_remarks,
         authority_tier=authority_tier_for_chunk(chunk),
+        effective_date=effective_date,
         track=metadata.track,
         pack_id=metadata.pack_id,
         revision=metadata.revision,
@@ -246,6 +253,8 @@ def render_context_block(block: ContextBlock, *, max_chars: int | None = None) -
         f'has_full_text="{str(block.has_full_text).lower()}"',
         f'stub="{str(block.stub).lower()}"',
     ]
+    if block.effective_date is not None:
+        attrs.append(f'effective_date="{block.effective_date.isoformat()}"')
     if block.track != "statutory":
         attrs.append(f'track="{block.track}"')
         if block.pack_id:
@@ -316,6 +325,7 @@ def assemble_context(
     max_chars: int = 24000,
     max_blocks: int | None = None,
     max_block_chars: int | None = 6000,
+    preferred_uids: Collection[str] | None = None,
 ) -> list[ContextBlock]:
     """Select blocks within a char budget and order them by authority tier.
 
@@ -323,10 +333,12 @@ def assemble_context(
     descending retrieval-score order (so highly relevant prior-Act stubs,
     rules, forms and memory notes are not crowded out by long current-Act
     blocks), with per-block content capped at ``max_block_chars`` before the
-    budget check. The selected blocks are then **ordered** by authority tier
-    (authority order primary, relevance within tier) for the prompt context.
-    When even the first block exceeds the budget it is truncated so callers
-    always receive at least one block when candidates exist.
+    budget check. ``preferred_uids`` optionally prioritizes primary hits ahead
+    of supporting hydration blocks during selection. The selected blocks are
+    then **ordered** by authority tier (authority order primary, relevance
+    within tier) for the prompt context. When even the first block exceeds the
+    budget it is truncated so callers always receive at least one block when
+    candidates exist.
     """
     deduped: dict[str, ContextBlock] = {}
     for block in blocks:
@@ -344,10 +356,12 @@ def assemble_context(
         return block
 
     candidates = [capped(block) for block in deduped.values()]
+    preferred = set(preferred_uids) if preferred_uids is not None else set()
 
-    def select_key(block: ContextBlock) -> tuple[float, int, str]:
+    def select_key(block: ContextBlock) -> tuple[int, float, int, str]:
         tier = block.authority_tier or authority_tier_for_block(block)
         return (
+            0 if block.uid in preferred else 1,
             -float(score_map.get(block.uid, 0.0)),
             authority_rank(tier),
             block.uid,

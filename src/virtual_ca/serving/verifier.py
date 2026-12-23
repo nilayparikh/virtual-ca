@@ -16,7 +16,8 @@ Checks:
    answer must be an explicit insufficient-information/refusal response.
 6. **No reasoning leakage** — ``reasoning_content`` must not appear in answers.
 
-Soft warnings (no repair): regime/AY mismatch with the taxpayer profile, and
+Soft warnings (no repair): regime/AY mismatch with the taxpayer profile,
+question tax year preceding a cited provision's effective date, and
 prior-law-only reliance when current-act context exists.
 """
 
@@ -25,6 +26,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
+from datetime import date
 
 from virtual_ca.documents.normalize import parse_uid
 from virtual_ca.models import (
@@ -289,6 +291,7 @@ def verify_answer(
     profile: TaxpayerProfile | None = None,
     reasoning: str | None = None,
     attachments: Sequence[Attachment] | None = None,
+    question: str | None = None,
 ) -> VerificationReport:
     """Run the deterministic verification gate over a draft/final answer.
 
@@ -489,7 +492,16 @@ def verify_answer(
     checks["no_reasoning_leakage"] = leakage_ok
 
     # --- Soft warnings (no repair) ------------------------------------
-    warnings.extend(_soft_warnings(body, cited_uids or [], block_by_uid, blocks, profile))
+    warnings.extend(
+        _soft_warnings(
+            body,
+            cited_uids or [],
+            block_by_uid,
+            blocks,
+            profile,
+            question=question,
+        )
+    )
 
     passed = not failures
     return VerificationReport(
@@ -506,6 +518,8 @@ def _soft_warnings(
     block_by_uid: dict[str, ContextBlock],
     blocks: Sequence[ContextBlock],
     profile: TaxpayerProfile | None,
+    *,
+    question: str | None = None,
 ) -> list[str]:
     warnings: list[str] = []
     cited_blocks = [block_by_uid[uid] for uid in cited_uids if uid in block_by_uid]
@@ -545,6 +559,24 @@ def _soft_warnings(
                     f"profile assessment_year {assessment_slot.value!r} differs from cited "
                     f"provision year(s): " + ", ".join(mismatch_ay)
                 )
+    periods = _tax_periods(question or "")
+    if profile is not None and profile.assessment_year is not None:
+        periods.extend(_tax_periods(profile.assessment_year.value))
+    if cited_blocks and periods and not _discloses_year_inapplicability(answer):
+        effective_mismatches: list[str] = []
+        for block in cited_blocks:
+            if block.effective_date is None:
+                continue
+            if any(date(fy_start, 4, 1) < block.effective_date for _label, fy_start in periods):
+                effective_mismatches.append(
+                    f"{block.uid} (effective {block.effective_date.isoformat()})"
+                )
+        if effective_mismatches:
+            year_labels = ", ".join(dict.fromkeys(label for label, _start in periods))
+            warnings.append(
+                f"question tax year(s) {year_labels} may precede the effective date of cited "
+                f"provision(s): " + ", ".join(effective_mismatches)
+            )
     if cited_blocks:
         all_prior = all(
             (not block.has_full_text)
@@ -565,6 +597,44 @@ def _soft_warnings(
                 "available"
             )
     return warnings
+
+
+def _tax_periods(text: str) -> list[tuple[str, int]]:
+    """Return ``(label, financial_year_start)`` pairs mentioned in ``text``.
+
+    ``FY`` labels start in the stated calendar year; ``AY`` labels map back one
+    year to the financial year (AY 2026-27 -> FY 2025-26); ``TY`` (tax year)
+    labels follow the stated start year.
+    """
+    if not text.strip():
+        return []
+    extraction = extract_citations(text)
+    periods: list[tuple[str, int]] = []
+    for group, offset in (
+        (extraction.financial_years, 0),
+        (extraction.assessment_years, -1),
+        (extraction.tax_years, 0),
+    ):
+        for label in group:
+            match = re.search(r"(\d{4})", label)
+            if match is None:
+                continue
+            fy_start = int(match.group(1)) + offset
+            periods.append((label, fy_start))
+    return periods
+
+
+def _discloses_year_inapplicability(answer: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:not\s+(?:yet\s+)?in\s+force|not\s+applicable|does\s+not\s+apply|"
+            r"do\s+not\s+apply|did\s+not\s+apply|before\s+(?:its\s+|the\s+)?"
+            r"(?:commencement|effective\s+date)|precedes?\s+(?:the\s+|its\s+)?"
+            r"(?:commencement|effective\s+date))\b",
+            answer,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _norm_year(value: str) -> str:

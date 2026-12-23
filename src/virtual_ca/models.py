@@ -602,6 +602,7 @@ class ContextBlock(_Model):
     mapping_type: MappingType | None = None
     mapping_remarks: str | None = None
     authority_tier: AuthorityTier | None = None
+    effective_date: date | None = None
     track: LearningTrack = "statutory"
     pack_id: str | None = None
     revision: str | None = None
@@ -659,10 +660,14 @@ class Answer(_Model):
     ``trace`` carries optional execution details (retrieval seed, tool calls,
     verification/repair stages) surfaced by ``--show-trace``. ``stm_delta``
     summarizes the Short-Term Memory updates applied after the turn.
+    ``pre_repair_answer`` is set only when initial verification triggered a
+    repair attempt and holds the exact draft that preceded repair; the final
+    ``answer``, citations, verification and STM remain authoritative.
     """
 
     question: str
     answer: str
+    pre_repair_answer: str | None = None
     citations: list[Citation] = Field(default_factory=list)
     blocks: list[ContextBlock] = Field(default_factory=list)
     verification: VerificationReport = Field(default_factory=VerificationReport)

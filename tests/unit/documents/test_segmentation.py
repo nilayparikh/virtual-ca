@@ -327,6 +327,58 @@ def test_segment_bare_units_reports_missing_and_ignores_footnotes() -> None:
     assert any("sections not detected: 2" in warning for warning in result.warnings)
 
 
+def test_segment_bare_units_region_boundary_excludes_trailing_schedule_and_finance_act() -> None:
+    blocks = [
+        block("Repeal and savings.", label="section_header"),
+        block("536. (1) The Income-tax Act, 1961 is hereby repealed."),
+        block("THE FIRST SCHEDULE", label="section_header"),
+        block("Rates of income-tax."),
+        block("THE FINANCE ACT, 2026", label="section_header"),
+        block("1. (1) This Act may be called the Finance Act, 2026."),
+    ]
+    schedules = detect_schedules(blocks)
+    assert [(span.roman, span.start_block) for span in schedules] == [("I", 2)]
+
+    result = segment_bare_units(blocks, expected=[536], region_end_block=schedules[0].start_block)
+    assert [span.section_id for span in result.sections] == ["536"]
+    span = result.sections[0]
+    assert span.end_block < schedules[0].start_block
+    text = span_text(
+        blocks,
+        start_block=span.start_block,
+        start_offset=span.start_offset,
+        end_block=span.end_block,
+        end_offset=span.end_offset,
+    )
+    assert "Income-tax Act, 1961 is hereby repealed" in text
+    assert "Rates of income-tax" not in text
+    assert "Finance Act, 2026" not in text
+
+
+def test_segment_sections_region_boundary_excludes_trailing_schedule() -> None:
+    blocks = [
+        block("Repeal and savings. 536. (1) The Income-tax Act, 1961 is hereby repealed."),
+        block("THE FIRST SCHEDULE", label="section_header"),
+        block("Rates of income-tax."),
+        block("1. (1) This Act may be called the Finance Act, 2026."),
+    ]
+    schedules = detect_schedules(blocks)
+    assert schedules[0].start_block == 1
+    result = segment_sections(blocks, expected=[536], region_end_block=schedules[0].start_block)
+    assert [span.section_id for span in result.sections] == ["536"]
+    span = result.sections[0]
+    assert span.end_block < schedules[0].start_block
+    text = span_text(
+        blocks,
+        start_block=span.start_block,
+        start_offset=span.start_offset,
+        end_block=span.end_block,
+        end_offset=span.end_offset,
+    )
+    assert "Income-tax Act, 1961 is hereby repealed" in text
+    assert "Finance Act, 2026" not in text
+
+
 def test_segment_rule_units_detects_rules_forms_and_region_boundary() -> None:
     blocks = [
         block(

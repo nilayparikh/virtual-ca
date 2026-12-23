@@ -172,3 +172,69 @@ class GraphStoreContract:
         store.upsert_edge(_edge("a", "b"))
         store.clear()
         assert store.stats() == {"nodes": 0, "edges": 0}
+
+    def test_label_and_edge_type_counts(self) -> None:
+        store = self.make_store()
+        store.upsert_nodes(
+            [
+                _node("sec-15", "Section", title="Deductions"),
+                _node("sec-150", "Section", title="Other"),
+                _node("sub-15-1", "SubSection", title="Sub-section (1)"),
+                _node("concept", "Concept", name="Deduction", aliases=["deduct"]),
+            ]
+        )
+        store.upsert_edge(_edge("sec-15", "sec-150", "CROSS_REFERENCES", key="r1"))
+        store.upsert_edge(_edge("sec-15", "sec-150", "CROSS_REFERENCES", key="r2"))
+        store.upsert_edge(_edge("sub-15-1", "sec-15", "CONTAINS"))
+        assert store.label_counts() == {"Section": 2, "SubSection": 1, "Concept": 1}
+        assert store.edge_type_counts() == {"CROSS_REFERENCES": 2, "CONTAINS": 1}
+
+    def test_search_nodes_ranking_filters_and_limit(self) -> None:
+        store = self.make_store()
+        store.upsert_nodes(
+            [
+                _node("ITA_2025:SEC:15", "Section", title="Deductions.", has_full_text=True),
+                _node("ITA_2025:SEC:150", "Section", title="Other deduction."),
+                _node("ITA_2025:SUB:15-1", "SubSection", title="Sub-section (1) of 15"),
+                _node("ITA_2025:RULE:5", "Rule", title="Rule 5"),
+                _node("CONCEPT:deduction", "Concept", name="Deduction", aliases=["deduct"]),
+            ]
+        )
+        # Exact identifier match ranks first, then prefix/substring matches by UID.
+        results, total = store.search_nodes("15")
+        assert total == 3
+        assert [node.uid for node in results] == [
+            "ITA_2025:SEC:15",
+            "ITA_2025:SEC:150",
+            "ITA_2025:SUB:15-1",
+        ]
+        limited, limited_total = store.search_nodes("15", limit=1)
+        assert [node.uid for node in limited] == ["ITA_2025:SEC:15"]
+        assert limited_total == total
+        # Empty query lists nodes filtered by label ordered by UID.
+        rules, rule_total = store.search_nodes("", labels=["Rule"])
+        assert [node.uid for node in rules] == ["ITA_2025:RULE:5"]
+        assert rule_total == 1
+        # Title/name/alias matching is case-insensitive.
+        found, found_total = store.search_nodes("deduct")
+        assert found_total == 3
+        assert {node.uid for node in found} >= {
+            "CONCEPT:deduction",
+            "ITA_2025:SEC:15",
+            "ITA_2025:SEC:150",
+        }
+        with pytest.raises(ValueError, match="limit"):
+            store.search_nodes("x", limit=0)
+        assert store.search_nodes("no-such-node") == ([], 0)
+
+    def test_search_nodes_prefers_non_stub_exact_matches(self) -> None:
+        store = self.make_store()
+        store.upsert_nodes(
+            [
+                _node("ITA_1961:SEC:15", "Section", stub=True, has_full_text=False),
+                _node("ITA_2025:SEC:15", "Section", stub=False, has_full_text=True),
+            ]
+        )
+        results, total = store.search_nodes("15")
+        assert total == 2
+        assert [node.uid for node in results] == ["ITA_2025:SEC:15", "ITA_1961:SEC:15"]

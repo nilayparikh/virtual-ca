@@ -207,7 +207,14 @@ async def test_resolve_mapping_split_merged_new_and_parity(serving_kb: Any) -> N
         ]
         assert all("remarks" in mapping for mapping in split["mappings"])
         blocks = {block["uid"]: block for block in split["blocks"]}
-        assert set(blocks) == {"ITA_2025:SEC:20", "ITA_1961:SEC:20", "ITA_1961:SEC:21"}
+        assert set(blocks) == {
+            "ITA_2025:SEC:20",
+            "ITA_2025:SUB:20-1",
+            "ITA_2025:SUB:20-2",
+            "ITA_2025:SUB:20-3",
+            "ITA_1961:SEC:20",
+            "ITA_1961:SEC:21",
+        }
         assert blocks["ITA_2025:SEC:20"]["has_full_text"] is True
         assert blocks["ITA_2025:SEC:20"]["stub"] is False
         assert blocks["ITA_2025:SEC:20"]["content_truncated"] is False
@@ -267,7 +274,11 @@ async def test_resolve_mapping_split_merged_new_and_parity(serving_kb: Any) -> N
         assert new_mapping["found"] is True
         assert new_mapping["status"] == "new"
         assert new_mapping["mappings"] == []
-        assert [block["uid"] for block in new_mapping["blocks"]] == ["ITA_2025:SEC:30"]
+        assert [block["uid"] for block in new_mapping["blocks"]] == [
+            "ITA_2025:SEC:30",
+            "ITA_2025:SUB:30-1",
+            "ITA_2025:SUB:30-2",
+        ]
 
         # Child/subsection references resolve via their base section.
         subsection = (
@@ -630,6 +641,7 @@ async def test_ask_compact_shape_budget_and_no_reasoning(serving_kb: Any) -> Non
         source = payload["sources"][0]
         assert source["has_full_text"] is True
         assert source["stub"] is False
+        assert source["effective_date"] == "2026-04-01"
         assert source["track"] == "statutory"
         assert "content" not in source
         assert payload["verification"]["passed"] is True
@@ -989,6 +1001,7 @@ async def test_mcp_block_truncation_and_usage_payload(serving_kb: Any) -> None:
         assert full["content"] == block.markdown_content
         default = mcp_block(block)
         assert default["content_truncated"] is False
+        assert default["effective_date"] == "2026-04-01"
         assert {
             "track",
             "pack_id",

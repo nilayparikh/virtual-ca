@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from tests.unit.serving.helpers import (
+    build_nested_section_kb,
     build_serving_kb,
     identify_serving_prompt,
     make_lexical_embeddings,
@@ -60,7 +61,9 @@ async def test_ask_direct_answer_hot_path_and_post_turn_updater(tmp_path: Path) 
 
     def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
         if prompt == "serving_agent_system_v1":
-            assert '<context_block uid="ITA_2025:SEC:15"' in str(payload["messages"][0]["content"])
+            system_content = str(payload["messages"][0]["content"])
+            assert '<context_block uid="ITA_2025:SEC:15"' in system_content
+            assert 'effective_date="2026-04-01"' in system_content
             return (
                 "Section 15 allows a deduction for payments under the new regime [ITA_2025:SEC:15]."
             )
@@ -88,6 +91,7 @@ async def test_ask_direct_answer_hot_path_and_post_turn_updater(tmp_path: Path) 
         session_id="sess-direct",
     )
     assert answer.verification.passed is True
+    assert answer.pre_repair_answer is None
     assert [c.uid for c in answer.citations] == ["ITA_2025:SEC:15"]
     assert answer.llm_calls == 1  # hot path only (updater after answer excluded)
     assert answer.trace["hot_path_llm_calls"] == 1
@@ -199,6 +203,7 @@ async def test_ask_repair_on_hard_failure_once(tmp_path: Path) -> None:
     answer = await agent.ask("What does section 15 allow?")
     assert answer.verification.passed is True
     assert answer.answer == "Section 15 allows a deduction [ITA_2025:SEC:15]."
+    assert answer.pre_repair_answer == "Section 15 allows a deduction [ITA_2025:SEC:999]."
     assert [c.uid for c in answer.citations] == ["ITA_2025:SEC:15"]
     assert answer.llm_calls == 2  # agent call + one repair call
     assert answer.trace["repairs"] == 1
@@ -210,6 +215,8 @@ async def test_ask_repair_on_hard_failure_once(tmp_path: Path) -> None:
     assert repair_payloads
     repair_failure_codes = [entry["code"] for entry in repair_payloads[0]["failures"]]
     assert "unknown_citation" in repair_failure_codes
+    repair_blocks = {entry["uid"]: entry for entry in repair_payloads[0]["verified_context_blocks"]}
+    assert repair_blocks["ITA_2025:SEC:15"]["effective_date"] == "2026-04-01"
     await agent.close()
     storage.close()
 
@@ -237,6 +244,7 @@ async def test_ask_repair_still_failing_returns_best_effort(tmp_path: Path) -> N
     failed = await agent.ask("What does section 15 allow?")
     assert failed.verification.passed is False
     assert failed.answer == "Still unsupported [ITA_2025:SEC:999]."
+    assert failed.pre_repair_answer == "Section 15 allows a deduction [ITA_2025:SEC:999]."
     assert failure_codes(failed) == ["unknown_citation"]
     assert failed.llm_calls == 2
     assert failed.trace["repairs"] == 1
@@ -273,6 +281,7 @@ async def test_ask_repair_invalid_json_is_not_returned_or_raw(tmp_path: Path) ->
     )
     failed = await agent.ask("What does section 15 allow?")
     assert failed.answer == draft
+    assert failed.pre_repair_answer == draft
     assert '{"answer"' not in failed.answer
     assert any("invalid JSON" in warning for warning in failed.warnings)
     assert failed.trace["repairs"] == 1
@@ -327,6 +336,7 @@ async def test_ask_repair_truncated_response_is_not_adopted(tmp_path: Path) -> N
     )
     failed = await agent.ask("What does section 15 allow?")
     assert failed.answer == draft
+    assert failed.pre_repair_answer == draft
     assert any("truncated" in warning for warning in failed.warnings)
     assert failed.trace["repairs"] == 1
     await agent.close()
@@ -658,6 +668,46 @@ async def test_ask_max_tool_calls_config_override_and_prompt(tmp_path: Path) -> 
         await agent.ask("What does section 15 allow?", max_tool_calls=-1)
     with pytest.raises(ValueError, match="max_tool_calls"):
         await agent.ask("What does section 15 allow?", max_tool_calls=True)
+    await agent.close()
+    storage.close()
+
+
+async def test_ask_title_only_section_context_includes_nested_clause_without_tools(
+    tmp_path: Path,
+) -> None:
+    storage, settings = build_nested_section_kb(tmp_path, name="nested_ask")
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            system = str(payload["messages"][0]["content"])
+            assert 'uid="ITA_2025:SEC:156"' in system
+            assert 'uid="ITA_2025:SUB:156-2-b"' in system
+            assert "marginal relief" in system
+            return (
+                "Under section 156, marginal relief limits tax payable to the excess over "
+                "twelve lakh rupees [ITA_2025:SUB:156-2-b]."
+            )
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    llm = make_serving_llm(settings, handler, calls=calls)
+    agent = ServingAgent(
+        storage,
+        settings=settings,
+        llm=llm,
+        embeddings=make_lexical_embeddings(settings),
+    )
+    answer = await agent.ask(
+        "What rebate applies under section 156 when total income exceeds twelve lakh?",
+        max_tool_calls=0,
+    )
+    assert answer.verification.passed is True
+    assert answer.trace["tools"] == []
+    assert answer.trace["max_tool_calls"] == 0
+    assert [citation.uid for citation in answer.citations] == ["ITA_2025:SUB:156-2-b"]
+    assert _prompts(calls) == ["serving_agent_system_v1", "session_updater_v1"]
     await agent.close()
     storage.close()
 

@@ -7,9 +7,11 @@ cross-origin ``Origin`` headers, body size and message lengths are bounded,
 and all responses carry a strict same-origin Content-Security-Policy.
 
 Endpoints:
-- ``GET /``, ``GET /static/*`` — zero-build static frontend
+- ``GET /``, ``GET /graph``, ``GET /static/*`` — zero-build static frontend
 - ``GET /api/capabilities`` — feature gates and defaults (no secrets)
 - ``GET /api/stats`` — knowledge-base statistics
+- ``GET /api/graph/overview``, ``/api/graph/search``, ``/api/graph/neighborhood``,
+  ``/api/graph/chunk`` — bounded read-only graph explorer views
 - ``POST /api/sessions``, ``GET /api/sessions/{id}``, ``DELETE /api/sessions/{id}``
 - ``POST /api/chat/stream`` — SSE bridge for ``ask`` and context-only ``query``
 """
@@ -23,9 +25,10 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -36,6 +39,21 @@ from virtual_ca import __version__
 from virtual_ca.app import VirtualCA
 from virtual_ca.serving.attachments import MAX_CHAT_BODY_BYTES
 from virtual_ca.serving.events import AgentEvent
+from virtual_ca.serving.inspection import (
+    DEFAULT_NEIGHBORHOOD_NODES,
+    DEFAULT_SEARCH_LIMIT,
+    MAX_NEIGHBORHOOD_NODES,
+    MAX_QUERY_CHARS,
+    MAX_SEARCH_LIMIT,
+    MAX_UID_CHARS,
+    Direction,
+    GraphChunk,
+    GraphInspector,
+    GraphNeighborhood,
+    GraphOverview,
+    GraphSearchResult,
+    build_graph_chunk,
+)
 from virtual_ca.web.schemas import (
     MAX_MESSAGE_CHARS,
     MAX_TOP_K,
@@ -168,6 +186,14 @@ def _session_or_400(session_id: str) -> str:
         raise _invalid_session_id(exc) from exc
 
 
+def _split_csv(value: str | None) -> list[str] | None:
+    """Split a comma-separated query filter into trimmed items (blank → None)."""
+    if value is None:
+        return None
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    return items or None
+
+
 async def _query_event_source(
     virtual_ca: VirtualCA, payload: ChatRequest, session_id: str
 ) -> AsyncIterator[AgentEvent]:
@@ -285,6 +311,17 @@ def create_app(
     async def favicon() -> Response:
         return Response(status_code=204)
 
+    @app.get("/graph", include_in_schema=False)
+    async def graph_page() -> FileResponse:
+        graph_path = STATIC_DIR / "graph.html"
+        if not graph_path.is_file():
+            raise HTTPException(status_code=500, detail="graph UI assets are missing")
+        return FileResponse(
+            graph_path,
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -322,6 +359,62 @@ def create_app(
     @app.get("/api/stats", response_model=StatsResponse)
     async def stats() -> StatsResponse:
         return StatsResponse(stats=virtual_ca.stats())
+
+    # ---------------------------------------------------------- graph explorer
+
+    @app.get("/api/graph/overview", response_model=GraphOverview)
+    async def graph_overview() -> GraphOverview:
+        return GraphInspector(virtual_ca.storage).overview()
+
+    @app.get("/api/graph/search", response_model=GraphSearchResult)
+    async def graph_search(
+        q: Annotated[str, Query(max_length=MAX_QUERY_CHARS)] = "",
+        label: Annotated[str | None, Query(max_length=64)] = None,
+        limit: Annotated[int, Query(ge=1, le=MAX_SEARCH_LIMIT)] = DEFAULT_SEARCH_LIMIT,
+    ) -> GraphSearchResult:
+        try:
+            return GraphInspector(virtual_ca.storage).search(q, label=label, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/graph/neighborhood", response_model=GraphNeighborhood)
+    async def graph_neighborhood(
+        uid: Annotated[str, Query(min_length=1, max_length=MAX_UID_CHARS)],
+        hops: Annotated[int, Query(ge=1, le=2)] = 1,
+        direction: Direction = "both",
+        labels: Annotated[str | None, Query(max_length=512)] = None,
+        edge_types: Annotated[str | None, Query(max_length=512)] = None,
+        limit: Annotated[int, Query(ge=1, le=MAX_NEIGHBORHOOD_NODES)] = DEFAULT_NEIGHBORHOOD_NODES,
+    ) -> GraphNeighborhood:
+        try:
+            view = GraphInspector(virtual_ca.storage).neighborhood(
+                uid,
+                hops=hops,
+                direction=direction,
+                labels=_split_csv(labels),
+                edge_types=_split_csv(edge_types),
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if view is None:
+            raise HTTPException(status_code=404, detail="graph node not found")
+        return view
+
+    @app.get("/api/graph/chunk", response_model=GraphChunk)
+    async def graph_chunk(
+        uid: Annotated[str, Query(min_length=1, max_length=MAX_UID_CHARS)],
+    ) -> GraphChunk:
+        normalized = uid.strip()
+        if not normalized:
+            raise HTTPException(status_code=400, detail="uid must not be blank")
+        try:
+            blocks = virtual_ca.get_chunk(normalized)
+            if not blocks:
+                raise HTTPException(status_code=404, detail="no chunk text loaded for uid")
+            return build_graph_chunk(normalized, blocks)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------ sessions
 

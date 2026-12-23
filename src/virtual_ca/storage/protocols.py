@@ -186,6 +186,32 @@ class GraphStore(Protocol):
         """Return ``{"nodes": int, "edges": int}``."""
         ...
 
+    def label_counts(self) -> dict[str, int]:
+        """Count nodes per node label (read-only inspection helper)."""
+        ...
+
+    def edge_type_counts(self) -> dict[str, int]:
+        """Count edges per edge type (read-only inspection helper)."""
+        ...
+
+    def search_nodes(
+        self,
+        query: str = "",
+        *,
+        labels: Collection[str] | None = None,
+        limit: int = 25,
+    ) -> tuple[list[GraphNode], int]:
+        """Search nodes by UID/title/name/aliases, returning ``(nodes, total_matches)``.
+
+        Matching is case-insensitive and deterministic (exact UID/identifier
+        matches rank first, then prefixes, then substring matches). An empty
+        query lists nodes filtered by ``labels`` ordered by UID. At most
+        ``limit`` nodes are returned while ``total_matches`` reports the full
+        match count so callers can flag truncation. Raises ``ValueError`` when
+        ``limit`` is not positive.
+        """
+        ...
+
     def clear(self) -> None:
         """Remove all nodes and edges."""
         ...

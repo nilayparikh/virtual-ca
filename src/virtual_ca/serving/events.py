@@ -19,6 +19,7 @@ AgentEventType = Literal[
     "stage",
     "thinking",
     "llm_call",
+    "answer_snapshot",
     "answer_reset",
     "answer_delta",
     "tool_call",

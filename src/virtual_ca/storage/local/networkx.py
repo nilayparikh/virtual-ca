@@ -382,6 +382,82 @@ class NetworkXGraphStore:
                 counts[label] = counts.get(label, 0) + 1
         return counts
 
+    def edge_type_counts(self) -> dict[str, int]:
+        """Count graph edges per whitelisted edge type (inspection helper)."""
+        counts: dict[str, int] = {}
+        with self._lock:
+            for _, _, data in self._graph.edges(data=True):
+                edge_type = str(data.get("edge_type", "unknown"))
+                counts[edge_type] = counts.get(edge_type, 0) + 1
+        return counts
+
+    @staticmethod
+    def _node_search_rank(uid: str, properties: dict[str, Any], needle: str) -> int | None:
+        if not needle:
+            return 0
+        uid_cf = uid.casefold()
+        segment = uid_cf.rsplit(":", 1)[-1]
+        title = properties.get("title")
+        title_cf = title.casefold() if isinstance(title, str) else ""
+        name = properties.get("name")
+        name_cf = name.casefold() if isinstance(name, str) else ""
+        aliases: list[str] = []
+        raw_aliases = properties.get("aliases")
+        if isinstance(raw_aliases, list):
+            aliases = [
+                str(item).casefold()
+                for item in raw_aliases
+                if isinstance(item, (str, int, float)) and not isinstance(item, bool)
+            ]
+        other: list[str] = []
+        for key in ("section_number", "rule_no", "form_no", "roman"):
+            value = properties.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                text = str(value).casefold()
+                if text:
+                    other.append(text)
+        fields = [field for field in (*[title_cf, name_cf], *aliases, *other) if field]
+        if uid_cf == needle or segment == needle:
+            return 0
+        if uid_cf.startswith(needle) or segment.startswith(needle):
+            return 1
+        if any(field == needle for field in fields):
+            return 1
+        if needle in uid_cf:
+            return 2
+        if any(field.startswith(needle) for field in fields):
+            return 2
+        if any(needle in field for field in fields):
+            return 3
+        return None
+
+    def search_nodes(
+        self,
+        query: str = "",
+        *,
+        labels: Collection[str] | None = None,
+        limit: int = 25,
+    ) -> tuple[list[GraphNode], int]:
+        if limit < 1:
+            raise ValueError("limit must be a positive integer")
+        wanted = set(labels) if labels is not None else None
+        needle = query.strip().casefold()
+        with self._lock:
+            ranked: list[tuple[int, int, str]] = []
+            for uid, attrs in self._graph.nodes(data=True):
+                if wanted is not None and attrs.get("label") not in wanted:
+                    continue
+                props = attrs.get("properties") or {}
+                rank = self._node_search_rank(str(uid), props, needle)
+                if rank is None:
+                    continue
+                is_stub = props.get("stub") is True or props.get("has_full_text") is False
+                ranked.append((rank, 1 if is_stub else 0, str(uid)))
+            ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+            total = len(ranked)
+            nodes = [self._node_from_graph(uid) for _rank, _stub, uid in ranked[:limit]]
+        return nodes, total
+
     def list_node_uids(self, labels: Collection[str] | None = None) -> list[str]:
         """List node UIDs, optionally filtered by label (cleanup helper)."""
         wanted = set(labels) if labels is not None else None

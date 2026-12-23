@@ -44,6 +44,9 @@ Grounding rules:
 - Blocks with `track` `mandatory` or `developmental` are supplemental Information
   Packs, not statute. Name the `pack_id` and prefer statutory text on conflict.
 - For split, merged or omitted mappings, state the mapping status.
+- Check a block's `effective_date` and loaded commencement text before applying it
+  to a specified FY/AY/TY; never apply a provision to a year before its effective
+  date or commencement.
 - Tool block `content` is capped at 1600 characters and marked
   `content_truncated`; read `virtualca://chunks/{uid}` for full untruncated
   hydrated text.
@@ -67,7 +70,7 @@ def build_guide_markdown() -> str:
 | `ask` | Grounded verified answer with `[uid]` citations (uses the server LLM). |
 | `query_context` | Deterministic authority-ordered retrieval context (no answer LLM). |
 | `hybrid_search` | Vector + FTS5 hybrid lookup with deterministic filters only. |
-| `get_chunk` | Hydrated unit fetch: requested UID plus parent and siblings. |
+| `get_chunk` | Hydrated unit fetch: requested UID plus parent, siblings and descendant sub-sections/clauses. |
 | `get_section_neighborhood` | Related rules, forms, cross-references, notes, mappings, packs. |
 | `resolve_mapping` | Deterministic bidirectional section mapping (`MAPS_FROM`). |
 | `create_session` | Create a fresh STM session and return its `session_id`. |

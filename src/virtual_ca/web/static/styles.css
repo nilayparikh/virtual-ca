@@ -359,6 +359,7 @@ samp {
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
+  text-decoration: none;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -753,8 +754,59 @@ input.switch:focus-visible {
 .session-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 0.4rem;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.saved-sessions-select {
+  height: 32px;
+  min-width: 0;
+  max-width: 230px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-family: var(--sans-ui);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.saved-sessions-select:hover:not(:disabled),
+.saved-sessions-select:focus-visible {
+  border-color: var(--ink-faint);
+  color: var(--ink);
+}
+
+.saved-sessions-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#save-session.is-saved {
+  color: var(--teal);
+  border-color: color-mix(in srgb, var(--teal) 55%, var(--rule));
+}
+
+#save-session:disabled,
+#delete-saved-session:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#save-session:disabled:hover,
+#delete-saved-session:disabled:hover {
+  background: transparent;
+  color: var(--ink-soft);
+  border-color: var(--rule-strong);
+}
+
+#delete-saved-session:disabled:hover {
+  color: var(--oxblood);
+  border-color: color-mix(in srgb, var(--oxblood) 55%, var(--rule));
 }
 
 /* -------------------------------------------------------------- messages */
@@ -1049,6 +1101,70 @@ input.switch:focus-visible {
 .memo-action-btn.is-copied .icon-check,
 .thinking-copy-btn.is-copied .icon-check {
   display: block;
+}
+
+/* Pre-repair vs final verified answer switcher inside a completed memo. */
+.answer-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  margin: 0 0 0.75rem;
+  padding: 0.2rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--paper) 55%, var(--panel-strong));
+}
+
+.answer-tab {
+  padding: 0.34rem 0.62rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-faint);
+  font-family: var(--sans-ui);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.answer-tab:hover {
+  color: var(--ink);
+  border-color: var(--rule);
+}
+
+.answer-tab[aria-selected="true"] {
+  color: var(--oxblood);
+  border-color: color-mix(in srgb, var(--oxblood) 45%, var(--rule));
+  background: var(--panel-strong);
+}
+
+[data-theme="dark"] .answer-tab[aria-selected="true"] {
+  color: var(--oxblood-deep);
+  border-color: color-mix(in srgb, var(--oxblood-deep) 45%, var(--rule));
+}
+
+.answer-view-note {
+  margin: 0 0 0.65rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--brass);
+  border-radius: 4px 7px 7px 4px;
+  background: var(--brass-soft);
+  color: var(--ink-soft);
+  font-family: var(--sans-ui);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.answer-view-note strong {
+  color: var(--ink);
+  font-weight: 700;
 }
 
 .answer-content {
@@ -2800,11 +2916,22 @@ pre.json-pre {
   }
 
   .chat-toolbar {
+    flex-wrap: wrap;
     padding: 0.45rem 0.7rem;
   }
 
   .session-meta .eyebrow {
     display: none;
+  }
+
+  .session-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .saved-sessions-select {
+    flex: 1 1 160px;
+    max-width: none;
   }
 
   .messages {
@@ -2829,6 +2956,10 @@ pre.json-pre {
 
   .memo-card {
     padding: 0.75rem 0.8rem 0.85rem 0.9rem;
+  }
+
+  .answer-tabs {
+    width: 100%;
   }
 
   .timing-grid {

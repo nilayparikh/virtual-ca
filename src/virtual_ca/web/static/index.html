@@ -7,9 +7,9 @@
   <meta name="description" content="Virtual CA — local Indian Income Tax GraphRAG bench with streaming answers, citations, trace and session memory.">
   <title>Virtual CA — Chamber Ledger</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261222g">
-  <script src="/static/vendor/katex.min.js?v=20261222g"></script>
-  <script type="module" src="/static/app.js?v=20261222g"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261223c">
+  <script src="/static/vendor/katex.min.js?v=20261223c"></script>
+  <script type="module" src="/static/app.js?v=20261223c"></script>
 </head>
 <body>
   <a class="skip-link" href="#composer-input">Skip to question input</a>
@@ -24,6 +24,7 @@
       </div>
       <div class="topbar-status">
         <div id="cap-badges" class="status-cluster" aria-label="Server capabilities"></div>
+        <a class="ghost-btn" href="/graph" title="Inspect the local knowledge graph (read-only)">Graph</a>
         <button id="stats-toggle" class="ghost-btn" type="button" aria-expanded="false" aria-controls="stats-panel">KB docket</button>
         <button id="features-toggle" class="ghost-btn" type="button" aria-expanded="false" aria-controls="features-panel">Features</button>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to dark theme" title="Switch theme">&#9790;</button>
@@ -118,6 +119,12 @@
             <code id="session-id" title="Short-term memory session id">&mdash;</code>
           </div>
           <div class="session-actions">
+            <button id="save-session" class="ghost-btn" type="button" disabled title="Save this conversation in your browser">Save session</button>
+            <label class="sr-only" for="saved-sessions-select">Saved sessions</label>
+            <select id="saved-sessions-select" class="saved-sessions-select" aria-label="Saved sessions — jump to a session saved in this browser" title="Jump to a session saved in this browser" disabled>
+              <option value="">No saved sessions</option>
+            </select>
+            <button id="delete-saved-session" class="ghost-btn danger" type="button" hidden title="Delete the browser-saved copy">Delete saved copy</button>
             <button id="new-session" class="ghost-btn" type="button">New session</button>
             <button id="reset-session" class="ghost-btn danger" type="button">Reset</button>
             <button id="inspector-toggle" class="ghost-btn mobile-only" type="button" aria-expanded="false" aria-controls="inspector">Case file</button>

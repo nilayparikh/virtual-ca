@@ -221,6 +221,13 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
         for level in ("low", "mid", "high"):
             assert f'value="{level}"' in index.text
         assert "Thinking" in index.text
+        # Browser-saved sessions toolbar controls (client-side only).
+        assert 'id="save-session"' in index.text
+        assert 'id="saved-sessions-select"' in index.text
+        assert 'id="delete-saved-session"' in index.text
+        assert 'for="saved-sessions-select"' in index.text
+        assert "Saved sessions" in index.text
+        assert "Save session" in index.text
 
         script = client.get("/static/app.js")
         assert script.status_code == 200
@@ -241,11 +248,45 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
             "new Function",
         ):
             assert unsafe not in script.text
+        # Browser-saved sessions stay 100% client-side over existing session APIs.
+        for marker in (
+            "SAVED_SESSIONS_KEY",
+            "LEGACY_SAVED_SESSIONS_KEY",
+            "virtual-ca.savedSessions.v2",
+            "virtual-ca.savedSessions.v1",
+            "loadSavedSessions",
+            "sanitizeSavedSession",
+            "buildSnapshotTurns",
+            "saveCurrentSession",
+            "autoUpdateSavedSessionAfterTurn",
+            "syncLoadedSavedSession",
+            "serverMemoryMatchesSaved",
+            "handleSavedSessionsStorageChange",
+            "makeSnapshotTurn",
+            "renderSavedSnapshot",
+            "restoredSource",
+        ):
+            assert marker in script.text, marker
+        # Pre-repair vs final verified answer tabs.
+        for marker in (
+            "answer_snapshot",
+            "preRepairAnswer",
+            "answerTabsEl",
+            "preRepairTab",
+            "finalTab",
+            "setAnswerView",
+            "handleAnswerTabKeydown",
+            "Pre-repair draft",
+            "hasAnswerTabs",
+        ):
+            assert marker in script.text, marker
 
         styles = client.get("/static/styles.css")
         assert styles.status_code == 200
         assert styles.headers["content-type"].startswith("text/css")
         assert styles.headers["cache-control"] == "no-cache"
+        for selector in (".answer-tabs", ".answer-tab", ".answer-view-note"):
+            assert selector in styles.text, selector
         for size in ("xs", "sm", "lg", "xl"):
             assert f'html[data-text-size="{size}"]' in styles.text
         assert "font-size: 1rem" in styles.text
@@ -300,6 +341,12 @@ def test_static_index_assets_and_headers(serving_kb: Any) -> None:
             ".clipboard-proxy",
         ):
             assert selector in styles.text
+        for selector in (
+            ".saved-sessions-select",
+            "#save-session.is-saved",
+            "#delete-saved-session",
+        ):
+            assert selector in styles.text, selector
 
         favicon = client.get("/favicon.ico")
         assert favicon.status_code == 204
@@ -816,6 +863,63 @@ def test_chat_ask_stream_false_omits_live_deltas(serving_kb: Any) -> None:
     for event in events:
         if event["type"] != "thinking":
             assert REASONING not in json.dumps(event)
+
+
+def test_chat_ask_repair_exposes_pre_repair_answer_for_ui_tabs(serving_kb: Any) -> None:
+    bad_answer = "Section 15 allows a deduction [ITA_2025:SEC:999]."
+
+    def handler(payload: dict[str, Any], prompt: str, data: dict[str, Any]) -> Any:
+        if prompt == "serving_agent_system_v1":
+            return bad_answer
+        if prompt == "answer_repair_v1":
+            return {"answer": GOOD_ANSWER}
+        if prompt == "session_updater_v1":
+            return {}
+        raise AssertionError(prompt)
+
+    app, _virtual_ca = _make_app(serving_kb, handler=handler)
+    with TestClient(app) as client:
+        streamed = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-repair-tabs-1",
+            },
+        )
+        nonstreamed = client.post(
+            "/api/chat/stream",
+            json={
+                "message": "What deduction does section 15 allow?",
+                "session_id": "web-repair-tabs-2",
+                "stream": False,
+            },
+        )
+    assert streamed.status_code == 200
+    assert nonstreamed.status_code == 200
+
+    events = _sse_events(streamed.text)
+    types = _types(events)
+    assert "answer_snapshot" in types
+    snapshots = [event for event in events if event["type"] == "answer_snapshot"]
+    assert len(snapshots) == 1
+    assert snapshots[0]["data"] == {"stage": "pre_repair", "text": bad_answer}
+    assert types.index("answer_snapshot") < types.index("answer_reset")
+    assert _draft(events) == GOOD_ANSWER
+    done = events[-1]["data"]["answer"]
+    assert done["answer"] == GOOD_ANSWER
+    assert done["pre_repair_answer"] == bad_answer
+    assert REASONING not in streamed.text
+
+    events_off = _sse_events(nonstreamed.text)
+    types_off = _types(events_off)
+    assert "answer_snapshot" in types_off
+    assert "answer_delta" not in types_off
+    assert "answer_reset" not in types_off
+    snapshots_off = [event for event in events_off if event["type"] == "answer_snapshot"]
+    assert snapshots_off[0]["data"] == {"stage": "pre_repair", "text": bad_answer}
+    done_off = events_off[-1]["data"]["answer"]
+    assert done_off["answer"] == GOOD_ANSWER
+    assert done_off["pre_repair_answer"] == bad_answer
 
 
 def test_chat_ask_thinking_level_default_and_override(serving_kb: Any) -> None:

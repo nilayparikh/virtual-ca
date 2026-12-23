@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-text-size="md">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Virtual CA — read-only local knowledge-graph explorer for the Income Tax GraphRAG backend.">
+  <title>Virtual CA — Graph Explorer</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223c">
+  <link rel="stylesheet" href="/static/graph.css?v=20261223c">
+  <script type="module" src="/static/graph.js?v=20261223c"></script>
+</head>
+<body class="graph-page">
+  <a class="skip-link" href="#graph-search-input">Skip to graph search</a>
+  <div class="app-shell graph-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="seal" aria-hidden="true"><span class="seal-main">V</span><span class="seal-sub">CA</span></div>
+        <div class="brand-text">
+          <h1>Virtual CA</h1>
+          <p>Knowledge Graph Explorer &middot; Read-only</p>
+        </div>
+      </div>
+      <div class="topbar-status">
+        <a class="ghost-btn" href="/" title="Back to the chat UI">Chat</a>
+        <span id="graph-summary-chip" class="cap-chip">Loading graph&hellip;</span>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to dark theme" title="Switch theme">&#9790;</button>
+      </div>
+    </header>
+
+    <main class="graph-workspace">
+      <aside class="graph-sidebar" aria-label="Graph controls and search">
+        <section class="graph-panel">
+          <p class="eyebrow">Local graph</p>
+          <h2>Explore the graph</h2>
+          <p class="graph-help">Search by UID, title, or identifier. Pick a node to draw its neighborhood, then click nodes and edges to inspect provenance and hydrated text.</p>
+          <form id="graph-search-form" class="graph-search-form" role="search">
+            <label class="sr-only" for="graph-search-input">Search graph nodes</label>
+            <input id="graph-search-input" type="search" maxlength="200" placeholder="e.g. ITA_2025:SEC:15 or 15" autocomplete="off" spellcheck="false">
+            <button id="graph-search-btn" class="primary-btn" type="submit">Search</button>
+          </form>
+          <div class="graph-filter-row">
+            <label class="inline-field" for="graph-label-filter">
+              <span>Node label</span>
+              <select id="graph-label-filter">
+                <option value="">All labels</option>
+              </select>
+            </label>
+            <label class="inline-field" for="graph-hops-select">
+              <span>Neighborhood</span>
+              <select id="graph-hops-select">
+                <option value="1" selected>1 hop</option>
+                <option value="2">2 hops</option>
+              </select>
+            </label>
+          </div>
+          <p id="graph-search-status" class="graph-status" role="status"></p>
+          <ul id="graph-search-results" class="graph-result-list" aria-label="Search results"></ul>
+        </section>
+
+        <section class="graph-panel">
+          <div class="graph-panel-head">
+            <h3>Edge types</h3>
+            <button id="edge-filter-reset" class="ghost-btn small" type="button" title="Enable all edge types">All</button>
+          </div>
+          <div id="edge-type-filters" class="graph-check-grid" role="group" aria-label="Edge type filters"></div>
+          <div class="graph-panel-head">
+            <h3>Node labels</h3>
+          </div>
+          <div id="node-label-legend" class="graph-legend" aria-label="Node label counts"></div>
+          <p id="graph-overview-note" class="graph-note"></p>
+        </section>
+      </aside>
+
+      <section class="graph-stage-wrap" aria-label="Graph canvas">
+        <div class="graph-toolbar">
+          <div class="graph-toolbar-group">
+            <span id="graph-focus-label" class="graph-focus-label">No node selected</span>
+            <span id="graph-status" class="graph-status" role="status"></span>
+            <span id="graph-truncated-note" class="graph-truncated" hidden>View truncated</span>
+          </div>
+          <div class="graph-toolbar-group">
+            <button id="zoom-out-btn" class="ghost-btn small" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
+            <button id="zoom-in-btn" class="ghost-btn small" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+            <button id="zoom-reset-btn" class="ghost-btn small" type="button" title="Fit graph to view">Reset view</button>
+            <button id="graph-expand-btn" class="ghost-btn small" type="button" disabled title="Load and merge the selected node's neighborhood">Expand node</button>
+          </div>
+        </div>
+        <div id="graph-canvas-wrap" class="graph-canvas-wrap">
+          <canvas id="graph-canvas" tabindex="0" aria-label="Interactive knowledge graph. Use the sidebar search and node results to load nodes; select a node to inspect and expand it."></canvas>
+          <p id="graph-empty" class="graph-empty">Search for a node or pick a role &mdash; for example a Statute or Section &mdash; to draw its neighborhood.</p>
+          <p class="graph-hint">Drag to pan &middot; Wheel to zoom &middot; Click a node or edge to inspect &middot; Double-click a node to expand</p>
+        </div>
+        <div id="graph-edge-legend" class="graph-edge-legend" aria-label="Edge legend"></div>
+      </section>
+
+      <aside class="graph-detail" aria-label="Selected item details">
+        <div class="graph-detail-head">
+          <div>
+            <p class="eyebrow">Inspector</p>
+            <h2 id="detail-title">Selection</h2>
+          </div>
+          <button id="detail-clear-btn" class="ghost-btn small" type="button" hidden title="Clear selection">Clear</button>
+        </div>
+        <div id="graph-detail-body" class="graph-detail-body">
+          <p class="graph-placeholder">Select a node or edge to see its properties and provenance.</p>
+        </div>
+      </aside>
+    </main>
+  </div>
+  <div id="sr-announcer" class="sr-only" aria-live="polite"></div>
+  <div id="graph-toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

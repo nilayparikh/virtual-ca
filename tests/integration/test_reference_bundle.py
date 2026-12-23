@@ -255,10 +255,12 @@ def test_gov_act_segmentation_and_deterministic_learn(tmp_path: Path) -> None:
     assert report.counts["degraded_tables"] == 0
     assert report.counts["chapters"] == 22
     assert report.counts["schedules"] == 16
-    assert report.counts["sub_units"] >= 7000
-    assert report.counts["chunks"] >= 7500
-    assert report.counts["nodes"] >= 7600
-    assert report.counts["edges"] >= 9900
+    # Section 536 ends at the schedule boundary, so schedules are separate
+    # chunks rather than extra sub-units/descendants absorbed into section 536.
+    assert report.counts["sub_units"] >= 6500
+    assert report.counts["chunks"] >= 7000
+    assert report.counts["nodes"] >= 7100
+    assert report.counts["edges"] >= 9400
     assert not any("not detected" in warning for warning in report.warnings)
     storage.close()
 

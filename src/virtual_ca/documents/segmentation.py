@@ -104,9 +104,16 @@ class _Candidate:
 
 
 def segment_sections(
-    blocks: Sequence[SourceBlock], *, expected: Sequence[int] | None = None
+    blocks: Sequence[SourceBlock],
+    *,
+    expected: Sequence[int] | None = None,
+    region_end_block: int | None = None,
 ) -> SegmentationResult:
-    """Detect run-in/line-lead section headings across text blocks."""
+    """Detect run-in/line-lead section headings across text blocks.
+
+    ``region_end_block`` (exclusive) bounds the section region so trailing
+    Schedules/Appendices are not absorbed into the last section span.
+    """
     expected_list: list[int] | None = None
     expected_set: set[int] | None = None
     if expected:
@@ -115,8 +122,11 @@ def segment_sections(
 
     warnings: list[str] = []
     collected: list[_Candidate] = []
+    end = region_end_block if region_end_block is not None else len(blocks)
     text_positions = [
-        (index, block) for index, block in enumerate(blocks) if block.kind == "text" and block.text
+        (index, block)
+        for index, block in enumerate(blocks[:end])
+        if block.kind == "text" and block.text
     ]
     for index, block in text_positions:
         text = block.text or ""
@@ -845,7 +855,10 @@ def _bare_title_candidates(blocks: Sequence[SourceBlock]) -> list[tuple[int, int
 
 
 def segment_bare_units(
-    blocks: Sequence[SourceBlock], *, expected: Sequence[int] | None = None
+    blocks: Sequence[SourceBlock],
+    *,
+    expected: Sequence[int] | None = None,
+    region_end_block: int | None = None,
 ) -> SegmentationResult:
     """Segment bare-act-style documents where section titles are their own blocks.
 
@@ -859,6 +872,8 @@ def segment_bare_units(
 
     ``expected`` (e.g. ``1..536`` for ITA_2025) drives acceptance and the
     missing-coverage report, exactly like :func:`segment_sections`.
+    ``region_end_block`` (exclusive) bounds the section region so trailing
+    Schedules/Appendices are not absorbed into the last section span.
     """
     expected_list: list[int] | None = None
     expected_set: set[int] | None = None
@@ -867,8 +882,10 @@ def segment_bare_units(
         expected_set = set(expected_list)
 
     warnings: list[str] = []
+    end = region_end_block if region_end_block is not None else len(blocks)
+    region = blocks[:end]
     text_positions = [
-        (index, block) for index, block in enumerate(blocks) if block.kind == "text" and block.text
+        (index, block) for index, block in enumerate(region) if block.kind == "text" and block.text
     ]
 
     # Ordered candidate stream: ("num", num, block, start, end, title) |
@@ -915,7 +932,7 @@ def segment_bare_units(
             candidates.append(("num", num_base, index, match.start(), match.end(), title))
             numbered.append((num_base, index, match.start(), match.end(), title))
 
-    for index, offset, title in _bare_title_candidates(blocks):
+    for index, offset, title in _bare_title_candidates(region):
         candidates.append(("title", None, index, offset, offset + len(title), title))
 
     candidates.sort(key=lambda candidate: (candidate[2], candidate[3]))

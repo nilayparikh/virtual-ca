@@ -7,7 +7,8 @@ Tools:
   ``has_full_text: false``).
 - ``hybrid_search`` — vector + FTS5 with RRF and soft applicability boost;
   deterministic hard filters only.
-- ``get_chunk`` — Small-to-Big hydration of one UID (parent + siblings).
+- ``get_chunk`` — Small-to-Big hydration of one UID (parent + siblings +
+  recursive descendants for container sections/rules).
 
 Every tool result exposes ``has_full_text`` on every block; arguments are
 strictly validated (unknown keys rejected) before execution.
@@ -44,7 +45,10 @@ _TOOL_DESCRIPTION_HYBRID = (
 )
 _TOOL_DESCRIPTION_CHUNK = (
     "Fetch one chunk by UID with Small-to-Big hydration: the requested unit plus its "
-    "parent section/sub-section and sibling provisos/explanations/sub-sections."
+    "parent section/sub-section, sibling provisos/explanations/sub-sections, and for a "
+    "container section/rule all nested descendants (sub-sections and clauses). Use this "
+    "whenever a section/rule block looks like a bare heading so its full operative text is "
+    "loaded. Huge containers are capped, prioritising all direct children first."
 )
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -216,6 +220,9 @@ def compact_block(block: ContextBlock, *, max_content: int = 1600) -> dict[str, 
         "mapping_type": block.mapping_type,
         "mapping_remarks": block.mapping_remarks,
         "context_header": block.context_header,
+        "effective_date": (
+            block.effective_date.isoformat() if block.effective_date is not None else None
+        ),
         "content": content,
     }
     if block.track != "statutory":

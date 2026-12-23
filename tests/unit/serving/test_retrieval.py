@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from tests.unit.serving.helpers import (
+    build_large_container_kb,
+    build_nested_section_kb,
     build_serving_kb,
     lexical_vector,
     make_chunk,
@@ -45,6 +48,19 @@ async def test_hybrid_search_and_hard_filters(tmp_path: Path) -> None:
     assert filtered
     assert all(block.entity_type == "proviso" for block in filtered)
     assert all(block.statute_code == "ITA_2025" for block in filtered)
+    await engine.close()
+    storage.close()
+
+
+async def test_context_blocks_carry_registry_effective_date(tmp_path: Path) -> None:
+    storage, settings, _doc = await build_serving_kb(tmp_path, name="effective")
+    engine = RetrievalEngine(storage, settings, embeddings=make_lexical_embeddings(settings))
+    blocks, _trace = await engine.hybrid_search("Deductions assessee payments", top_k=5)
+    assert blocks
+    assert all(block.effective_date == date(2026, 4, 1) for block in blocks)
+    hydrated = engine.get_chunk("ITA_2025:SEC:15")
+    assert hydrated
+    assert all(block.effective_date == date(2026, 4, 1) for block in hydrated)
     await engine.close()
     storage.close()
 
@@ -114,9 +130,119 @@ async def test_small_to_big_hydration_proviso_returns_parent_and_siblings(tmp_pa
     assert "ITA_2025:EXPL:15-1" in uids
     assert all(block.has_full_text for block in blocks)
     assert blocks[0].markdown_content  # parent full content
-    # Section chunk itself has no parent: returned directly.
+    # A container Section also hydrates its recursive CONTAINS descendants so a
+    # heading-only section chunk never stands alone.
     section_blocks = engine.get_chunk("ITA_2025:SEC:15")
-    assert [block.uid for block in section_blocks] == ["ITA_2025:SEC:15"]
+    assert [block.uid for block in section_blocks] == [
+        "ITA_2025:SEC:15",
+        "ITA_2025:SUB:15-1",
+        "ITA_2025:SUB:15-2",
+        "ITA_2025:PROV:15-1",
+        "ITA_2025:PROV:15-2",
+        "ITA_2025:EXPL:15-1",
+    ]
+    await engine.close()
+    storage.close()
+
+
+async def test_title_only_section_hydrates_nested_clauses_and_retrieval(
+    tmp_path: Path,
+) -> None:
+    storage, settings = build_nested_section_kb(tmp_path)
+    engine = RetrievalEngine(storage, settings, embeddings=make_lexical_embeddings(settings))
+
+    blocks = engine.get_chunk("ITA_2025:SEC:156")
+    by_uid = {block.uid: block for block in blocks}
+    assert [block.uid for block in blocks] == [
+        "ITA_2025:SEC:156",
+        "ITA_2025:SUB:156-1",
+        "ITA_2025:SUB:156-2",
+        "ITA_2025:SUB:156-2-a",
+        "ITA_2025:SUB:156-2-b",
+        "ITA_2025:SUB:156-3",
+    ]
+    # The parent chunk is a bare heading, but the hydrated grandchildren carry the body.
+    assert "156." in by_uid["ITA_2025:SEC:156"].markdown_content
+    assert "marginal relief" in by_uid["ITA_2025:SUB:156-2-b"].markdown_content
+
+    # Fetching an intermediate child also expands its nested clauses plus ancestors/siblings.
+    nested = engine.get_chunk("ITA_2025:SUB:156-2")
+    nested_uids = [block.uid for block in nested]
+    assert nested_uids[0] == "ITA_2025:SEC:156"
+    assert "ITA_2025:SUB:156-2-a" in nested_uids
+    assert "ITA_2025:SUB:156-2-b" in nested_uids
+
+    # A seeded section citation (no tool call) hydrates the nested descendants into context.
+    seeded = await engine.retrieve(
+        "What rebate applies under section 156 when total income exceeds twelve lakh?"
+    )
+    seeded_by_uid = {block.uid: block for block in seeded.blocks}
+    assert "ITA_2025:SEC:156" in seeded.trace["seed_uids"]
+    assert "ITA_2025:SUB:156-2-b" in seeded_by_uid
+    assert "marginal relief" in seeded_by_uid["ITA_2025:SUB:156-2-b"].markdown_content
+
+    # Hybrid-only retrieval (no explicit citation/tool call) also pulls the descendant chain.
+    hybrid_only = await engine.retrieve(
+        "marginal relief where income-tax payable exceeds excess over twelve lakh"
+    )
+    assert "ITA_2025:SUB:156-2-b" in {block.uid for block in hybrid_only.blocks}
+
+    neighborhood, relations = engine.section_neighborhood("ITA_2025:SEC:156")
+    neighborhood_uids = {block.uid for block in neighborhood}
+    assert {
+        "ITA_2025:SEC:156",
+        "ITA_2025:SUB:156-2",
+        "ITA_2025:SUB:156-2-a",
+        "ITA_2025:SUB:156-2-b",
+    } <= neighborhood_uids
+    assert any(
+        relation.get("relation") == "contains" for relation in relations["ITA_2025:SUB:156-2-b"]
+    )
+
+    # A standalone section with no CONTAINS children still hydrates to just itself.
+    standalone = engine.get_chunk("ITA_2025:SEC:998")
+    assert [block.uid for block in standalone] == ["ITA_2025:SEC:998"]
+
+    await engine.close()
+    storage.close()
+
+
+async def test_large_container_hydration_caps_keep_all_direct_children(
+    tmp_path: Path,
+) -> None:
+    storage, settings = build_large_container_kb(tmp_path)
+    engine = RetrievalEngine(storage, settings, embeddings=make_lexical_embeddings(settings))
+
+    blocks = engine.get_chunk("ITA_2025:SEC:900")
+    uids = [block.uid for block in blocks]
+    assert uids[0] == "ITA_2025:SEC:900"
+    direct = [f"ITA_2025:SUB:900-{index}" for index in range(1, 6)]
+    assert set(direct) <= set(uids)
+    # 150 grandchildren exist, but the hydration cap bounds the expanded set.
+    assert len(uids) == 61  # root + 5 direct children + 55 deeper descendants
+    assert len(uids) <= 1 + 60
+
+    result = await engine.retrieve("What does section 900 say?")
+    result_uids = {block.uid for block in result.blocks}
+    assert "ITA_2025:SEC:900" in result_uids
+    assert set(direct) <= result_uids
+    # Even combined retrieval hydration stays bounded below the full 150-grandchild tree.
+    assert len(result_uids) < 1 + 5 + 150
+    # Hydration-only descendants must not crowd primary retrieval hits in the
+    # relevance ranking (golden Hit@k uses ranked_uids).
+    ranked = result.trace["ranked_uids"]
+    assert ranked[0] == "ITA_2025:SEC:900"
+    primary = (
+        set(result.trace["seed_uids"])
+        | set(result.trace["hybrid_uids"])
+        | set(result.trace["expanded_uids"])
+    )
+    hydrated_only = set(result.trace["hydrated_uids"]) - primary
+    hydrated_positions = [index for index, uid in enumerate(ranked) if uid in hydrated_only]
+    primary_positions = [index for index, uid in enumerate(ranked) if uid in primary]
+    if hydrated_positions and primary_positions:
+        assert max(primary_positions) < min(hydrated_positions)
+
     await engine.close()
     storage.close()
 

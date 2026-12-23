@@ -375,6 +375,7 @@ class ServingAgent:
         hot_calls = 0
         tools_for_call: list[dict[str, Any]] | None = TOOL_SCHEMAS if max_tool_calls > 0 else None
         final_content = ""
+        pre_repair_answer: str | None = None
         final_reasoning: str | None = None
         max_iterations = max(1, max_tool_calls + 2)
         tool_trace: list[dict[str, Any]] = trace["tools"]
@@ -557,6 +558,7 @@ class ServingAgent:
             profile=state.profile,
             reasoning=final_reasoning,
             attachments=normalized_attachments,
+            question=question,
         )
         timings["verification_ms"] = _ms(verification_started)
         await _emit(
@@ -569,6 +571,14 @@ class ServingAgent:
         await _stage(emit, "verification", "done", passed=verification.passed)
         if not verification.passed:
             await _stage(emit, "repair", "start", failures=len(verification.hard_failures))
+            pre_repair_answer = final_content
+            await _emit(
+                emit,
+                AgentEvent(
+                    type="answer_snapshot",
+                    data={"stage": "pre_repair", "text": pre_repair_answer},
+                ),
+            )
             if stream_llm:
                 await _emit(emit, AgentEvent(type="answer_reset", data={"reason": "repair"}))
             repair_started = time.perf_counter()
@@ -617,6 +627,7 @@ class ServingAgent:
                 profile=state.profile,
                 reasoning=final_reasoning,
                 attachments=normalized_attachments,
+                question=question,
             )
             await _emit(
                 emit,
@@ -763,6 +774,7 @@ class ServingAgent:
         answer = Answer(
             question=question,
             answer=final_content,
+            pre_repair_answer=pre_repair_answer,
             citations=citations,
             blocks=all_blocks,
             verification=verification,
@@ -812,6 +824,11 @@ class ServingAgent:
                     "mapping_type": block.mapping_type,
                     "mapping_remarks": block.mapping_remarks,
                     "context_header": block.context_header,
+                    "effective_date": (
+                        block.effective_date.isoformat()
+                        if block.effective_date is not None
+                        else None
+                    ),
                     "content": block.markdown_content[:4000],
                 }
                 for block in blocks

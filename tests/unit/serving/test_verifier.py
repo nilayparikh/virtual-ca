@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from virtual_ca.models import (
     Applicability,
     ChunkMetadata,
@@ -317,6 +319,31 @@ def test_soft_warnings_regime_ay_mismatch_and_prior_only_law() -> None:
     )
     assert prior_only.passed is True
     assert any("prior-law" in warning for warning in prior_only.warnings)
+
+
+def test_soft_warning_when_question_year_precedes_effective_date() -> None:
+    graph = _graph()
+    blocks = [block.model_copy(update={"effective_date": date(2026, 4, 1)}) for block in _blocks()]
+    answer = "Section 15 allows a deduction [ITA_2025:SEC:15]."
+    stale = verify_answer(
+        answer, blocks, graph, question="Can I claim the deduction for FY 2025-26?"
+    )
+    assert stale.passed is True  # soft warning only, no repair trigger
+    assert any("precede the effective date" in warning for warning in stale.warnings)
+    stale_ay = verify_answer(answer, blocks, graph, question="What applies for AY 2026-27?")
+    assert any("precede the effective date" in warning for warning in stale_ay.warnings)
+    current = verify_answer(answer, blocks, graph, question="What applies for FY 2026-27?")
+    assert not any("precede the effective date" in warning for warning in current.warnings)
+    profile = TaxpayerProfile(assessment_year=ProfileSlot(value="AY 2026-27", confidence=0.9))
+    profile_warn = verify_answer(answer, blocks, graph, profile=profile)
+    assert any("precede the effective date" in warning for warning in profile_warn.warnings)
+    disclosed = verify_answer(
+        "The provision was not in force for FY 2025-26 [ITA_2025:SEC:15].",
+        blocks,
+        graph,
+        question="Can I claim the deduction for FY 2025-26?",
+    )
+    assert not any("precede the effective date" in warning for warning in disclosed.warnings)
 
 
 def test_loaded_rule_and_form_citations_need_no_stub_disclosure() -> None:

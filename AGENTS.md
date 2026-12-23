@@ -50,7 +50,7 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   `[web]`) and MCP server (`virtual-ca mcp`, `[mcp]`) are additive Serving-only in-process
   transports over the same KB, loopback by default. Run only one serving transport per
   `LOCAL_KB_DIR`.
-- **Verification snapshot (2026-12-22):** **713 passed, 3 live-skipped** (live gateway tests gated on
+- **Verification snapshot (2026-12-23):** **735 passed, 3 live-skipped** (live gateway tests gated on
   `VIRTUAL_CA_LIVE=1`); coverage **90%**; `ruff check .`, `ruff format --check .` and strict `mypy`
   clean; golden eval **all 17 gates pass** (synthetic Hit@8 1.000, reference 0.963, gov rules/forms/
   schedules 1.000). Full suite requires `".[dev,web,mcp]"`. `scripts/integration_check.py` passes
@@ -67,6 +67,50 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   the plaintext-mention pool, tolerates unchecked mentions when an image is attached, and accepts
   attachment-grounded answers without KB citations with warnings; strict `[uid]`, mapping and
   stub rules stay mandatory for KB blocks.
+- **Browser-saved sessions (web UI, client-side only):** `localStorage` key
+  `virtual-ca.savedSessions.v2` (schema version 2; ≤30 validated entries, ~1.5M serialized chars)
+  stores Ask-only snapshots per server session id (`sessionId`, `title`, `createdAt`, `updatedAt`,
+  `turns[{question, answer, preRepairAnswer?, citedUids, verified}]`; no
+  trace/sources/thinking/raw events/Query turns/attachments). Existing
+  `virtual-ca.savedSessions.v1` entries are read/migrated on load and the legacy key is removed
+  after a successful v2 write; invalid/oversized optional `preRepairAnswer` is dropped without
+  losing the final answer. Toolbar has Save session, saved-sessions dropdown, Delete saved copy;
+  Save
+  upserts, then completed Ask turns auto-update the saved entry; New session auto-saves a dirty
+  current conversation; Reset confirms and deletes both server session and matching browser copy;
+  Delete saved copy is local-only. Jumping renders the snapshot immediately, updates
+  `virtual-ca.session.v1` last-active id, and background-syncs `GET /api/sessions/{id}` to warn when
+  server STM is expired/reset/different (snapshots restore visible history only; earlier turns are
+  not re-sent). Stored data is treated as untrusted; quota/corrupt/blocked storage surfaces errors
+  and never reports saved. No new endpoints/schemas/dependencies/CSP changes.
+- **Pre-repair vs final verified answer tabs (web UI):** completed Ask memos where deterministic
+  repair changed the answer show an inline two-tab switcher (`Pre-repair draft` vs `Final
+  verified` / `Final · needs review`) so the pre-repair draft and post-repair answer can be
+  compared. Server support: `Answer.pre_repair_answer` (only when initial verification failed and
+  repair was attempted) and one SSE `answer_snapshot` event `{stage: "pre_repair", text}` emitted
+  before `answer_reset`/repair in both streaming and `stream=False` modes; final `answer`,
+  verification, citations and STM stay authoritative. Tabs show only when a pre-repair draft is
+  present and distinct from the final text; no repair/identical fallback stays single-view.
+  Tabs appear on `done`, default to Final, support click + Left/Right/Home/End roving tabindex and
+  ARIA tabs, preserve scroll, are rendered safely via DOM text nodes, and keep Copy/Download
+  tied to the active view (`virtual-ca-pre-repair-<memo>-<date>.md` for pre-repair). Browser-saved
+  snapshots carry optional `preRepairAnswer`; server STM restores only final answers and cannot
+  show tabs. No new prompt/endpoint/dependency; CLI/MCP payloads unchanged.
+- **Read-only Graph Explorer (web UI, `/graph`):** separate zero-build static page linked from
+  the chat header (**Graph**); Serving-only, read-only, no LLM/prompts/writes/new env vars/deps.
+  Canvas draws bounded graph neighborhoods with a small deterministic force layout (pan, wheel
+  zoom, node drag, click nodes/edges, double-click/expand button merges neighbors); stubs are
+  dashed and `MAPS_FROM` mapping types are shown. Sidebar searches by UID/title/identifier
+  (node-label filter) and toggles edge-type filters; inspector drawer shows sanitized node/edge
+  properties, incident edges and a capped hydrated text preview. Endpoints: GET
+  `/api/graph/overview`, `/api/graph/search`, `/api/graph/neighborhood`, `/api/graph/chunk`.
+  Caps: search default 20/max 50; neighborhood max 250 nodes and 600 edges with `truncated`;
+  chunk preview max 12 blocks × 4,000 chars; property strings 2,000 chars (long values
+  truncated, `source_path` dropped). No whole-graph dump, no sessions/thinking/keys/hashes/source
+  paths; `GraphStore` Protocol gained `label_counts`, `edge_type_counts`, `search_nodes`
+  (exact/identifier matches first, non-stub before stub; returned in `(nodes, total)`).
+  Static files remain CSP-safe (no inline script/style/handlers, no raw HTML); `/graph` and
+  `/static/*` use `no-cache`, `index.html` bumped `?v=`. Graph-only for now (no vector explorer).
 - **Prompt inventory: 6 total** — 3 learning (`table_classifier_v1` batched ≤10, `table_facts_v1`,
   unified `section_enricher_v1`) + 3 serving (`serving_agent_system_v1`, `session_updater_v1`,
   `answer_repair_v1`). No new internal prompts for UI/MCP/packs/attachments (serving + repair
@@ -99,8 +143,8 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   `[mcp]` extra makes the MCP unit suite fail at import and the integration smoke skip; `ui`/`mcp`
   print lazy install hints when their extra is missing.
 - Node.js is NOT required: frontend is plain static files plus locally vendored
-  `web/static/vendor/katex.min.js`; optional syntax check can copy `web/static/app.js` to a temp
-  `.mjs` and run `node --check`.
+  `web/static/vendor/katex.min.js`; optional syntax check can copy `web/static/app.js` or
+  `web/static/graph.js` to a temp `.mjs` and run `node --check`.
 
 ## Commands
 
@@ -144,8 +188,8 @@ virtual-ca/
 │   ├── documents/           # loader.py, formats.py, furniture.py, tables.py, segmentation.py, normalize.py, mapping_tables.py
 │   ├── learning/            # agent.py, extractors.py, chunks.py, committer.py, proposals.py, enrichment.py, validator.py
 │   ├── packs/               # models.py, paths.py, loader.py, unitizer.py, builder.py, agent.py
-│   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py, verifier.py, context.py, agent.py, events.py, validation.py, attachments.py
-│   ├── web/                 # __init__.py, schemas.py, streaming.py, server.py, runner.py, static/{index.html,styles.css,app.js,favicon.svg,vendor/katex.min.js}
+│   ├── serving/             # analyzer.py, rrf.py, retrieval.py, stm.py, tools.py, verifier.py, context.py, agent.py, events.py, validation.py, attachments.py, inspection.py
+│   ├── web/                 # __init__.py, schemas.py, streaming.py, server.py, runner.py, static/{index.html,graph.html,styles.css,graph.css,app.js,graph.js,favicon.svg,vendor/katex.min.js}
 │   ├── mcp/                 # __init__.py, prompts.py, tools.py, resources.py, server.py, runner.py
 │   └── storage/             # protocols.py, factory.py, local/{chroma,networkx,sqlite_db,fts,packs,registry,ledger,llm_cache,sessions,transfer}.py
 └── tests/
@@ -328,7 +372,10 @@ virtual-ca/
 - **Streaming + local web UI (additive):** `ask()` unchanged; `ask_stream()` yields typed
   `AgentEvent`s sharing `_run_ask`. Streamed deltas are a live draft only; verifier runs after
   drafting, `answer_reset` precedes replacement, `done` is authoritative; cancellation never saves
-  partial STM. `reasoning_content`/thinking is opt-in ephemeral, gated by server flag AND request
+  partial STM. When initial verification fails, `answer_snapshot` carries the exact pre-repair
+  draft before reset/repair (also with `stream=False`) and `Answer.pre_repair_answer` carries it
+  in `done` (never reasoning; final answer/verification/STM remain authoritative).
+  `reasoning_content`/thinking is opt-in ephemeral, gated by server flag AND request
   toggle; never in `Answer`/`done`/trace/citations/STM/logs/errors/capabilities/KB exports; UI
   renders plain text only. `/` and `/static/*` use `Cache-Control: no-cache` (ETag) + versioned
   asset URLs; `/api/*` `no-store`. Strict CSP with no inline script/style/handlers; model/document
@@ -339,9 +386,18 @@ virtual-ca/
   Ask-mode text/image attachments (see Current state) are inline JSON on `ChatRequest.attachments`
   (≤4; Query rejected 422), validated in schema + agent boundary, sent as delimited text + image
   `image_url` data URLs, cache-bypassed, metadata-only in events/trace, never persisted; sanitized
-  422 details omit inputs. No CORS; mismatched Origin on mutating `/api/` → 403; per-session 409
-  lock; request body default 16 MiB (`max_body_bytes` for attachment base64; still 413 over cap);
-  generic 500; Serving-only v1 (no learn/pack/export/import/review mutations).
+  422 details omit inputs. Browser-saved sessions (see Current state) stay 100% client-side on
+  `localStorage` key `virtual-ca.savedSessions.v2` (migrating v1 on load) over existing session
+  endpoints; snapshots are
+  validated as untrusted data and never include attachments/trace/thinking/Query turns; optional
+  `preRepairAnswer` only backs the pre-repair/final answer tabs and server STM restores never
+  include it. Read-only
+  Graph Explorer (`/graph` + `/api/graph/*`, see Current state) uses bounded sanitized views with
+  explicit caps/`truncated` flags, no LLM calls or writes, no raw HTML/inline styles, and no
+  `source_path`/hashes/secrets/session data. No CORS;
+  mismatched Origin on mutating `/api/` → 403; per-session 409 lock; request body default 16 MiB
+  (`max_body_bytes` for attachment base64; still 413 over cap); generic 500; Serving-only v1 (no
+  learn/pack/export/import/review mutations).
 - **MCP server (optional `[mcp]`):** stateless JSON Streamable HTTP app at `/mcp` (default
   `127.0.0.1:8001`) plus `GET /` index; Serving-only/read-only: exactly 10 tools (`ask`,
   `query_context`, `hybrid_search`, `get_chunk`, `get_section_neighborhood`, `resolve_mapping`,
@@ -386,8 +442,30 @@ virtual-ca/
   (`SUB`/`PROV`/`EXPL`) to the base section/rule; a valid lookup for a section/rule absent from
   the KB (e.g. unmapped prior-Act §202) returns `found=false` without `error`/`ToolError`.
   Unsupported act pairs/directions and blank identifiers still return tool errors.
-- Web static cache headers: `/static/*` must stay `no-cache` and `index.html` must bump `?v=`
-  tokens so UI updates are not masked by heuristically cached assets.
+- Web static cache headers: `/static/*` must stay `no-cache` and `index.html` / `graph.html`
+  must bump `?v=` tokens so UI updates are not masked by heuristically cached assets.
+- Graph Explorer: keep `/api/graph/*` bounded/read-only (search ≤50, neighborhood ≤250 nodes /
+  ≤600 edges, chunk preview ≤12 blocks × 4,000 chars, property strings ≤2,000 chars); never
+  return the whole graph, `source_path`, hashes, secrets or session data; return coherent
+  subgraphs (edges only between returned nodes) with `truncated`; `graph.js` must stay
+  DOM-text/CSS-class only under the strict CSP (no raw HTML, inline styles/handlers or external
+  assets). Update asset `?v=` tokens when changing `graph.html`/`graph.js`/`graph.css` or
+  `styles.css`.
+- Browser-saved sessions: keep `virtual-ca.savedSessions.v2` schema versioned and compact (one
+  entry per server session id; omit attachments/trace/thinking/Query turns); keep v1 migration
+  read-and-remove-after-successful-v2-write; validate all loaded data and handle
+  quota/corrupt/blocked storage without claiming saved; restored server turns must
+  pair preceding user content with assistant turns so re-saving preserves questions; `GET
+  /api/sessions/{id}` creates an empty session when absent, so always show a server-memory banner
+  rather than assuming STM survived; `Reset` must remove the matching browser copy and `New
+  session` auto-saves dirty current conversations before leaving; bump UI asset `?v=` tokens.
+- Pre-repair tabs: capture the exact answering-stage draft before repair (`answer_snapshot` even
+  when `stream=False`; `Answer.pre_repair_answer` in `done`); never include reasoning; show tabs
+  only when pre-repair text is present and trim-distinct from the final answer; default Final,
+  keep keyboard/ARIA tab semantics, preserve scroll on switch, render via safe DOM markdown (no
+  raw HTML), and keep Copy/Download tied to the visible view. Browser snapshots may persist
+  optional preRepairAnswer (sanitize/drop if invalid or oversized); server STM restore has no
+  pre-repair text. Repair failures that leave the draft unchanged must stay single-view.
 - Run only one serving transport (`ui` or `mcp`) per `LOCAL_KB_DIR`; both use in-process embedded
   storage.
 
@@ -421,9 +499,15 @@ virtual-ca/
   fallback; `ask_stream` event order/parity/thinking gate/cancellation; thinking-level/effort payload/
   cache keys/agent forwarding/trace totals; Ask-mode attachments (text/image validation,
   magic-byte checks, limits, multimodal message parts, cache bypass, metadata-only trace, no
-  content in STM/422, attachment-aware verifier/repair); FastAPI capabilities/stats/session
+  content in STM/422, attachment-aware verifier/repair); pre-repair snapshot event (`answer_snapshot`
+  ordering/text, stream-on/off, no reasoning) and `done.answer.pre_repair_answer` (set on repair
+  success/failure, None without repair); FastAPI capabilities/stats/session
   CRUD/query/ask SSE/validation limits/Origin guard/409/500/CSP/text-size/thinking-level +
-  max-tool-calls markup; CLI parser/gates/lazy hints/runner paths; MCP SDK
+  max-tool-calls markup; pre-repair tab markers/static safety and v2 saved-session migration markers;
+  Graph Explorer (`/graph` + assets headers/CSP/no-unsafe-markers,
+  `/api/graph/{overview,search,neighborhood,chunk}` bounds/filters/truncation/404/400/422,
+  no secrets/source paths, read-only stats parity, sanitized inspection views/chunk caps);
+  CLI parser/gates/lazy hints/runner paths; MCP SDK
   round-trip/tools/resources/prompts/session locks/LLM-disabled error/content cap/full chunk/
   no reasoning/transport security/runner.
 - Mark external-service tests `@pytest.mark.integration`; live gateway calls also

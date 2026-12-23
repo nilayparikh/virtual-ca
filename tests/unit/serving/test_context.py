@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from virtual_ca.models import Applicability, Chunk, ChunkMetadata, GraphNode
 from virtual_ca.serving.context import (
     assemble_context,
@@ -90,6 +92,20 @@ def test_assemble_context_dedupes_and_respects_budget() -> None:
     assert len(tiny[0].markdown_content) < len(blocks[0].markdown_content)
 
 
+def test_assemble_context_preferred_uids_selected_before_higher_scores() -> None:
+    blocks = [
+        chunk_to_block(_chunk("ITA_2025:SEC:15")),
+        chunk_to_block(_chunk("ITA_2025:SEC:16")),
+    ]
+    assembled = assemble_context(
+        blocks,
+        {"ITA_2025:SEC:15": 0.1, "ITA_2025:SEC:16": 9.0},
+        max_chars=900,
+        preferred_uids={"ITA_2025:SEC:15"},
+    )
+    assert [block.uid for block in assembled] == ["ITA_2025:SEC:15"]
+
+
 def test_render_context_includes_provenance_and_flags() -> None:
     block = chunk_to_block(_chunk("ITA_2025:SEC:15"))
     text = render_context([block])
@@ -99,6 +115,16 @@ def test_render_context_includes_provenance_and_flags() -> None:
     assert "mapping_remarks: Maps to two old sections" in text
     assert "context_header: Header text" in text
     assert "</context_block>" in text
+
+
+def test_render_context_includes_effective_date_only_when_known() -> None:
+    block = chunk_to_block(_chunk("ITA_2025:SEC:15"), effective_date=date(2026, 4, 1))
+    assert block.effective_date == date(2026, 4, 1)
+    rendered = render_context([block])
+    assert 'effective_date="2026-04-01"' in rendered
+    unknown = chunk_to_block(_chunk("ITA_2025:SEC:10"))
+    assert unknown.effective_date is None
+    assert "effective_date=" not in render_context([unknown])
 
 
 def test_stub_block_marks_has_full_text_false() -> None:

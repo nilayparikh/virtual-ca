@@ -715,14 +715,22 @@ working; `ui` imports the web runner lazily and prints an install hint.
   cache key. `LLM_CONTEXT_WINDOW_TOKENS` stays independent (context 64K–256K).
 - `ServingAgent._run_ask(..., emit, stream, thinking, thinking_level, reasoning_effort)` is the
   shared core; `ask()` keeps its existing non-streaming behavior and `ask_stream()` yields typed
-  `AgentEvent`s: `turn_started`, `stage`, `thinking`, `llm_call`, `answer_reset`, `answer_delta`,
-  `tool_call`, `tool_result`, `verification`, `stm_update`, `warning`, `error`, `done`.
+  `AgentEvent`s: `turn_started`, `stage`, `thinking`, `llm_call`, `answer_snapshot`,
+  `answer_reset`, `answer_delta`, `tool_call`, `tool_result`, `verification`, `stm_update`,
+  `warning`, `error`, `done`.
   `turn_started` reports optional `thinking_level`/`reasoning_effort`. A live draft streams via
   `answer_delta`; a tool call or repair emits `answer_reset` before replacement text; `done`
   carries the authoritative `Answer` (ask) or `QueryResult` (query). `stream=False` still emits
   stage/tool/verifier events but no token deltas. Closing the iterator cancels the turn without
   persisting a partial session update. The `reasoning_effort` applies to the answer hot path and
   repair call; the post-turn session updater uses the `LLM_REASONING_EFFORT` default.
+- **Pre-repair vs final answer:** when initial verification fails, the Serving Agent records the
+  exact answering-stage draft as `Answer.pre_repair_answer` (otherwise `None`), emits one
+  `answer_snapshot` event `{stage: "pre_repair", text: draft}` before `answer_reset`/repair in
+  both streaming and `stream=False` modes, and then continues normal repair/final verification.
+  `pre_repair_answer` is data only (never reasoning); the final `answer`, citations,
+  `verification`, warnings and STM update remain authoritative. CLI and MCP payloads do not
+  expose it; only the web UI and `done.answer` carry the field.
 - Additive trace metadata: `Answer.trace` gains `timings_ms`, `llm_calls` (metadata only), and
   `features: {streaming, thinking}` - never reasoning text. `trace.thinking_level` /
   `trace.reasoning_effort` record the selected level and gateway effort; `trace.model` records
@@ -784,6 +792,16 @@ working; `ui` imports the web runner lazily and prints an install hint.
 - `fetch` + `ReadableStream` SSE parser over `POST /api/chat/stream` with `AbortController`
   (Stop) and automatic session resume; live draft + cursor, activity line, verification badge,
   warnings, clickable citations, and one-click opening of a cited block in Sources.
+- **Pre-repair / final answer tabs:** a completed Ask memo whose repair changed the draft shows
+  an inline two-tab switcher (`Pre-repair draft` / `Final verified`, or `Final · needs review`
+  when final verification still failed) with roving-tabindex Left/Right/Home/End keyboard
+  switching, ARIA tab/tabpanel wiring, per-turn selection and no page-jump on switch. The
+  pre-repair view carries a visible unverified-draft notice; identical answers, repair failures
+  that fall back to the draft, and un-repaired turns stay single-view. Tabs appear when `done`
+  arrives (live snapshot is captured from `answer_snapshot`, with done `pre_repair_answer`
+  authoritative); restored browser snapshots can show them, server STM restores cannot. Copy and
+  Download follow the visible tab (pre-repair files are `virtual-ca-pre-repair-<memo>-<date>.md`);
+  both views use the same safe markdown/citation renderer.
 - Inspector panels: **Trace** (retrieval breakdown, stages, LLM calls, tool calls, verifier
   checks, plus a model/usage grid with total tokens, prompt → completion, cached tokens, LLM
   call count and thinking level/effort), **Sources** (provenance, stub/mapping badges, block
@@ -795,7 +813,8 @@ working; `ui` imports the web runner lazily and prints an install hint.
   (blank = `defaults.max_tool_calls`, disabled in Query mode), `top_k`, statute
   filter. Header shows the configured model chip; each memo shows model and total tokens used;
   composer note shows model + context window (separate from the thinking-level cap); header
-  actions: KB docket stats, theme, Features, New session, Reset.
+  actions: KB docket stats, theme, Features, Save session, saved-sessions dropdown, Delete saved
+  copy, New session, Reset.
 - **Ask-mode attachments:** an Attach files button (plus drag-and-drop and clipboard paste) opens
   a multi-file picker for plain-text documents and PNG/JPEG/WebP/GIF images; selected files appear
   as removable chips with kind/size and the user bubble shows attached-document pills. The UI
@@ -803,6 +822,21 @@ working; `ui` imports the web runner lazily and prints an install hint.
   `attachments` on `POST /api/chat/stream` (the hidden file input never submits). The bar is
   visible only in Ask mode with the LLM enabled; Query mode ignores/rejects attachments. Pending
   and sent attachments are never stored in `localStorage` or restored with session history.
+- **Browser-saved sessions:** entirely client-side; no new endpoint or request schema. A
+  versioned `localStorage` key (`virtual-ca.savedSessions.v2`, schema version 2) stores up to 30
+  validated Ask-only snapshots (completed question/answer turns with optional distinct
+  `preRepairAnswer`, cited UIDs, verification flag, timestamps; no trace, sources, thinking, raw
+  events, Query turns or attachments), one entry per server session ID. Existing
+  `virtual-ca.savedSessions.v1` snapshots are read/migrated on load and the legacy key is removed
+  after a successful v2 write; invalid/oversized optional pre-repair text is dropped without
+  losing the final answer. Save
+  upserts; after the first explicit save, completed Ask turns auto-update the entry; `New session`
+  auto-saves a dirty current conversation; `Reset` confirms and deletes both server session and
+  matching browser copy; `Delete saved copy` is local-only. Jumping restores the snapshot
+  immediately, updates the last-active session ID, and background-syncs `GET /api/sessions/{id}`
+  to warn when server STM is expired/reset/different (snapshots restore visible history only;
+  earlier turns are not re-sent). Treat stored data as untrusted; handle quota/corrupt/blocked
+  storage with errors and never claim saved on failure. Key/schema changes must bump the version.
 - **Rendering safety:** all model/document text is inserted as DOM text nodes (no
   `innerHTML`/`eval`); minimal markdown renderer with `http(s)`-only links (headings, nested
   lists, blockquotes, code fences, bold/italic/strikethrough, inline code, citations and
@@ -810,8 +844,9 @@ working; `ui` imports the web runner lazily and prints an install hint.
   `$...$`) is converted by locally bundled KaTeX to MathML (`output: 'mathml'`) and imported
   through a strict MathML tag/attribute allowlist with no inline styles (CSP-safe; code spans
   and fences stay literal; parse failures fall back to raw TeX); thinking is rendered as plain
-  text only. Diagnostics are live-only - reload restores STM turns/profile/summary through
-  `/api/sessions/{id}`, not past thinking/trace.
+  text only. Diagnostics are live-only - reload restores the last-active session's browser-saved
+  snapshot when present (with a server-memory status banner), otherwise STM turns/profile/summary
+  through `/api/sessions/{id}`; past thinking/trace are never restored.
 
 ### 5.5 MCP server (Streamable HTTP, additive transport layer)
 

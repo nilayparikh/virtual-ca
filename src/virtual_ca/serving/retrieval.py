@@ -7,9 +7,12 @@ Pipeline (deterministic, no LLM in Python):
 2. Deterministic citation seeds from the analyzer (and working-memory cues).
 3. 1-hop graph expansion of the top hits (mapped prior-law stubs, rules,
    forms, cross-references, memory notes, children).
-4. Small-to-Big hydration: every child unit (sub-section / proviso /
-   explanation / clause) automatically adds its parent section/sub-section and
-   sibling provisos/explanations before context reaches the agent.
+4. Small-to-Big hydration: every retrieved/hydrated unit expands its hierarchy
+   through ``CONTAINS`` edges — child units add their parent chain and
+   siblings, while parent containers (Section/Rule/etc.) automatically add
+   their recursive descendants (sub-sections, clauses, provisos, explanations)
+   before context reaches the agent. Huge containers are capped while
+   prioritising direct children first.
 5. Authority-ordered context assembly within ``CONTEXT_MAX_CHARS``.
 """
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from virtual_ca.clients.embeddings import EmbeddingsClient, EmbeddingsError
@@ -78,6 +82,18 @@ _EXPANSION_EDGE_DECAY = {
 _MAX_EXPANSION_BLOCKS = 40
 _MAX_EXPANSION_PER_SOURCE = 15
 _MAX_SIBLING_BLOCKS = 30
+_MAX_HYDRATION_DEPTH = 8
+_MAX_HYDRATION_DESCENDANTS = 60
+_MAX_HYDRATION_BLOCKS = 80
+# Retrieval-context hydration caps (explicit get_chunk keeps the full defaults):
+# keep a directly matched section's/child's local context, but prevent one huge
+# graph-expanded container from filling the context budget.
+_MAX_RETRIEVAL_HYDRATION_HYBRID = 6
+_MAX_RETRIEVAL_HYDRATION_HYBRID_LARGE = 4
+_MAX_RETRIEVAL_HYDRATION_EXPANDED = 6
+_TITLE_ONLY_MAX_CHARS = 200
+_HYDRATION_SCORE_DECAY = 0.8
+_HYDRATION_TITLE_ONLY_FACTOR = 1.01
 _TITLE_BOOST_PER_TOKEN = 0.5
 _TITLE_BOOST_CAP = 1.5
 _QUERY_STOPWORDS = frozenset(
@@ -314,13 +330,37 @@ class RetrievalEngine:
         limit = top_k or self._settings.default_query_top_k
         candidates, trace = await self._hybrid_candidates(query, filters=filters, profile=profile)
         selected = candidates[:limit]
-        blocks = [chunk_to_block(candidate.chunk) for candidate in selected]
+        blocks = [self._block_from_chunk(candidate.chunk) for candidate in selected]
         scores = {candidate.uid: candidate.score for candidate in selected}
         trace["returned"] = len(blocks)
         trace["scores"] = scores
         return blocks, trace
 
     # -------------------------------------------------------- context / stubs
+
+    def _effective_date(self, doc_id: str) -> date | None:
+        """Resolve a chunk/document effective date from the registry."""
+        if not doc_id:
+            return None
+        record = self._storage.registry.get(doc_id)
+        return record.effective_date if record is not None else None
+
+    def _block_from_chunk(
+        self,
+        chunk: Chunk,
+        *,
+        mapping_type: str | None = None,
+        mapping_remarks: str | None = None,
+    ) -> ContextBlock:
+        block = chunk_to_block(chunk, effective_date=self._effective_date(chunk.doc_id))
+        updates: dict[str, Any] = {}
+        if mapping_type is not None and block.mapping_type is None:
+            updates["mapping_type"] = mapping_type
+        if mapping_remarks is not None and block.mapping_remarks is None:
+            updates["mapping_remarks"] = mapping_remarks
+        if updates:
+            block = block.model_copy(update=updates)
+        return block
 
     def _chunk_block(
         self,
@@ -331,15 +371,9 @@ class RetrievalEngine:
     ) -> ContextBlock | None:
         chunk = self._storage.fts.get(uid)
         if chunk is not None:
-            block = chunk_to_block(chunk)
-            updates: dict[str, Any] = {}
-            if mapping_type is not None and block.mapping_type is None:
-                updates["mapping_type"] = mapping_type
-            if mapping_remarks is not None and block.mapping_remarks is None:
-                updates["mapping_remarks"] = mapping_remarks
-            if updates:
-                block = block.model_copy(update=updates)
-            return block
+            return self._block_from_chunk(
+                chunk, mapping_type=mapping_type, mapping_remarks=mapping_remarks
+            )
         node = self._storage.graph.get_node(uid)
         if node is None:
             return None
@@ -358,15 +392,9 @@ class RetrievalEngine:
     ) -> ContextBlock | None:
         chunk = self._storage.fts.get(node.uid)
         if chunk is not None:
-            block = chunk_to_block(chunk)
-            updates: dict[str, Any] = {}
-            if mapping_type is not None and block.mapping_type is None:
-                updates["mapping_type"] = mapping_type
-            if mapping_remarks is not None and block.mapping_remarks is None:
-                updates["mapping_remarks"] = mapping_remarks
-            if updates:
-                block = block.model_copy(update=updates)
-            return block
+            return self._block_from_chunk(
+                chunk, mapping_type=mapping_type, mapping_remarks=mapping_remarks
+            )
         if node.label in _STUB_LABELS:
             return stub_block_from_node(
                 node, mapping_type=mapping_type, mapping_remarks=mapping_remarks
@@ -395,61 +423,148 @@ class RetrievalEngine:
 
         return sorted(dict.fromkeys(uids), key=key)
 
-    def hydrate(self, uid: str) -> list[ContextBlock]:
-        """Return requested unit + parent(s) + sibling provisos/explanations.
+    def _ancestor_blocks(self, chunk: Chunk) -> list[ContextBlock]:
+        """Return ancestor blocks for ``chunk`` (immediate parent first, root last)."""
+        blocks: list[ContextBlock] = []
+        seen: set[str] = {chunk.uid}
+        parent_uid = chunk.metadata.parent_uid
+        while parent_uid is not None and len(blocks) < _MAX_HYDRATION_DEPTH:
+            if parent_uid in seen:
+                break
+            seen.add(parent_uid)
+            parent_chunk = self._storage.fts.get(parent_uid)
+            if parent_chunk is not None:
+                blocks.append(self._block_from_chunk(parent_chunk))
+                parent_uid = parent_chunk.metadata.parent_uid
+                continue
+            parent_block = self._chunk_block(parent_uid)
+            if parent_block is not None:
+                blocks.append(parent_block)
+            break
+        return blocks
+
+    def _descendant_entries(self, root_uid: str) -> list[tuple[str, int]]:
+        """All recursive ``CONTAINS`` descendants in depth-first document order."""
+        descendants: list[tuple[str, int]] = []
+        visited: set[str] = {root_uid}
+
+        def visit(parent_uid: str, depth: int) -> None:
+            if depth > _MAX_HYDRATION_DEPTH:
+                return
+            for child_uid in self._children_of(parent_uid):
+                if child_uid in visited:
+                    continue
+                visited.add(child_uid)
+                descendants.append((child_uid, depth))
+                visit(child_uid, depth + 1)
+
+        visit(root_uid, 1)
+        return descendants
+
+    def _select_descendants(
+        self,
+        root_uid: str,
+        *,
+        max_blocks: int = _MAX_HYDRATION_DESCENDANTS,
+    ) -> list[str]:
+        """Return descendant UIDs in document order, bounded for huge containers.
+
+        When a container has more descendants than ``max_blocks``, all direct
+        children are kept first up to the cap (so the body of a title-only
+        section is not dropped) and the remaining budget goes to shallower
+        descendants first.
+        """
+        entries = self._descendant_entries(root_uid)
+        if len(entries) <= max_blocks:
+            return [uid for uid, _depth in entries]
+        direct = [uid for uid, depth in entries if depth == 1]
+        if len(direct) >= max_blocks:
+            return direct[:max_blocks]
+        keep = set(direct)
+        remaining = max_blocks - len(keep)
+        indexed = list(enumerate(entries))
+        deeper = sorted(
+            ((index, uid, depth) for index, (uid, depth) in indexed if depth > 1),
+            key=lambda item: (item[2], item[0]),
+        )
+        for _index, uid, _depth in deeper[:remaining]:
+            keep.add(uid)
+        return [uid for uid, _depth in entries if uid in keep]
+
+    def hydrate(
+        self,
+        uid: str,
+        *,
+        max_blocks: int = _MAX_HYDRATION_BLOCKS,
+        max_descendants: int = _MAX_HYDRATION_DESCENDANTS,
+    ) -> list[ContextBlock]:
+        """Return requested unit + ancestors + siblings + descendants (Small-to-Big).
 
         A child unit (sub-section / proviso / explanation / clause) resolves
-        its parent section/sub-section and siblings through the graph
-        ``CONTAINS`` edges before context reaches the agent.
+        its parent chain, siblings and nested descendants through graph
+        ``CONTAINS`` edges. A parent container (Section/Rule/etc.) also adds
+        its recursive descendants so a heading-only container chunk never
+        reaches the agent without its statutory body text.
         """
         chunk = self._storage.fts.get(uid)
         if chunk is None:
             block = self._chunk_block(uid)
             return [block] if block is not None else []
 
-        requested = chunk_to_block(chunk)
-        if chunk.metadata.parent_uid is None:
-            return [requested]
-
         blocks: list[ContextBlock] = []
-        seen: set[str] = {requested.uid}
-        blocks.append(requested)
+        seen: set[str] = set()
+        budget = max_blocks
 
-        parent_uid: str | None = chunk.metadata.parent_uid
-        depth = 0
-        sibling_budget = _MAX_SIBLING_BLOCKS
-        while parent_uid is not None and depth < 2:
-            depth += 1
-            parent_chunk = self._storage.fts.get(parent_uid)
-            parent_block: ContextBlock | None
-            if parent_chunk is not None:
-                parent_block = chunk_to_block(parent_chunk)
-                next_parent = parent_chunk.metadata.parent_uid
+        def add(block: ContextBlock | None) -> bool:
+            nonlocal budget
+            if block is None or block.uid in seen or budget <= 0:
+                return False
+            blocks.append(block)
+            seen.add(block.uid)
+            budget -= 1
+            return True
+
+        ancestors = self._ancestor_blocks(chunk)
+        for ancestor in reversed(ancestors):
+            add(ancestor)
+        add(self._block_from_chunk(chunk))
+        root_uid = ancestors[-1].uid if ancestors else uid
+
+        def add_children(parent_uid: str, *, recursive: bool, limit: int) -> None:
+            if recursive:
+                child_uids = self._select_descendants(parent_uid, max_blocks=limit)
             else:
-                parent_block = self._chunk_block(parent_uid)
-                parent_node = self._storage.graph.get_node(parent_uid)
-                next_parent = None
-                if parent_node is not None:
-                    # A sub-section parent itself may have a parent section.
-                    # We do not know its parent_uid from graph alone; stop.
-                    next_parent = None
-            if parent_block is not None and parent_block.uid not in seen:
-                blocks.insert(0, parent_block)
-                seen.add(parent_block.uid)
-            # Siblings of the current requested/parent unit under this parent.
-            siblings = self._children_of(parent_uid)
-            for sibling_uid in siblings:
-                if sibling_budget <= 0:
-                    break
-                if sibling_uid in seen:
+                child_uids = self._children_of(parent_uid)[:limit]
+            for child_uid in child_uids:
+                if budget <= 0:
+                    return
+                if child_uid in seen:
                     continue
-                sibling_chunk = self._storage.fts.get(sibling_uid)
-                if sibling_chunk is not None:
-                    sibling_block = chunk_to_block(sibling_chunk)
-                    blocks.append(sibling_block)
-                    seen.add(sibling_uid)
-                    sibling_budget -= 1
-            parent_uid = next_parent
+                child_chunk = self._storage.fts.get(child_uid)
+                if child_chunk is not None:
+                    add(self._block_from_chunk(child_chunk))
+
+        if ancestors:
+            # Descendants nested under the requested unit itself.
+            add_children(uid, recursive=True, limit=max_descendants)
+            # Siblings under each ancestor (immediate parent first, root last).
+            sibling_budget = _MAX_SIBLING_BLOCKS
+            for ancestor in ancestors:
+                if budget <= 0 or sibling_budget <= 0:
+                    break
+                for child_uid in self._children_of(ancestor.uid):
+                    if budget <= 0 or sibling_budget <= 0:
+                        break
+                    if child_uid in seen:
+                        continue
+                    child_chunk = self._storage.fts.get(child_uid)
+                    if child_chunk is not None and add(self._block_from_chunk(child_chunk)):
+                        sibling_budget -= 1
+            # Complete recursive descendants of the root container (nested clauses).
+            add_children(root_uid, recursive=True, limit=max_descendants)
+        else:
+            # Requested unit is itself a container (Section/Rule/...).
+            add_children(uid, recursive=True, limit=max_descendants)
         return blocks
 
     def get_chunk(self, uid: str) -> list[ContextBlock]:
@@ -706,7 +821,7 @@ class RetrievalEngine:
         for candidate in candidates[: max(limit, 1)]:
             uid = candidate.uid
             if uid not in blocks_by_uid:
-                blocks_by_uid[uid] = chunk_to_block(candidate.chunk)
+                blocks_by_uid[uid] = self._block_from_chunk(candidate.chunk)
                 scores[uid] = candidate.score
                 hybrid_selected.append(uid)
             elif scores.get(uid, 0.0) < candidate.score:
@@ -718,29 +833,82 @@ class RetrievalEngine:
             if uid not in scores or scores[uid] < value:
                 scores[uid] = value
 
-        # Small-to-Big hydration: every child unit pulls parent + siblings.
+        # Small-to-Big hydration: every unit pulls parents/siblings (child
+        # units) and recursive descendants (Section/Rule containers). Direct
+        # matches (seeds + hybrid hits) are preferred during context selection;
+        # supporting hydration is capped per source, and a heading-only
+        # Section/Rule keeps its pulled body with it so graph-expanded blocks
+        # cannot crowd out operative text.
+        primary_uids = set(blocks_by_uid)
+        seed_set = set(seed_uids)
+        hybrid_set = set(hybrid_selected)
+        preferred_uids = seed_set | hybrid_set
         hydrated_uids: list[str] = []
-        for uid in list(blocks_by_uid):
-            chunk = self._storage.fts.get(uid)
-            if chunk is None or chunk.metadata.parent_uid is None:
+        hydration_cache: dict[str, list[ContextBlock]] = {}
+        for source_rank, uid in enumerate(list(blocks_by_uid)):
+            if self._storage.fts.get(uid) is None:
+                continue
+            source_block = blocks_by_uid.get(uid)
+            is_seed = uid in seed_set
+            is_hybrid = uid in hybrid_set
+            title_only = _is_title_only_container(source_block)
+            if not (is_seed or is_hybrid or title_only):
                 continue
             source_score = scores.get(uid, 0.0)
-            hydrated = self.hydrate(uid)
+            hydrated = hydration_cache.get(uid)
+            if hydrated is None:
+                if is_seed:
+                    hydrated = self.hydrate(uid)
+                elif is_hybrid:
+                    hydrated = self.hydrate(
+                        uid,
+                        max_blocks=(
+                            _MAX_RETRIEVAL_HYDRATION_HYBRID
+                            if title_only
+                            else _MAX_RETRIEVAL_HYDRATION_HYBRID_LARGE
+                        ),
+                    )
+                else:
+                    hydrated = self.hydrate(uid, max_blocks=_MAX_RETRIEVAL_HYDRATION_EXPANDED)
+                hydration_cache[uid] = hydrated
+            # A heading-only Section/Rule carries no operative text by itself:
+            # keep its pulled body with it instead of letting unrelated 1-hop
+            # graph expansions crowd the body out of the context budget.
+            if title_only and not is_seed:
+                hydration_factor = _HYDRATION_TITLE_ONLY_FACTOR
+            else:
+                hydration_factor = _HYDRATION_SCORE_DECAY
+            hydrated_score = source_score * hydration_factor - (source_rank + 1) * 1e-9
+            if title_only and not is_seed and scores.get(uid, 0.0) < hydrated_score:
+                scores[uid] = hydrated_score
             for block in hydrated:
                 if block.uid == uid:
                     continue
-                if block.uid not in blocks_by_uid:
-                    blocks_by_uid[block.uid] = block
-                    scores[block.uid] = max(scores.get(block.uid, 0.0), source_score * 0.8)
-                    hydrated_uids.append(block.uid)
+                if block.uid in blocks_by_uid:
+                    if block.uid not in primary_uids and hydrated_score > scores.get(
+                        block.uid, 0.0
+                    ):
+                        scores[block.uid] = hydrated_score
+                    continue
+                blocks_by_uid[block.uid] = block
+                scores[block.uid] = hydrated_score
+                hydrated_uids.append(block.uid)
 
         ordered_blocks = assemble_context(
             list(blocks_by_uid.values()),
             scores,
             max_chars=self._settings.context_max_chars,
+            preferred_uids=preferred_uids,
         )
         final_uids = [block.uid for block in ordered_blocks]
-        ranked_uids = sorted(final_uids, key=lambda uid: (-scores.get(uid, 0.0), uid))
+        # Relevance ranking lists primary hits (seeds, hybrid hits, graph
+        # expansions) before blocks added only as hydration context, so a large
+        # section's descendant chain cannot crowd out other retrieved units.
+        hydrated_only = set(hydrated_uids)
+        ranked_uids = sorted(
+            final_uids,
+            key=lambda uid: (uid in hydrated_only, -scores.get(uid, 0.0), uid),
+        )
         trace = {
             "extraction": extraction.to_dict(),
             "filters": filters.items() if filters is not None else {},
@@ -856,6 +1024,22 @@ class RetrievalEngine:
             if block is not None and all(existing.uid != block.uid for existing in blocks):
                 blocks.append(block)
 
+        def add_hydrated_blocks(
+            uid: str,
+            *,
+            mapping_type: str | None = None,
+            mapping_remarks: str | None = None,
+        ) -> None:
+            base = self._chunk_block(
+                uid, mapping_type=mapping_type, mapping_remarks=mapping_remarks
+            )
+            if base is None:
+                return
+            add_block(base)
+            for hydrated_block in self.hydrate(uid):
+                if hydrated_block.uid != base.uid:
+                    add_block(hydrated_block)
+
         if forward:
             edges = self._storage.graph.edges_of(
                 source_uid, direction="out", edge_types={"MAPS_FROM"}
@@ -866,10 +1050,7 @@ class RetrievalEngine:
                 mapping_type, remarks, raw_reference = _mapping_payload_from_edge(edge)
                 target_uid = edge.target_uid
                 target_chunk = self._storage.fts.get(target_uid)
-                target_block = self._chunk_block(
-                    target_uid, mapping_type=mapping_type, mapping_remarks=remarks
-                )
-                add_block(target_block)
+                add_hydrated_blocks(target_uid, mapping_type=mapping_type, mapping_remarks=remarks)
                 mappings.append(
                     {
                         "new_uid": source_uid,
@@ -890,10 +1071,7 @@ class RetrievalEngine:
                 mapping_type, remarks, raw_reference = _mapping_payload_from_edge(edge)
                 new_uid = edge.source_uid
                 new_chunk = self._storage.fts.get(new_uid)
-                new_block = self._chunk_block(
-                    new_uid, mapping_type=mapping_type, mapping_remarks=remarks
-                )
-                add_block(new_block)
+                add_hydrated_blocks(new_uid, mapping_type=mapping_type, mapping_remarks=remarks)
                 mappings.append(
                     {
                         "new_uid": new_uid,
@@ -930,11 +1108,20 @@ class RetrievalEngine:
         # A valid lookup for a section/rule absent from the KB (no node or chunk,
         # e.g. an unmapped prior-Act section) returns ``found=false`` normally;
         # only unsupported pairs/directions or empty identifiers set ``error``.
-        # Order blocks: source first, then mapped targets.
-        if source_block is not None:
-            ordered = [source_block] + [block for block in blocks if block.uid != source_block.uid]
-        else:
-            ordered = blocks
+        # Order blocks: source first, then mapped targets; hydrate the source
+        # container (and mapped targets) so heading-only chunks never stand alone.
+        ordered: list[ContextBlock] = []
+        ordered_seen: set[str] = set()
+        source_blocks = self.hydrate(source_uid) if source_block is not None else []
+        if source_block is not None and all(
+            block.uid != source_block.uid for block in source_blocks
+        ):
+            source_blocks = [source_block, *source_blocks]
+        for block in [*source_blocks, *blocks]:
+            if block.uid in ordered_seen:
+                continue
+            ordered_seen.add(block.uid)
+            ordered.append(block)
         return MappingResolution(payload=base_payload, blocks=ordered)
 
     # ------------------------------------------------------------- neighborhood
@@ -967,24 +1154,38 @@ class RetrievalEngine:
             if relation is not None:
                 relations.setdefault(block.uid, []).append(relation)
 
-        # Hydrate parent + siblings for child units.
+        def kind_included(kind: str) -> bool:
+            if kind in ("PROV", "EXPL"):
+                return "provisos" in categories
+            if kind == "SUB":
+                return "subsections" in categories
+            return True
+
+        # Hydrate parent + siblings/descendants for the requested unit. Ancestors
+        # and the target itself are always kept; hierarchy children obey include.
+        target_chunk = self._storage.fts.get(uid)
+        ancestor_uids = (
+            {block.uid for block in self._ancestor_blocks(target_chunk)}
+            if target_chunk is not None
+            else set()
+        )
         for block in self.hydrate(uid):
-            add_block(block)
+            if block.uid == uid or block.uid in ancestor_uids:
+                add_block(block)
+                continue
+            parsed_block = parse_uid(block.uid)
+            block_kind = parsed_block[1] if parsed_block is not None else ""
+            if kind_included(block_kind):
+                add_block(block)
 
         want_children = bool(categories & {"provisos", "subsections"})
         if want_children:
-            for child_uid in self._children_of(uid):
-                child = self._chunk_block(child_uid)
-                if child is None:
-                    continue
+            for child_uid in self._select_descendants(uid):
                 parsed = parse_uid(child_uid)
                 kind = parsed[1] if parsed is not None else ""
-                if kind in ("PROV", "EXPL"):
-                    if "provisos" not in categories:
-                        continue
-                elif "subsections" not in categories:
+                if not kind_included(kind):
                     continue
-                add_block(child, {"relation": "contains"})
+                add_block(self._chunk_block(child_uid), {"relation": "contains"})
 
         # Direct edges (and optional multi-hop expansion).
         edge_categories = {
@@ -1039,6 +1240,15 @@ class RetrievalEngine:
                         continue
                     add_block(self._graph_node_block(node), {"relation": "multi_hop"})
         return blocks, relations
+
+
+def _is_title_only_container(block: ContextBlock | None) -> bool:
+    """Return True when a Section/Rule chunk is only a heading/lead fragment."""
+    if block is None or not block.has_full_text:
+        return False
+    if block.entity_type not in ("section", "rule"):
+        return False
+    return len(block.markdown_content.strip()) <= _TITLE_ONLY_MAX_CHARS
 
 
 def _mapping_props_for(

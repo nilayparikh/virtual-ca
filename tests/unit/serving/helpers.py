@@ -634,6 +634,7 @@ def make_chunk(
     statute_code: str = "ITA_2025",
     entity_type: str = "section",
     title: str = "",
+    section_number: str | None = None,
     metadata: ChunkMetadata | None = None,
 ) -> Chunk:
     return Chunk(
@@ -641,7 +642,250 @@ def make_chunk(
         doc_id="doc-chunk-test",
         statute_code=statute_code,
         entity_type=entity_type,  # type: ignore[arg-type]
+        section_number=section_number,
         title=title,
         markdown_content=markdown_content,
         metadata=metadata or ChunkMetadata(),
     )
+
+
+def _index_chunks_with_graph(
+    storage: Storage,
+    settings: Settings,
+    chunks: list[Chunk],
+) -> None:
+    """Index pre-built chunks into FTS + vector stores and add CONTAINS graph edges."""
+    storage.fts.index_chunks(chunks)
+    vectors = [
+        lexical_vector(
+            f"{chunk.metadata.context_header}\n{chunk.title}\n{chunk.statute_code}\n"
+            f"{chunk.markdown_content}",
+            settings.embedding_dim,
+        )
+        for chunk in chunks
+    ]
+    storage.vector.upsert(chunks, vectors)
+    for chunk in chunks:
+        label = "Section" if chunk.entity_type == "section" else "SubSection"
+        storage.graph.upsert_node(
+            GraphNode(
+                uid=chunk.uid,
+                label=label,
+                properties={
+                    "title": chunk.title,
+                    "section_number": chunk.section_number,
+                    "source_doc_id": chunk.doc_id,
+                    "has_full_text": chunk.metadata.has_full_text,
+                    "stub": False,
+                },
+            )
+        )
+    for chunk in chunks:
+        parent_uid = chunk.metadata.parent_uid
+        if parent_uid is None:
+            continue
+        storage.graph.upsert_edge(
+            GraphEdge(
+                source_uid=parent_uid,
+                target_uid=chunk.uid,
+                edge_type="CONTAINS",
+                properties={
+                    "source_doc_id": chunk.doc_id,
+                    "learn_run_id": "serving-learn",
+                    "method": "deterministic",
+                },
+            )
+        )
+
+
+def build_nested_section_kb(
+    tmp_path: Path,
+    *,
+    name: str = "nested156",
+) -> tuple[Storage, Settings]:
+    """Mimic a bare-Act section whose parent chunk is a bare heading with nested clauses.
+
+    The structure matches the live ``ITA_2025:SEC:156`` bug: the Section chunk
+    only holds the heading + section number, while the operative text lives in
+    sub-section children and nested clause grandchildren (``SUB:156-2`` ->
+    ``SUB:156-2-a`` / ``SUB:156-2-b``). A standalone childless section
+    (``ITA_2025:SEC:998``) is included to assert it still hydrates to itself.
+    """
+
+    storage = make_storage(tmp_path, name)
+    settings = make_settings()
+    header_156 = "Rebate of income-tax in case of certain individuals. — Section 156"
+    section_metadata = ChunkMetadata(
+        context_header=header_156,
+        hierarchy_path=["ITA_2025", "ITA_2025:SEC:156"],
+        has_full_text=True,
+    )
+    chunks: list[Chunk] = [
+        make_chunk(
+            "ITA_2025:SEC:156",
+            title="Rebate of income-tax in case of certain individuals.",
+            section_number="156",
+            markdown_content="Rebate of income-tax in case of certain individuals.\n156.",
+            metadata=section_metadata,
+        ),
+        make_chunk(
+            "ITA_2025:SUB:156-1",
+            entity_type="subsection",
+            title="Sub-section (1) of Section 156",
+            section_number="156",
+            markdown_content=(
+                "(1) An assessee, being an individual resident in India, whose total income does "
+                "not exceed twelve lakh rupees, shall be entitled to a rebate of 100% of "
+                "income-tax payable or sixty thousand rupees, whichever is less."
+            ),
+            metadata=ChunkMetadata(
+                context_header="Sub-section (1) of Section 156",
+                parent_uid="ITA_2025:SEC:156",
+                hierarchy_path=["ITA_2025", "ITA_2025:SEC:156", "ITA_2025:SUB:156-1"],
+            ),
+        ),
+        make_chunk(
+            "ITA_2025:SUB:156-2",
+            entity_type="subsection",
+            title="Sub-section (2) of Section 156",
+            section_number="156",
+            markdown_content=(
+                "(2) Where the total income of a resident individual assessee exceeds twelve lakh "
+                "rupees, the rebate under sub-section (1) shall be allowed as follows:"
+            ),
+            metadata=ChunkMetadata(
+                context_header="Sub-section (2) of Section 156",
+                parent_uid="ITA_2025:SEC:156",
+                hierarchy_path=["ITA_2025", "ITA_2025:SEC:156", "ITA_2025:SUB:156-2"],
+            ),
+        ),
+        make_chunk(
+            "ITA_2025:SUB:156-2-a",
+            entity_type="subsection",
+            title="Clause (a) under Section 156",
+            section_number="156",
+            markdown_content=(
+                "(a) where the total income does not exceed twelve lakh rupees, 100% of the "
+                "income-tax payable or sixty thousand rupees, whichever is less;"
+            ),
+            metadata=ChunkMetadata(
+                context_header="Clause (a) under Section 156",
+                parent_uid="ITA_2025:SUB:156-2",
+                hierarchy_path=[
+                    "ITA_2025",
+                    "ITA_2025:SEC:156",
+                    "ITA_2025:SUB:156-2",
+                    "ITA_2025:SUB:156-2-a",
+                ],
+            ),
+        ),
+        make_chunk(
+            "ITA_2025:SUB:156-2-b",
+            entity_type="subsection",
+            title="Clause (b) under Section 156",
+            section_number="156",
+            markdown_content=(
+                "(b) where the total income exceeds twelve lakh rupees and the income-tax payable "
+                "on such total income exceeds the amount by which the total income is in excess "
+                "of twelve lakh rupees, an amount equal to the excess shall be allowed as "
+                "marginal relief."
+            ),
+            metadata=ChunkMetadata(
+                context_header="Clause (b) under Section 156",
+                parent_uid="ITA_2025:SUB:156-2",
+                hierarchy_path=[
+                    "ITA_2025",
+                    "ITA_2025:SEC:156",
+                    "ITA_2025:SUB:156-2",
+                    "ITA_2025:SUB:156-2-b",
+                ],
+            ),
+        ),
+        make_chunk(
+            "ITA_2025:SUB:156-3",
+            entity_type="subsection",
+            title="Sub-section (3) of Section 156",
+            section_number="156",
+            markdown_content=(
+                "(3) The rebate under sub-section (2) shall not exceed the income-tax payable."
+            ),
+            metadata=ChunkMetadata(
+                context_header="Sub-section (3) of Section 156",
+                parent_uid="ITA_2025:SEC:156",
+                hierarchy_path=["ITA_2025", "ITA_2025:SEC:156", "ITA_2025:SUB:156-3"],
+            ),
+        ),
+        make_chunk(
+            "ITA_2025:SEC:998",
+            title="Standalone section with no children.",
+            section_number="998",
+            markdown_content="Standalone section with no children.\n998. This section has no children.",
+            metadata=ChunkMetadata(
+                context_header="Standalone section with no children. — Section 998",
+                hierarchy_path=["ITA_2025", "ITA_2025:SEC:998"],
+            ),
+        ),
+    ]
+    _index_chunks_with_graph(storage, settings, chunks)
+    return storage, settings
+
+
+def build_large_container_kb(
+    tmp_path: Path,
+    *,
+    name: str = "large_container",
+    direct_children: int = 5,
+    grandchildren_per_child: int = 30,
+) -> tuple[Storage, Settings]:
+    """Build a title-only container with many descendants to exercise hydration caps."""
+    storage = make_storage(tmp_path, name)
+    settings = make_settings()
+    root_uid = "ITA_2025:SEC:900"
+    chunks: list[Chunk] = [
+        make_chunk(
+            root_uid,
+            title="Large container section.",
+            section_number="900",
+            markdown_content="Large container section.\n900.",
+            metadata=ChunkMetadata(
+                context_header="Large container section. — Section 900",
+                hierarchy_path=["ITA_2025", root_uid],
+            ),
+        )
+    ]
+    for child_index in range(1, direct_children + 1):
+        child_uid = f"ITA_2025:SUB:900-{child_index}"
+        chunks.append(
+            make_chunk(
+                child_uid,
+                entity_type="subsection",
+                title=f"Sub-section ({child_index}) of Section 900",
+                section_number="900",
+                markdown_content=f"({child_index}) Direct child body {child_index}.",
+                metadata=ChunkMetadata(
+                    context_header=f"Sub-section ({child_index}) of Section 900",
+                    parent_uid=root_uid,
+                    hierarchy_path=["ITA_2025", root_uid, child_uid],
+                ),
+            )
+        )
+        for clause_index in range(1, grandchildren_per_child + 1):
+            clause_uid = f"{child_uid}-{clause_index}"
+            chunks.append(
+                make_chunk(
+                    clause_uid,
+                    entity_type="subsection",
+                    title=f"Clause ({clause_index}) under Section 900",
+                    section_number="900",
+                    markdown_content=(
+                        f"({clause_index}) Nested clause {clause_index} under child {child_index}."
+                    ),
+                    metadata=ChunkMetadata(
+                        context_header=f"Clause ({clause_index}) under Section 900",
+                        parent_uid=child_uid,
+                        hierarchy_path=["ITA_2025", root_uid, child_uid, clause_uid],
+                    ),
+                )
+            )
+    _index_chunks_with_graph(storage, settings, chunks)
+    return storage, settings

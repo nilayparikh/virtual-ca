@@ -339,6 +339,9 @@ def source_summary(block: ContextBlock) -> dict[str, Any]:
         "has_full_text": block.has_full_text,
         "stub": block.stub,
         "mapping_type": block.mapping_type,
+        "effective_date": (
+            block.effective_date.isoformat() if block.effective_date is not None else None
+        ),
         "track": block.track,
         "pack_id": block.pack_id,
         "revision": block.revision,

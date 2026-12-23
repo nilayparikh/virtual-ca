@@ -11,6 +11,21 @@ const STORAGE_KEYS = {
   textSize: 'virtual-ca.textSize.v1',
 };
 
+const SAVED_SESSIONS_KEY = 'virtual-ca.savedSessions.v2';
+const LEGACY_SAVED_SESSIONS_KEY = 'virtual-ca.savedSessions.v1';
+const SAVED_SESSIONS_VERSION = 2;
+const LEGACY_SAVED_SESSIONS_VERSION = 1;
+const SAVED_SESSION_LIMITS = {
+  maxSessions: 30,
+  maxTotalChars: 1500000,
+  maxTitleChars: 120,
+  maxQuestionChars: 8000,
+  maxAnswerChars: 250000,
+  maxTurnsPerSession: 200,
+  maxCitedUids: 64,
+  maxUidChars: 200,
+};
+
 const TEXT_SIZE_LEVELS = ['xs', 'sm', 'md', 'lg', 'xl'];
 const DEFAULT_TEXT_SIZE = 'md';
 
@@ -143,6 +158,9 @@ const state = {
   caps: null,
   sessionId: null,
   sessionState: null,
+  savedSessions: [],
+  savedSelectKey: '',
+  sessionLoadSeq: 0,
   stats: null,
   statsError: null,
   toggles: { ...TOGGLE_DEFAULTS },
@@ -181,6 +199,15 @@ function writeStoredJSON(key, value) {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch (_err) {
     /* storage may be unavailable (private mode) */
+  }
+}
+
+function tryWriteStoredText(key, text) {
+  try {
+    window.localStorage.setItem(key, text);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err };
   }
 }
 
@@ -913,6 +940,9 @@ function cacheDom() {
   dom.statsNote = document.getElementById('stats-note');
   dom.thinkingGateCopy = document.getElementById('thinking-gate-copy');
   dom.sessionId = document.getElementById('session-id');
+  dom.saveSession = document.getElementById('save-session');
+  dom.savedSessionsSelect = document.getElementById('saved-sessions-select');
+  dom.deleteSavedSession = document.getElementById('delete-saved-session');
   dom.newSession = document.getElementById('new-session');
   dom.resetSession = document.getElementById('reset-session');
   dom.inspectorToggle = document.getElementById('inspector-toggle');
@@ -1906,6 +1936,8 @@ function makeTurn(options) {
     attachments: Array.isArray(options.attachments) ? options.attachments : [],
     status: 'streaming',
     draft: '',
+    preRepairAnswer: null,
+    answerView: 'final',
     answer: null,
     result: null,
     error: null,
@@ -1926,6 +1958,7 @@ function makeTurn(options) {
     stageData: null,
     queryDurationMs: null,
     restored: false,
+    restoredSource: null,
     ui: null,
     _raf: 0,
     _thinkingRaf: 0,
@@ -1947,12 +1980,29 @@ function finishTurnPromise(turn) {
   }
 }
 
-function makeRestoredTurn(assistantTurn) {
-  const turn = makeTurn({ mode: 'ask', question: '' });
+function answerTabTexts(turn) {
+  if (!turn || turn.mode !== 'ask') return null;
+  const finalText = turn.answer && typeof turn.answer.answer === 'string' ? turn.answer.answer : '';
+  const preRepair = typeof turn.preRepairAnswer === 'string' ? turn.preRepairAnswer : '';
+  return { preRepair, final: finalText };
+}
+
+function hasAnswerTabs(turn) {
+  if (!turn || turn.mode !== 'ask' || turn.status !== 'done') return false;
+  const texts = answerTabTexts(turn);
+  if (!texts) return false;
+  const pre = texts.preRepair.trim();
+  const final = texts.final.trim();
+  return Boolean(pre && final && pre !== final);
+}
+
+function makeRestoredTurn(assistantTurn, question = '', source = 'server') {
+  const turn = makeTurn({ mode: 'ask', question: String(question || '') });
   const cited = Array.isArray(assistantTurn.cited_uids)
     ? assistantTurn.cited_uids.filter((uid) => typeof uid === 'string' && uid)
     : [];
   turn.restored = true;
+  turn.restoredSource = source;
   turn.status = 'done';
   turn.answer = {
     answer: String(assistantTurn.content || ''),
@@ -1966,6 +2016,42 @@ function makeRestoredTurn(assistantTurn) {
   };
   turn.draft = turn.answer.answer;
   turn.citations = turn.answer.citations;
+  return turn;
+}
+
+function makeSnapshotTurn(record) {
+  const question = record && typeof record.question === 'string' ? record.question : '';
+  const answer = record && typeof record.answer === 'string' ? record.answer : '';
+  const cited = record && Array.isArray(record.citedUids)
+    ? record.citedUids.filter((uid) => typeof uid === 'string' && uid)
+    : [];
+  const savedPreRepair =
+    record && typeof record.preRepairAnswer === 'string' ? record.preRepairAnswer : '';
+  const preRepair =
+    savedPreRepair.trim() && savedPreRepair.trim() !== answer.trim() ? savedPreRepair : null;
+  const turn = makeTurn({ mode: 'ask', question });
+  turn.restored = true;
+  turn.restoredSource = 'browser';
+  turn.status = 'done';
+  turn.preRepairAnswer = preRepair;
+  turn.answer = {
+    answer,
+    pre_repair_answer: preRepair,
+    citations: cited.map((uid) => ({ uid })),
+    blocks: [],
+    warnings: [],
+    llm_calls: 0,
+    trace: {},
+    stm_delta: {},
+    verification: null,
+  };
+  turn.draft = answer;
+  turn.citations = turn.answer.citations;
+  if (record && record.verified === true) {
+    turn.verification = { passed: true };
+  } else if (record && record.verified === false) {
+    turn.verification = { passed: false };
+  }
   return turn;
 }
 
@@ -2085,12 +2171,19 @@ function responseMarkdownForTurn(turn) {
     });
     return { kind: 'query', content: `${lines.join('\n').trimEnd()}\n` };
   }
-  const raw = turn.answer && typeof turn.answer.answer === 'string' ? turn.answer.answer : '';
+  const usePreRepair = hasAnswerTabs(turn) && turn.answerView === 'pre_repair';
+  const raw = usePreRepair
+    ? typeof turn.preRepairAnswer === 'string'
+      ? turn.preRepairAnswer
+      : ''
+    : turn.answer && typeof turn.answer.answer === 'string'
+      ? turn.answer.answer
+      : '';
   if (!raw.trim()) return null;
-  return { kind: 'ask', content: raw };
+  return { kind: 'ask', view: usePreRepair ? 'pre_repair' : 'final', content: raw };
 }
 
-function responseDownloadFilename(turn, kind) {
+function responseDownloadFilename(turn, kind, view = 'final') {
   const indexText =
     turn && turn.ui && turn.ui.memoIndex ? String(turn.ui.memoIndex.textContent || '') : '';
   const match = /(\d+)/.exec(indexText);
@@ -2098,7 +2191,8 @@ function responseDownloadFilename(turn, kind) {
   const now = new Date();
   const pad = (value) => String(value).padStart(2, '0');
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const stem = kind === 'query' ? 'retrieval' : 'answer';
+  const stem =
+    kind === 'query' ? 'retrieval' : view === 'pre_repair' ? 'pre-repair' : 'answer';
   return `virtual-ca-${stem}-${sequence}-${date}.md`;
 }
 
@@ -2106,7 +2200,7 @@ function renderResponseActions(turn) {
   const container = turn && turn.ui ? turn.ui.actionsEl : null;
   if (!container) return;
   const payload = responseMarkdownForTurn(turn);
-  const key = payload ? `${payload.kind}\u0000${payload.content}` : '';
+  const key = payload ? `${payload.kind}\u0000${payload.view || 'final'}\u0000${payload.content}` : '';
   if (turn.ui._lastActionKey === key) return;
   turn.ui._lastActionKey = key;
   clearNode(container);
@@ -2115,7 +2209,8 @@ function renderResponseActions(turn) {
     return;
   }
   const isAsk = payload.kind === 'ask';
-  const noun = isAsk ? 'answer' : 'retrieval memo';
+  const isPreRepair = isAsk && payload.view === 'pre_repair';
+  const noun = isAsk ? (isPreRepair ? 'pre-repair draft' : 'answer') : 'retrieval memo';
   const copyButton = h(
     'button',
     {
@@ -2130,9 +2225,15 @@ function renderResponseActions(turn) {
   );
   copyButton.addEventListener('click', () => {
     copyTextWithFeedback(payload.content, copyButton, {
-      successMessage: isAsk ? 'Answer copied to clipboard.' : 'Retrieval memo copied to clipboard.',
+      successMessage: isAsk
+        ? isPreRepair
+          ? 'Pre-repair draft copied to clipboard.'
+          : 'Answer copied to clipboard.'
+        : 'Retrieval memo copied to clipboard.',
       announceMessage: isAsk
-        ? 'Answer copied to clipboard.'
+        ? isPreRepair
+          ? 'Pre-repair draft copied to clipboard.'
+          : 'Answer copied to clipboard.'
         : 'Retrieval memo copied to clipboard.',
     });
   });
@@ -2148,7 +2249,7 @@ function renderResponseActions(turn) {
     h('span', { class: 'memo-action-label', text: 'Download' })
   );
   downloadButton.addEventListener('click', () => {
-    const filename = responseDownloadFilename(turn, payload.kind);
+    const filename = responseDownloadFilename(turn, payload.kind, payload.view || 'final');
     try {
       downloadTextFile(filename, payload.content);
       toast(`Downloaded ${filename}.`);
@@ -2161,6 +2262,85 @@ function renderResponseActions(turn) {
   });
   container.append(copyButton, downloadButton);
   container.hidden = false;
+}
+
+function answerTabFor(turn, view) {
+  if (!turn || !turn.ui) return null;
+  return view === 'pre_repair' ? turn.ui.preRepairTab : turn.ui.finalTab;
+}
+
+function setAnswerView(turn, view, options = {}) {
+  if (!turn || !turn.ui || !hasAnswerTabs(turn)) return;
+  const normalized = view === 'pre_repair' ? 'pre_repair' : 'final';
+  if (turn.answerView !== normalized) {
+    const scroller = dom.messages;
+    const previousTop = scroller ? scroller.scrollTop : 0;
+    turn.answerView = normalized;
+    updateAssistantTurn(turn);
+    if (scroller) scroller.scrollTop = previousTop;
+  }
+  if (options.focus) {
+    const target = answerTabFor(turn, normalized);
+    if (target) target.focus();
+  }
+}
+
+function handleAnswerTabKeydown(event, turn, view) {
+  if (!hasAnswerTabs(turn)) return;
+  const views = ['pre_repair', 'final'];
+  const index = views.indexOf(view);
+  if (index === -1) return;
+  let nextIndex = null;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % views.length;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + views.length) % views.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = views.length - 1;
+  if (nextIndex === null) return;
+  event.preventDefault();
+  setAnswerView(turn, views[nextIndex], { focus: true });
+}
+
+function updateAnswerTabs(turn, tabs, activeView) {
+  const ui = turn.ui;
+  if (!ui || !ui.answerTabsEl) return;
+  ui.answerTabsEl.hidden = !tabs;
+  const preTab = ui.preRepairTab;
+  const finalTab = ui.finalTab;
+  if (!tabs) {
+    if (preTab) {
+      preTab.setAttribute('aria-selected', 'false');
+      preTab.tabIndex = -1;
+    }
+    if (finalTab) {
+      finalTab.setAttribute('aria-selected', 'false');
+      finalTab.tabIndex = -1;
+    }
+    ui.bodyHost.removeAttribute('role');
+    ui.bodyHost.removeAttribute('aria-labelledby');
+    return;
+  }
+  const verification = turn.verification || (turn.answer && turn.answer.verification) || {};
+  const passed = !(verification && verification.passed === false);
+  if (preTab) {
+    preTab.textContent = 'Pre-repair draft';
+    preTab.title =
+      'Draft before deterministic verification repair; not the verified or saved answer.';
+    preTab.setAttribute('aria-selected', activeView === 'pre_repair' ? 'true' : 'false');
+    preTab.tabIndex = activeView === 'pre_repair' ? 0 : -1;
+  }
+  if (finalTab) {
+    finalTab.textContent = passed ? 'Final verified' : 'Final · needs review';
+    finalTab.title = passed
+      ? 'Final verified answer saved to session memory.'
+      : 'Final answer; deterministic verification still flagged issues.';
+    finalTab.setAttribute('aria-selected', activeView === 'final' ? 'true' : 'false');
+    finalTab.tabIndex = activeView === 'final' ? 0 : -1;
+  }
+  ui.bodyHost.setAttribute('role', 'tabpanel');
+  const selectedTab = activeView === 'pre_repair' ? preTab : finalTab;
+  if (selectedTab && selectedTab.id) {
+    ui.bodyHost.setAttribute('aria-labelledby', selectedTab.id);
+  }
 }
 
 function createAssistantTurn(turn) {
@@ -2186,7 +2366,38 @@ function createAssistantTurn(turn) {
     h('span', { class: 'activity-dot' }),
     activityTextEl
   );
-  const bodyHost = h('div', { class: 'answer-host' });
+  const panelId = `answer-panel-${turn.id}`;
+  const preRepairTab = h('button', {
+    type: 'button',
+    role: 'tab',
+    class: 'answer-tab',
+    id: `answer-tab-pre-${turn.id}`,
+    'aria-controls': panelId,
+    'aria-selected': 'false',
+    tabindex: '-1',
+    text: 'Pre-repair draft',
+    onClick: () => setAnswerView(turn, 'pre_repair'),
+    onKeyDown: (event) => handleAnswerTabKeydown(event, turn, 'pre_repair'),
+  });
+  const finalTab = h('button', {
+    type: 'button',
+    role: 'tab',
+    class: 'answer-tab',
+    id: `answer-tab-final-${turn.id}`,
+    'aria-controls': panelId,
+    'aria-selected': 'false',
+    tabindex: '-1',
+    text: 'Final verified',
+    onClick: () => setAnswerView(turn, 'final'),
+    onKeyDown: (event) => handleAnswerTabKeydown(event, turn, 'final'),
+  });
+  const answerTabsEl = h(
+    'div',
+    { class: 'answer-tabs', role: 'tablist', 'aria-label': 'Answer versions', hidden: true },
+    preRepairTab,
+    finalTab
+  );
+  const bodyHost = h('div', { class: 'answer-host', id: panelId });
   const actionsEl = h('div', {
     class: 'memo-actions',
     role: 'group',
@@ -2208,6 +2419,7 @@ function createAssistantTurn(turn) {
     { class: 'memo-card' },
     memoHead,
     activityLine,
+    answerTabsEl,
     bodyHost,
     extras,
     metaEl
@@ -2221,6 +2433,9 @@ function createAssistantTurn(turn) {
     statusText,
     activityLine,
     activityText: activityTextEl,
+    answerTabsEl,
+    preRepairTab,
+    finalTab,
     bodyHost,
     actionsEl,
     extras,
@@ -2228,6 +2443,8 @@ function createAssistantTurn(turn) {
     _lastDraft: null,
     _lastStatus: null,
     _lastRestored: null,
+    _lastView: null,
+    _lastHasTabs: false,
     _lastActionKey: null,
   };
   return root;
@@ -2347,7 +2564,10 @@ function renderTurnExtras(turn) {
     metaEl.appendChild(
       h('span', {
         class: 'meta-item',
-        text: 'Live trace, sources and thinking were not stored with session history.',
+        text:
+          turn.restoredSource === 'browser'
+            ? "Restored from this browser's saved copy. Live trace, sources and thinking were not stored."
+            : 'Live trace, sources and thinking were not stored with session history.',
       })
     );
     return;
@@ -2494,10 +2714,18 @@ function updateAssistantTurn(turn) {
   clearNode(extras);
   clearNode(metaEl);
 
+  const tabs = hasAnswerTabs(turn);
+  if (!tabs && turn.answerView !== 'final') turn.answerView = 'final';
+  const activeView = tabs && turn.answerView === 'pre_repair' ? 'pre_repair' : 'final';
+  const usePreRepair = tabs && activeView === 'pre_repair';
+  updateAnswerTabs(turn, tabs, activeView);
+
   let content = '';
   let showCursor = false;
   if (turn.mode === 'ask') {
-    if (turn.restored) {
+    if (usePreRepair) {
+      content = typeof turn.preRepairAnswer === 'string' ? turn.preRepairAnswer : '';
+    } else if (turn.restored) {
       content = (turn.answer && turn.answer.answer) || '';
     } else if (turn.status === 'streaming') {
       content = turn.draft || '';
@@ -2523,7 +2751,9 @@ function updateAssistantTurn(turn) {
     const needsRender =
       turn.ui._lastDraft !== content ||
       turn.ui._lastStatus !== turn.status ||
-      turn.ui._lastRestored !== turn.restored;
+      turn.ui._lastRestored !== turn.restored ||
+      turn.ui._lastView !== activeView ||
+      turn.ui._lastHasTabs !== tabs;
     if (content) {
       if (needsRender) {
         const answerEl = h('div', { class: 'answer-content' });
@@ -2531,18 +2761,36 @@ function updateAssistantTurn(turn) {
           onCitation: (uid) => focusSource(turn, uid),
         });
         if (showCursor) answerEl.appendChild(h('span', { class: 'stream-cursor', 'aria-hidden': 'true' }));
-        bodyHost.replaceChildren(answerEl);
+        if (usePreRepair) {
+          const viewEl = h('div', { class: 'answer-view' });
+          viewEl.appendChild(
+            h(
+              'p',
+              { class: 'answer-view-note', role: 'note' },
+              h('strong', { text: 'Pre-repair draft.' }),
+              ' Draft before deterministic verification repair; not the verified or saved answer.'
+            )
+          );
+          viewEl.appendChild(answerEl);
+          bodyHost.replaceChildren(viewEl);
+        } else {
+          bodyHost.replaceChildren(answerEl);
+        }
       } else if (showCursor) {
         // draft unchanged: cursor already present if previously streaming
       }
       turn.ui._lastDraft = content;
       turn.ui._lastStatus = turn.status;
       turn.ui._lastRestored = turn.restored;
+      turn.ui._lastView = activeView;
+      turn.ui._lastHasTabs = tabs;
     } else {
       clearNode(bodyHost);
       turn.ui._lastDraft = null;
       turn.ui._lastStatus = turn.status;
       turn.ui._lastRestored = turn.restored;
+      turn.ui._lastView = activeView;
+      turn.ui._lastHasTabs = tabs;
     }
   }
 
@@ -3652,6 +3900,10 @@ function processDoneEvent(turn, data, ts) {
     const answer = data.answer || {};
     turn.answer = answer;
     turn.draft = typeof answer.answer === 'string' ? answer.answer : turn.draft || '';
+    if (typeof answer.pre_repair_answer === 'string' && answer.pre_repair_answer.trim()) {
+      turn.preRepairAnswer = answer.pre_repair_answer;
+    }
+    turn.answerView = 'final';
     turn.blocks = Array.isArray(answer.blocks) ? answer.blocks : [];
     turn.citations = Array.isArray(answer.citations) ? answer.citations : [];
     if (answer.verification) turn.verification = answer.verification;
@@ -3772,6 +4024,22 @@ function processEnvelope(turn, envelope) {
       refreshPanelsAfter(turn, ['trace', 'raw_events']);
       break;
     }
+    case 'answer_snapshot': {
+      const stage = data.stage || 'pre_repair';
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (stage === 'pre_repair' && text.trim()) turn.preRepairAnswer = text;
+      pushTrace(
+        turn,
+        'snapshot',
+        'Pre-repair draft captured',
+        text ? `${text.length} characters` : '',
+        { stage, characters: text.length },
+        ts
+      );
+      updateTurnChrome(turn);
+      refreshPanelsAfter(turn, ['trace', 'raw_events']);
+      break;
+    }
     case 'answer_reset': {
       const reason = RESET_REASONS[data.reason] || data.reason || 'reset';
       pushTrace(
@@ -3782,6 +4050,14 @@ function processEnvelope(turn, envelope) {
         data,
         ts
       );
+      if (
+        data.reason === 'repair' &&
+        !turn.preRepairAnswer &&
+        typeof turn.draft === 'string' &&
+        turn.draft.trim()
+      ) {
+        turn.preRepairAnswer = turn.draft;
+      }
       turn.draft = '';
       cancelScheduledRender(turn);
       updateAssistantTurn(turn);
@@ -3896,6 +4172,607 @@ function processEnvelope(turn, envelope) {
   return false;
 }
 
+// ------------------------------------------- browser-saved sessions
+
+function normalizeIsoTimestamp(value, fallback) {
+  if (typeof value === 'string' && value) {
+    const time = Date.parse(value);
+    if (Number.isFinite(time)) return new Date(time).toISOString();
+  }
+  return fallback;
+}
+
+function sanitizeSavedTurn(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.question !== 'string' || typeof raw.answer !== 'string') return null;
+  const question = raw.question.trim().slice(0, SAVED_SESSION_LIMITS.maxQuestionChars);
+  const answer = raw.answer;
+  if (!question || !answer.trim() || answer.length > SAVED_SESSION_LIMITS.maxAnswerChars) return null;
+  const cited = [];
+  if (Array.isArray(raw.citedUids)) {
+    for (const value of raw.citedUids) {
+      if (cited.length >= SAVED_SESSION_LIMITS.maxCitedUids) break;
+      if (typeof value !== 'string') continue;
+      const uid = value.trim().slice(0, SAVED_SESSION_LIMITS.maxUidChars);
+      if (uid && !cited.includes(uid)) cited.push(uid);
+    }
+  }
+  let preRepairAnswer = null;
+  if (typeof raw.preRepairAnswer === 'string') {
+    const candidate = raw.preRepairAnswer;
+    if (
+      candidate.trim() &&
+      candidate.length <= SAVED_SESSION_LIMITS.maxAnswerChars &&
+      candidate.trim() !== answer.trim()
+    ) {
+      preRepairAnswer = candidate;
+    }
+  }
+  const turn = {
+    question,
+    answer,
+    citedUids: cited,
+    verified: typeof raw.verified === 'boolean' ? raw.verified : null,
+  };
+  if (preRepairAnswer) turn.preRepairAnswer = preRepairAnswer;
+  return turn;
+}
+
+function deriveSavedSessionTitle(turns) {
+  const first = Array.isArray(turns) && turns.length ? turns[0].question : '';
+  const title = String(first || '').replace(/\s+/g, ' ').trim();
+  return truncate(title || 'Untitled session', SAVED_SESSION_LIMITS.maxTitleChars);
+}
+
+function sanitizeSavedSession(raw, fallbackTime) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : '';
+  if (!SESSION_ID_RE.test(sessionId)) return null;
+  const rawTurns = Array.isArray(raw.turns)
+    ? raw.turns.slice(0, SAVED_SESSION_LIMITS.maxTurnsPerSession)
+    : [];
+  const turns = [];
+  for (const rawTurn of rawTurns) {
+    const turn = sanitizeSavedTurn(rawTurn);
+    if (turn) turns.push(turn);
+  }
+  if (!turns.length) return null;
+  const createdAt = normalizeIsoTimestamp(raw.createdAt, fallbackTime);
+  const updatedAt = normalizeIsoTimestamp(raw.updatedAt, createdAt);
+  let title =
+    typeof raw.title === 'string' ? raw.title.trim().slice(0, SAVED_SESSION_LIMITS.maxTitleChars) : '';
+  if (!title) title = deriveSavedSessionTitle(turns);
+  return { sessionId, title, createdAt, updatedAt, turns };
+}
+
+function sanitizeSavedSessionList(parsed) {
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sessions)) return null;
+  const now = new Date().toISOString();
+  const seen = new Set();
+  const sessions = [];
+  for (const item of parsed.sessions) {
+    const clean = sanitizeSavedSession(item, now);
+    if (!clean || seen.has(clean.sessionId)) continue;
+    seen.add(clean.sessionId);
+    sessions.push(clean);
+  }
+  sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return sessions.slice(0, SAVED_SESSION_LIMITS.maxSessions);
+}
+
+function loadSavedSessions() {
+  const current = readStoredJSON(SAVED_SESSIONS_KEY, null);
+  if (
+    current &&
+    typeof current === 'object' &&
+    current.version === SAVED_SESSIONS_VERSION
+  ) {
+    const sessions = sanitizeSavedSessionList(current);
+    if (sessions) return sessions;
+  }
+  const legacy = readStoredJSON(LEGACY_SAVED_SESSIONS_KEY, null);
+  if (
+    legacy &&
+    typeof legacy === 'object' &&
+    legacy.version === LEGACY_SAVED_SESSIONS_VERSION
+  ) {
+    const sessions = sanitizeSavedSessionList(legacy);
+    if (sessions) {
+      persistSavedSessions(sessions);
+      return sessions;
+    }
+  }
+  return [];
+}
+
+function savedStorageFailure(result) {
+  if (result && result.reason === 'too-large') {
+    return 'Saved sessions are too large for browser storage. Delete a saved session or start a new session.';
+  }
+  if (result && result.reason === 'limit') {
+    return `Saved session limit reached (${SAVED_SESSION_LIMITS.maxSessions}). Delete a saved session first.`;
+  }
+  if (result && result.reason === 'quota') {
+    return 'Browser storage is full. Delete a saved session to free space.';
+  }
+  if (result && result.reason === 'unavailable') {
+    return 'Browser storage is unavailable (private mode or blocked). Could not save the session.';
+  }
+  return 'Could not save the session in this browser.';
+}
+
+function persistSavedSessions(sessions) {
+  const payload = { version: SAVED_SESSIONS_VERSION, sessions };
+  const serialized = JSON.stringify(payload);
+  if (serialized.length > SAVED_SESSION_LIMITS.maxTotalChars) {
+    const result = { ok: false, reason: 'too-large' };
+    return { ...result, message: savedStorageFailure(result) };
+  }
+  const stored = tryWriteStoredText(SAVED_SESSIONS_KEY, serialized);
+  if (!stored.ok) {
+    const err = stored.error;
+    const quota = Boolean(
+      err &&
+        (err.name === 'QuotaExceededError' ||
+          err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+          err.code === 22 ||
+          err.code === 1014)
+    );
+    const result = { ok: false, reason: quota ? 'quota' : 'unavailable', error: err };
+    return { ...result, message: savedStorageFailure(result) };
+  }
+  removeStored(LEGACY_SAVED_SESSIONS_KEY);
+  return { ok: true };
+}
+
+function findSavedSession(sessionId) {
+  if (!sessionId) return null;
+  return state.savedSessions.find((entry) => entry.sessionId === sessionId) || null;
+}
+
+function activeSavedSelectValue() {
+  return state.sessionId && findSavedSession(state.sessionId) ? state.sessionId : '';
+}
+
+function extractCitationUid(citation) {
+  if (typeof citation === 'string') return citation.trim();
+  if (citation && typeof citation === 'object' && typeof citation.uid === 'string') {
+    return citation.uid.trim();
+  }
+  return '';
+}
+
+function buildSnapshotTurns() {
+  const turns = [];
+  for (const turn of state.turns) {
+    if (!turn || turn.mode !== 'ask' || turn.status !== 'done') continue;
+    const question = String(turn.question || '').trim();
+    const answer = turn.answer && typeof turn.answer.answer === 'string' ? turn.answer.answer : '';
+    if (!question || !answer.trim()) continue;
+    if (answer.length > SAVED_SESSION_LIMITS.maxAnswerChars) {
+      throw new Error('One answer is too large to save in browser storage.');
+    }
+    if (turns.length >= SAVED_SESSION_LIMITS.maxTurnsPerSession) {
+      throw new Error(
+        `A saved session can hold at most ${SAVED_SESSION_LIMITS.maxTurnsPerSession} exchanges.`
+      );
+    }
+    const rawCitations =
+      Array.isArray(turn.citations) && turn.citations.length
+        ? turn.citations
+        : turn.answer && Array.isArray(turn.answer.citations)
+          ? turn.answer.citations
+          : [];
+    const citedUids = [];
+    for (const citation of rawCitations) {
+      const uid = extractCitationUid(citation);
+      if (!uid || uid.length > SAVED_SESSION_LIMITS.maxUidChars || citedUids.includes(uid)) {
+        continue;
+      }
+      if (citedUids.length >= SAVED_SESSION_LIMITS.maxCitedUids) break;
+      citedUids.push(uid);
+    }
+    const verification = turn.verification || (turn.answer && turn.answer.verification) || null;
+    const verified =
+      verification && typeof verification.passed === 'boolean' ? verification.passed : null;
+    const rawPreRepair =
+      typeof turn.preRepairAnswer === 'string'
+        ? turn.preRepairAnswer
+        : turn.answer && typeof turn.answer.pre_repair_answer === 'string'
+          ? turn.answer.pre_repair_answer
+          : '';
+    let preRepairAnswer = '';
+    if (
+      rawPreRepair.trim() &&
+      rawPreRepair.length <= SAVED_SESSION_LIMITS.maxAnswerChars &&
+      rawPreRepair.trim() !== answer.trim()
+    ) {
+      preRepairAnswer = rawPreRepair;
+    }
+    const record = {
+      question: question.slice(0, SAVED_SESSION_LIMITS.maxQuestionChars),
+      answer,
+      citedUids,
+      verified,
+    };
+    if (preRepairAnswer) record.preRepairAnswer = preRepairAnswer;
+    turns.push(record);
+  }
+  return turns;
+}
+
+function snapshotTurnsSignature(turns) {
+  return JSON.stringify(Array.isArray(turns) ? turns : []);
+}
+
+function upsertSavedSession(turns) {
+  const sessionId = state.sessionId;
+  if (!sessionId || !SESSION_ID_RE.test(sessionId)) {
+    return { ok: false, reason: 'no-session', message: 'No active session to save yet.' };
+  }
+  const existing = findSavedSession(sessionId);
+  if (!existing && state.savedSessions.length >= SAVED_SESSION_LIMITS.maxSessions) {
+    const result = { ok: false, reason: 'limit' };
+    return { ...result, message: savedStorageFailure(result) };
+  }
+  const now = new Date().toISOString();
+  const entry = {
+    sessionId,
+    title: existing ? existing.title : deriveSavedSessionTitle(turns),
+    createdAt: existing ? existing.createdAt : now,
+    updatedAt: now,
+    turns,
+  };
+  const next = existing
+    ? state.savedSessions.map((item) => (item.sessionId === sessionId ? entry : item))
+    : [entry, ...state.savedSessions];
+  next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const saved = persistSavedSessions(next);
+  if (!saved.ok) return saved;
+  state.savedSessions = next;
+  return { ok: true, entry, updated: Boolean(existing) };
+}
+
+function sessionsBusy() {
+  return Boolean(state.activeTurn || state.sending || state.resetting);
+}
+
+function saveCurrentSession(options = {}) {
+  const silent = Boolean(options.silent);
+  if (sessionsBusy()) {
+    if (!silent) toast('Wait for the current turn to finish before saving.');
+    return { ok: false, reason: 'busy' };
+  }
+  let turns;
+  try {
+    turns = buildSnapshotTurns();
+  } catch (err) {
+    const message = friendlyError(err);
+    if (!silent) toast(message);
+    return { ok: false, reason: 'invalid', message };
+  }
+  if (!turns.length) {
+    if (!silent) toast('Nothing to save yet — finish an Ask turn first.');
+    return { ok: false, reason: 'empty' };
+  }
+  const result = upsertSavedSession(turns);
+  if (!result.ok) {
+    if (!silent) toast(result.message);
+    updateSavedSessionControls();
+    return result;
+  }
+  updateSavedSessionControls();
+  if (!silent) {
+    const message = result.updated
+      ? 'Session updated in this browser.'
+      : 'Session saved in this browser.';
+    toast(message);
+    announce(message);
+  }
+  return result;
+}
+
+function autoSaveCurrentSessionForLeave() {
+  if (!state.sessionId || !SESSION_ID_RE.test(state.sessionId)) return true;
+  let turns;
+  try {
+    turns = buildSnapshotTurns();
+  } catch (_err) {
+    return true;
+  }
+  if (!turns.length) return true;
+  const existing = findSavedSession(state.sessionId);
+  if (existing && snapshotTurnsSignature(existing.turns) === snapshotTurnsSignature(turns)) {
+    return true;
+  }
+  const result = upsertSavedSession(turns);
+  updateSavedSessionControls();
+  if (result.ok) {
+    toast('Current session saved in this browser.');
+    return true;
+  }
+  if (typeof window.confirm !== 'function') return true;
+  return window.confirm(
+    'Could not save the current session in this browser. Continue and leave the visible conversation unsaved?'
+  );
+}
+
+function autoUpdateSavedSessionAfterTurn() {
+  if (!state.sessionId || sessionsBusy()) return;
+  const existing = findSavedSession(state.sessionId);
+  if (!existing) return;
+  let turns;
+  try {
+    turns = buildSnapshotTurns();
+  } catch (err) {
+    toast(`Could not update saved session: ${friendlyError(err)}`);
+    return;
+  }
+  if (!turns.length || snapshotTurnsSignature(turns) === snapshotTurnsSignature(existing.turns)) {
+    return;
+  }
+  const result = upsertSavedSession(turns);
+  if (!result.ok) toast(`Could not update saved session: ${result.message}`);
+  updateSavedSessionControls();
+}
+
+function deleteSavedSessionLocal(sessionId) {
+  const entry = findSavedSession(sessionId);
+  if (!entry) return { ok: true, deleted: false };
+  const next = state.savedSessions.filter((item) => item.sessionId !== sessionId);
+  const saved = persistSavedSessions(next);
+  if (!saved.ok) return saved;
+  state.savedSessions = next;
+  return { ok: true, deleted: true };
+}
+
+function deleteCurrentSavedCopy() {
+  if (sessionsBusy()) return;
+  const entry = findSavedSession(state.sessionId);
+  if (!entry) return;
+  if (typeof window.confirm === 'function') {
+    const ok = window.confirm(
+      `Delete the browser-saved copy of “${entry.title}”? Server session memory is not changed.`
+    );
+    if (!ok) return;
+  }
+  const result = deleteSavedSessionLocal(entry.sessionId);
+  if (!result.ok) {
+    toast(result.message || savedStorageFailure(result));
+    return;
+  }
+  updateComposerState();
+  toast('Saved copy deleted from this browser.');
+  announce('Saved copy deleted from this browser.');
+}
+
+function renderSavedSessionsSelect() {
+  if (!dom.savedSessionsSelect) return;
+  const activeId = activeSavedSelectValue();
+  const listKey = state.savedSessions
+    .map((entry) => `${entry.sessionId}:${entry.updatedAt}:${entry.turns.length}`)
+    .join('|');
+  const key = `${activeId}\u0000${listKey}`;
+  if (state.savedSelectKey === key) return;
+  state.savedSelectKey = key;
+  const options = [];
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = state.savedSessions.length
+    ? `Saved sessions (${state.savedSessions.length})…`
+    : 'No saved sessions';
+  options.push(placeholder);
+  state.savedSessions.forEach((entry) => {
+    const option = document.createElement('option');
+    option.value = entry.sessionId;
+    const count = entry.turns.length;
+    option.textContent = `${truncate(entry.title || 'Untitled session', 48)} · ${count} ${
+      count === 1 ? 'exchange' : 'exchanges'
+    } · ${shortDate(entry.updatedAt)}`;
+    option.title = `${entry.title}\nSaved ${shortDate(entry.updatedAt)} · ${entry.sessionId}`;
+    options.push(option);
+  });
+  dom.savedSessionsSelect.replaceChildren(...options);
+  dom.savedSessionsSelect.value = activeId;
+}
+
+function updateSavedSessionControls() {
+  const entry = findSavedSession(state.sessionId);
+  const busy = Boolean(state.activeTurn || state.sending || state.resetting || !state.ready);
+  let turns = [];
+  let snapshotError = '';
+  try {
+    turns = buildSnapshotTurns();
+  } catch (err) {
+    snapshotError = friendlyError(err);
+    turns = [];
+  }
+  const hasTurns = turns.length > 0;
+  const dirty = hasTurns && (!entry || snapshotTurnsSignature(turns) !== snapshotTurnsSignature(entry.turns));
+  if (dom.saveSession) {
+    dom.saveSession.disabled = busy || !hasTurns || !dirty;
+    dom.saveSession.textContent = entry ? (dirty ? 'Save changes' : 'Saved') : 'Save session';
+    dom.saveSession.classList.toggle('is-saved', Boolean(entry && !dirty));
+    let title = 'Save this conversation in your browser';
+    if (snapshotError) title = snapshotError;
+    else if (entry && !dirty) title = `Saved in this browser (${shortDate(entry.updatedAt)})`;
+    else if (entry && dirty) title = 'Save changes to the browser copy of this session';
+    else if (!hasTurns) title = 'Finish an Ask turn before saving';
+    dom.saveSession.title = title;
+  }
+  if (dom.deleteSavedSession) {
+    dom.deleteSavedSession.hidden = !entry;
+    dom.deleteSavedSession.disabled = busy;
+    dom.deleteSavedSession.title = entry
+      ? `Delete the browser-saved copy “${entry.title}” (server memory is unchanged)`
+      : '';
+  }
+  renderSavedSessionsSelect();
+  if (dom.savedSessionsSelect) {
+    dom.savedSessionsSelect.disabled = busy || !state.savedSessions.length;
+  }
+}
+
+function serverSessionHasMemory(session) {
+  if (!session || typeof session !== 'object') return false;
+  const turns = Array.isArray(session.turns) ? session.turns : [];
+  if (turns.some((turn) => turn && (turn.role === 'assistant' || turn.role === 'user'))) return true;
+  const profile = session.profile || {};
+  if (profile.assessee_type || profile.tax_regime || profile.assessment_year || profile.residential_status) {
+    return true;
+  }
+  if (profile.extras && Object.keys(profile.extras).length) return true;
+  return Boolean(session.rolling_summary);
+}
+
+function serverMemoryMatchesSaved(session, entry) {
+  const turns = session && Array.isArray(session.turns) ? session.turns : [];
+  const assistantContents = turns
+    .filter((turn) => turn && turn.role === 'assistant')
+    .map((turn) => String(turn.content || '').trim())
+    .filter(Boolean);
+  const latest =
+    entry && Array.isArray(entry.turns) && entry.turns.length
+      ? String(entry.turns[entry.turns.length - 1].answer || '').trim()
+      : '';
+  if (assistantContents.length) {
+    if (!latest) return true;
+    return assistantContents.some((text) => text === latest);
+  }
+  return serverSessionHasMemory(session);
+}
+
+function buildSavedRestoreBanner(entry, options = {}) {
+  const count = Array.isArray(entry.turns) ? entry.turns.length : 0;
+  const when = shortDate(entry.updatedAt);
+  const base = `Restored ${count} saved exchange${
+    count === 1 ? '' : 's'
+  } from browser storage (saved ${when}). Live trace, sources and thinking were not stored.`;
+  if (options.serverUnreachable) {
+    return `${base} Server session state could not be loaded; new answers will use the current server session if it still exists.`;
+  }
+  if (options.memoryActive === true) {
+    return `${base} Server session memory is active for this conversation.`;
+  }
+  if (options.memoryActive === false) {
+    return `${base} Server-side memory for this session is expired, reset, or differs, so new answers start a fresh server-side conversation; earlier visible turns are not sent to the model.`;
+  }
+  return base;
+}
+
+function renderSavedSnapshot(entry, options = {}) {
+  clearRenderedMessages();
+  state.memoSeq = 0;
+  state.turns = [];
+  state.selectedTurn = null;
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+  const records = Array.isArray(entry.turns) ? entry.turns : [];
+  const nodes = [];
+  for (const record of records) {
+    const turn = makeSnapshotTurn(record);
+    state.turns.push(turn);
+    nodes.push(createUserMessage(String(record.question || '')));
+    const node = createAssistantTurn(turn);
+    nodes.push(node);
+    updateAssistantTurn(turn);
+  }
+  if (nodes.length) {
+    dom.emptyState.hidden = true;
+    nodes.forEach((node) => dom.messages.appendChild(node));
+    scrollToBottom(true);
+  } else {
+    dom.emptyState.hidden = false;
+  }
+  setSessionBanner(options.banner || buildSavedRestoreBanner(entry, {}));
+  if (options.closeInspectorPanel) closeInspector();
+  renderActivePanel();
+  updateAttachmentVisibility();
+  updateComposerState();
+}
+
+async function syncLoadedSavedSession(entry, seq) {
+  try {
+    const data = await fetchJSON(`/api/sessions/${encodeURIComponent(entry.sessionId)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (seq !== state.sessionLoadSeq || state.sessionId !== entry.sessionId) return;
+    if (!data || !data.session || data.session.session_id !== entry.sessionId) return;
+    state.sessionState = data.session;
+    if (state.activeTab === 'session') renderActivePanel();
+    const memoryActive = serverMemoryMatchesSaved(data.session, entry);
+    setSessionBanner(buildSavedRestoreBanner(entry, { memoryActive }));
+  } catch (_err) {
+    if (seq !== state.sessionLoadSeq || state.sessionId !== entry.sessionId) return;
+    setSessionBanner(buildSavedRestoreBanner(entry, { serverUnreachable: true }));
+  }
+}
+
+function loadSavedSession(sessionId) {
+  if (sessionsBusy()) {
+    toast('Wait for the current turn to finish before switching sessions.');
+    return false;
+  }
+  const entry = findSavedSession(sessionId);
+  if (!entry) {
+    toast('That saved session is no longer available in this browser.');
+    updateSavedSessionControls();
+    return false;
+  }
+  if (entry.sessionId === state.sessionId) {
+    updateSavedSessionControls();
+    return true;
+  }
+  if (!autoSaveCurrentSessionForLeave()) {
+    updateSavedSessionControls();
+    return false;
+  }
+  const seq = ++state.sessionLoadSeq;
+  state.sessionId = entry.sessionId;
+  state.sessionState = null;
+  writeStoredString(STORAGE_KEYS.session, state.sessionId);
+  renderSessionHeader();
+  renderSavedSnapshot(entry, {
+    banner: buildSavedRestoreBanner(entry, {}),
+    closeInspectorPanel: true,
+  });
+  updateComposerStatus('Ready · saved session restored from browser.', false);
+  toast(`Switched to “${truncate(entry.title, 60)}”.`);
+  announce(`Restored saved session ${entry.title}.`);
+  updateComposerState();
+  syncLoadedSavedSession(entry, seq);
+  return true;
+}
+
+function handleSavedSessionSelectChange() {
+  if (!dom.savedSessionsSelect) return;
+  const target = String(dom.savedSessionsSelect.value || '');
+  if (!target) {
+    dom.savedSessionsSelect.value = activeSavedSelectValue();
+    return;
+  }
+  if (target === state.sessionId && findSavedSession(target)) {
+    dom.savedSessionsSelect.value = activeSavedSelectValue();
+    return;
+  }
+  const loaded = loadSavedSession(target);
+  if (!loaded) dom.savedSessionsSelect.value = activeSavedSelectValue();
+}
+
+function handleSavedSessionsStorageChange(event) {
+  if (
+    event &&
+    event.key !== null &&
+    event.key !== SAVED_SESSIONS_KEY &&
+    event.key !== LEGACY_SAVED_SESSIONS_KEY
+  ) {
+    return;
+  }
+  state.savedSessions = loadSavedSessions();
+  state.savedSelectKey = '';
+  updateComposerState();
+}
+
 // ---------------------------------------------------- session + composer UI
 
 function renderSessionHeader() {
@@ -3931,6 +4808,7 @@ function clearRenderedMessages() {
 }
 
 function applyFreshSession(session) {
+  state.sessionLoadSeq += 1;
   adoptSession(session);
   state.memoSeq = 0;
   state.selectedTurn = null;
@@ -3955,12 +4833,15 @@ function renderRestoredSession() {
     ? state.sessionState.turns
     : [];
   const nodes = [];
+  let pendingQuestion = '';
   for (const rawTurn of turns) {
     if (!rawTurn || typeof rawTurn !== 'object') continue;
     if (rawTurn.role === 'user') {
-      nodes.push(createUserMessage(String(rawTurn.content || '')));
+      pendingQuestion = String(rawTurn.content || '');
+      nodes.push(createUserMessage(pendingQuestion));
     } else if (rawTurn.role === 'assistant') {
-      const restored = makeRestoredTurn(rawTurn);
+      const restored = makeRestoredTurn(rawTurn, pendingQuestion, 'server');
+      pendingQuestion = '';
       state.turns.push(restored);
       const node = createAssistantTurn(restored);
       nodes.push(node);
@@ -3998,18 +4879,57 @@ async function initSession() {
   const stored = readStoredString(STORAGE_KEYS.session);
   if (stored) {
     if (SESSION_ID_RE.test(stored)) {
+      const saved = findSavedSession(stored);
       try {
         const data = await fetchJSON(`/api/sessions/${encodeURIComponent(stored)}`, {
           headers: { Accept: 'application/json' },
         });
         if (data && data.session && data.session.session_id) {
           adoptSession(data.session);
+          const serverTurns = Array.isArray(data.session.turns) ? data.session.turns : [];
+          const assistantContents = serverTurns
+            .filter((item) => item && item.role === 'assistant')
+            .map((item) => String(item.content || '').trim())
+            .filter(Boolean);
+          const latestSavedAnswer =
+            saved && saved.turns.length
+              ? String(saved.turns[saved.turns.length - 1].answer || '').trim()
+              : '';
+          const serverHasNewer =
+            Boolean(saved) &&
+            assistantContents.length > 0 &&
+            Boolean(latestSavedAnswer) &&
+            !assistantContents.some((text) => text === latestSavedAnswer);
+          if (saved && !serverHasNewer) {
+            const memoryActive = serverMemoryMatchesSaved(data.session, saved);
+            renderSavedSnapshot(saved, {
+              banner: buildSavedRestoreBanner(saved, { memoryActive }),
+              closeInspectorPanel: false,
+            });
+            updateComposerStatus(
+              memoryActive
+                ? 'Ready · session restored from this browser.'
+                : 'Ready · session restored from this browser (server memory unavailable).'
+            );
+            return;
+          }
           renderRestoredSession();
           updateComposerStatus('Ready · session restored.');
           return;
         }
       } catch (_err) {
-        /* fall through to a new session */
+        if (saved) {
+          state.sessionId = stored;
+          state.sessionState = null;
+          writeStoredString(STORAGE_KEYS.session, stored);
+          renderSessionHeader();
+          renderSavedSnapshot(saved, {
+            banner: buildSavedRestoreBanner(saved, { serverUnreachable: true }),
+            closeInspectorPanel: false,
+          });
+          updateComposerStatus('Ready · session restored from this browser.');
+          return;
+        }
       }
     }
     removeStored(STORAGE_KEYS.session);
@@ -4140,6 +5060,7 @@ function updateComposerState() {
       chip.disabled = busy || sending || !state.ready || Boolean(state.resetting);
     });
   }
+  updateSavedSessionControls();
 }
 
 function updateComposerPlaceholder() {
@@ -4428,6 +5349,7 @@ async function sendCurrentMessage() {
           renderSessionHeader();
         }
         refreshSession();
+        if (turn.mode === 'ask') autoUpdateSavedSessionAfterTurn();
       }
       updateComposerState();
       dom.composerInput.focus();
@@ -4437,6 +5359,8 @@ async function sendCurrentMessage() {
 
 async function newSession() {
   if (state.resetting) return;
+  if (!autoSaveCurrentSessionForLeave()) return;
+  state.sessionLoadSeq += 1;
   if (state.activeTurn) {
     stopActiveTurn({ detach: true });
     state.activeTurn = null;
@@ -4461,8 +5385,17 @@ async function newSession() {
 
 async function resetSession() {
   if (state.resetting) return;
+  if (typeof window.confirm === 'function') {
+    const ok = window.confirm(
+      'Reset this session? This deletes the server-side session memory and any browser-saved copy of this conversation. This cannot be undone.'
+    );
+    if (!ok) return;
+  }
+  state.sessionLoadSeq += 1;
   state.resetting = true;
   updateComposerState();
+  let oldSessionId = null;
+  let serverDeleted = false;
   try {
     if (state.activeTurn) {
       const active = state.activeTurn;
@@ -4470,6 +5403,7 @@ async function resetSession() {
       await Promise.race([active.finished || Promise.resolve(), sleep(2000)]);
     }
     const sid = state.sessionId;
+    oldSessionId = sid;
     if (sid) {
       let deleted = false;
       let lastError = null;
@@ -4495,7 +5429,9 @@ async function resetSession() {
         }
       }
       if (!deleted) throw lastError || new Error('Could not reset the session.');
+      serverDeleted = true;
     }
+    deleteSavedSessionLocal(sid);
     const session = await createServerSession();
     applyFreshSession(session);
     updateComposerStatus('Session reset — new session ready.', false);
@@ -4504,6 +5440,7 @@ async function resetSession() {
   } catch (err) {
     updateComposerStatus('Reset failed.', false);
     toast(friendlyError(err));
+    if (serverDeleted && oldSessionId) updateComposerState();
   } finally {
     state.resetting = false;
     updateComposerState();
@@ -4569,6 +5506,14 @@ function bindEvents() {
   dom.stopBtn.addEventListener('click', () => stopActiveTurn());
   dom.newSession.addEventListener('click', newSession);
   dom.resetSession.addEventListener('click', resetSession);
+  if (dom.saveSession) dom.saveSession.addEventListener('click', () => saveCurrentSession());
+  if (dom.savedSessionsSelect) {
+    dom.savedSessionsSelect.addEventListener('change', handleSavedSessionSelectChange);
+  }
+  if (dom.deleteSavedSession) {
+    dom.deleteSavedSession.addEventListener('click', deleteCurrentSavedCopy);
+  }
+  window.addEventListener('storage', handleSavedSessionsStorageChange);
   dom.inspectorToggle.addEventListener('click', openInspector);
   dom.inspectorClose.addEventListener('click', closeInspector);
   dom.inspectorBackdrop.addEventListener('click', closeInspector);
@@ -4686,6 +5631,8 @@ function bindEvents() {
 
 async function init() {
   cacheDom();
+  state.savedSessions = loadSavedSessions();
+  renderSavedSessionsSelect();
   initTheme();
   initTextSize();
   loadToggleState();
