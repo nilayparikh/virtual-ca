@@ -1,4 +1,4 @@
-# Virtual CA — Offline Dual-Loop Agentic GraphRAG Architecture (v3.2)
+# Virtual CA — Agentic GraphRAG Architecture: Offline Incremental Indexing + Online Serving (v3.2)
 
 > **Reference release for patterns & practices:** the main version of this agent is in
 > production. This repository is a simplified, self-contained reference implementation shared so
@@ -11,26 +11,64 @@
 > `README.md` and `LICENSE.md` for the full notice.
 
 > **Status:** Authoritative design contract for Virtual CA v3.2 — offline post-Docling bundles,
-> dual-loop Learning + Serving agents, all-local embedded storage, the optional local web
-> UI/streaming layer (§5.4), and the optional MCP Streamable HTTP server (§5.5). LLM reasoning:
-> `local-llm`; embeddings: `local-embeddings` (Qwen3 Embedding 4B, 2,560 dims).
+> an offline incremental indexing pipeline (Learning Agent) + online serving agent (Serving
+> Agent), all-local embedded storage, the optional local web UI/streaming layer (§5.4), and the
+> optional MCP Streamable HTTP server (§5.5). LLM reasoning: `local-llm`; embeddings:
+> `local-embeddings` (Qwen3 Embedding 4B, 2,560 dims).
 
 ---
 
 ## 1. System Overview
 
-Virtual CA is a self-hosted, **all-local embedded**, offline-document hybrid GraphRAG backend for
-Indian Income Tax statutes (Income-tax Act, 2025 / Income-tax Rules, 2026; historical Income-tax
-Act, 1961 / Income-tax Rules, 1962; Finance Acts; circulars/notifications). It runs in-process as
-a Python library / CLI; all storage is embedded (ChromaDB, NetworkX, SQLite) with no external
-database server, Docker, or separate serving process.
+Virtual CA is a self-hosted, **all-local embedded**, **agentic GraphRAG** backend with
+**deterministic orchestration** for Indian Income Tax statutes (Income-tax Act, 2025 /
+Income-tax Rules, 2026; historical Income-tax Act, 1961 / Income-tax Rules, 1962; Finance Acts;
+circulars/notifications). It runs in-process as a Python library / CLI; all storage is embedded
+(ChromaDB, NetworkX, SQLite) with no external database server, Docker, or separate serving process.
 
-### Two-part agent
+It combines an **offline incremental indexing pipeline** (the repository's Learning Agent), which
+incrementally updates the knowledge index **without model retraining**, with an **online serving
+agent** (the repository's Serving Agent) that runs an agentic retrieval-and-answering loop:
+deterministic orchestration controls the pipeline, and a bounded tool loop lets the agent retrieve,
+use tools and draft citation-grounded answers. A deterministic verifier checks citations and
+evidence before an answer is accepted or routed to one-shot self-correction/repair.
+
+### Offline indexing pipeline + online serving agent
 
 | Part | Responsibility | Output |
 |---|---|---|
-| **Learning Agent** (offline batch) | Load/classify/understand offline bundles; deterministically extract statutory structure; use LLM for table classification, contextual enrichment, semantic linking and summaries; validate every proposal against source evidence; commit memory. | Graph vertices/edges, contextualized chunks, table facts, memory notes, concept links, embeddings, ledger |
-| **Serving Agent** (interactive) | Combine LTM with session STM; deterministic prep + 1–2-call tool-using LLM loop; deterministic self-verification; cite or refuse. | Provenance-rich context blocks (`query`) or cited answer + verification (`ask`/`chat`) |
+| **Offline incremental indexing pipeline** (repo name: **Learning Agent**; offline batch) | Load/classify/understand offline bundles; deterministically extract statutory structure; use LLM for table classification, contextual enrichment, semantic linking and summaries; validate every proposal against source evidence; commit long-term memory. Incremental indexing only — no model-weight training or retraining. | Graph vertices/edges, contextualized chunks, table facts, memory notes, concept links, embeddings, ledger |
+| **Online serving agent** (repo name: **Serving Agent**; interactive) | Combine long-term memory (LTM) with session/working memory (STM); deterministic prep + bounded agentic tool loop (hard `max_tool_calls` cap; 1–2 LLM calls typical); deterministic verifier post-generation checks; one-shot self-correction/repair; cite or refuse. | Provenance-rich context blocks (`query`) or cited answer + verification (`ask`/`chat`) |
+
+### Terminology (established terms used in this document)
+
+- **Offline incremental indexing pipeline** (repo/code name: Learning Agent; CLI `learn`): parses
+  offline bundles, enriches them with validated LLM proposals, and updates the local graph/vector/
+  FTS index. This is **not "continual learning"**: no model weights are trained or updated.
+- **Online serving agent / agentic RAG loop** (repo/code name: Serving Agent): hybrid retrieval,
+  a **bounded tool loop** with a hard `SERVING_MAX_TOOL_CALLS` iteration cap, citation-grounded
+  generation, deterministic verification and one-shot self-correction/repair.
+- **Deterministic orchestration:** fixed workflow control flow owned by Python; only the bounded
+  tool loop is model-directed. This is not a fully autonomous multi-agent system.
+- **Hybrid retrieval / GraphRAG:** dense vector + SQLite FTS5/BM25 + NetworkX graph retrieval,
+  combined with **Reciprocal Rank Fusion (RRF, k=60)**, followed by **small-to-big (parent-document)
+  context expansion** (child hits expand to parent Section/SubSection and sibling context).
+- **Memory:** session-scoped **short-term/working memory (STM)** and persistent **long-term memory
+  (LTM)** holding the semantic knowledge graph, chunks/vectors and incremental indexing ledger.
+- **Grounding:** citation-grounded generation supplies evidence and citation-level provenance;
+  grounding alone does not guarantee correctness. The deterministic verifier checks citations and
+  evidence, and hard failures may trigger one self-correction/repair call (`answer_repair_v1`).
+- **Human-in-the-loop (HITL) review:** rejected or low-confidence learning proposals enter the
+  review queue for human inspection; no automatic weights or KB commit occurs for rejected items.
+- **Incomplete-source disclosure / coverage-gap flagging:** un-ingested graph targets are marked
+  `stub=true`, `has_full_text=false` in code/payloads; the agent must disclose missing full text
+  rather than fill it from pretraining.
+- **Repo-specific code/label names (not industry terms):** `hydrate()`/`hydrated_uids` (implementation
+  names for parent-document context expansion), `authority_tier` (domain-specific source-precedence
+  ordering: current Act → prior Act → Rules → Forms → Circulars/Notifications → Schedules/Remarks →
+  mandatory packs → developmental packs → memory notes), and "soft applicability boost" (an
+  implementation-specific, ranking-only applicability weighting applied after retrieval, never a
+  hard filter).
 
 ### Architecture diagram
 
@@ -47,7 +85,7 @@ flowchart TB
         IP["Information Packs (directory or .zip)<br/>pack.json + per-document Docling JSON<br/>+ optional annotations.json"]
     end
 
-    subgraph LEARNING["Learning Agent — statutory (offline batch)"]
+    subgraph LEARNING["Offline indexing pipeline — statutory (repo: Learning Agent, offline batch)"]
         direction LR
         L1["SourceBundleLoader<br/>SHA-256 fingerprint + normalization"]
         L2["Deterministic core<br/>tables + mappings + segmentation<br/>+ extractors + chunk drafts"]
@@ -71,7 +109,7 @@ flowchart TB
         P3 --> P4
     end
 
-    subgraph LTM["Long-Term Memory — all-local embedded (LOCAL_KB_DIR)"]
+    subgraph LTM["Long-Term Memory (LTM) — all-local embedded (LOCAL_KB_DIR)"]
         direction LR
         CH[("ChromaDB<br/>statutory_chunks collection<br/>2,560-dim vectors")]
         NX[("NetworkX MultiDiGraph<br/>atomic graph.json<br/>statutory + concept + pack graph")]
@@ -79,14 +117,14 @@ flowchart TB
         SES[("SQLite sessions.db<br/>session-scoped STM")]
     end
 
-    subgraph SERVING["Serving Agent — interactive (1–2 LLM calls typical)"]
+    subgraph SERVING["Online serving agent (repo: Serving Agent) — interactive (1–2 LLM calls typical)"]
         direction TB
         S1["Deterministic prep<br/>citation extraction + STM prompt context"]
-        R["RetrievalEngine<br/>vector + FTS5 + RRF (k=60)<br/>soft applicability boost + 1-hop expansion<br/>SUPPLEMENTS + Small-to-Big hydration<br/>+ authority ordering"]
+        R["RetrievalEngine<br/>vector + FTS5 + RRF (k=60)<br/>ranking-only applicability boost + 1-hop expansion<br/>SUPPLEMENTS + small-to-big (parent-document)<br/>context expansion + source precedence"]
         TOOLS["Tool layer<br/>resolve_mapping · get_section_neighborhood<br/>hybrid_search · get_chunk"]
-        S2["serving_agent_system_v1<br/>planning + tool choice + grounded drafting<br/>tool loop ≤ SERVING_MAX_TOOL_CALLS (default 4)"]
-        VER["Deterministic verifier (no LLM)<br/>strict [uid] + plain-text mentions<br/>mapping flags + stub disclosure<br/>pack attribution + groundedness"]
-        REPAIR["answer_repair_v1<br/>only on hard failure (once)"]
+        S2["serving_agent_system_v1<br/>planning + tool choice + grounded drafting<br/>bounded agentic tool loop ≤ SERVING_MAX_TOOL_CALLS (default 4)"]
+        VER["Deterministic verifier/critic (no LLM)<br/>strict [uid] + plain-text mentions<br/>mapping flags + incomplete-source disclosure<br/>pack attribution + groundedness"]
+        REPAIR["answer_repair_v1<br/>self-correction/repair only on hard failure (once)"]
         OUT["Answer<br/>+ citations + VerificationReport<br/>+ trace / usage"]
         QOUT["QueryResult<br/>context blocks + trace (no LLM)"]
         S1 --> R
@@ -96,13 +134,13 @@ flowchart TB
         R -->|"compact [uid] tool blocks"| S2
         R --> QOUT
         S2 -->|"final draft"| VER
-        R -->|"all retrieved + hydrated blocks"| VER
+        R -->|"all retrieved + expanded blocks"| VER
         VER -->|"hard failure"| REPAIR
         REPAIR -->|"repaired draft"| VER
         VER --> OUT
     end
 
-    subgraph STM["Short-Term Memory — session-scoped"]
+    subgraph STM["Short-Term / Working Memory (STM) — session-scoped"]
         direction TB
         STATE["Session state<br/>taxpayer profile + active legal context<br/>+ conversation buffer + rolling summary"]
         UPD["session_updater_v1<br/>post-turn slot deltas + rolling summary"]
@@ -138,8 +176,8 @@ flowchart TB
     P4 -->|"info_unit chunks + info_packs"| FTS
 
     CH -->|"vector search"| R
-    FTS -->|"BM25 + chunk hydration"| R
-    NX -->|"expansion + mapping + hydration"| R
+    FTS -->|"BM25 + chunk lookup"| R
+    NX -->|"expansion + mapping + context expansion"| R
 
     S2 <-->|"chat completions / tool calls / stream"| GW
     REPAIR <-->|"repair completion"| GW
@@ -178,19 +216,25 @@ flowchart TB
 1. **Offline inputs** — no Docling HTTP calls or `DOCLING_*` config; post-Docling bundles only.
 2. **Deterministic-first, LLM-validated** — deterministic parsers own structure and facts; the LLM
    proposes classifications/roles/headers/links/summaries; a validation gate (schema, whitelist,
-   UID resolution, evidence quote, numeric check) accepts or rejects every proposal.
-3. **Python owns verification and latency-critical orchestration** — citation/mapping/stub checks
-   are deterministic; no LLM calls in verification; serving hot path is 1–2 LLM calls.
+   UID resolution, evidence quote, numeric check) accepts or rejects every proposal. Rejected and
+   low-confidence proposals enter the human-in-the-loop (HITL) review queue.
+3. **Python owns deterministic orchestration, verification and latency-critical control flow** —
+   citation/mapping/incomplete-source checks are deterministic (verifier/critic; no LLM calls in
+   verification); serving hot path is 1–2 LLM calls; hard verification failures may trigger one
+   self-correction/repair call.
 4. **Recall-safe filtering** — hard filters only on deterministic metadata (`statute_code`,
-   `entity_type`, `doc_id`); LLM-inferred applicability only soft-boosts ranking.
-5. **Small-to-Big retrieval** — child units indexed for precision; parent section/sub-section and
-   sibling provisos/explanations hydrated before context reaches the agent.
+   `entity_type`, `doc_id`); LLM-inferred applicability only applies a ranking-only boost (never a
+   hard filter).
+5. **Small-to-big (parent-document) retrieval** — child units indexed for precision; parent
+   section/sub-section and sibling provisos/explanations are expanded into context before it
+   reaches the agent.
 6. **Provenance everywhere** — `source_doc_id`, `source_page`, `method`, `confidence`,
    `model`/`prompt_version`, `evidence_quote`, `learn_run_id`, `session_id`, `has_full_text`.
-7. **Stub honesty** — un-ingested prior-law/rule/form nodes expose `has_full_text=false`; agent
-   must disclose missing text instead of filling from pretraining.
+7. **Incomplete-source disclosure (coverage-gap flagging)** — un-ingested prior-law/rule/form
+   nodes expose `has_full_text=false`; the agent must disclose missing text instead of filling it
+   from pretraining.
 8. **Idempotent, incremental, cached, resumable** — deterministic UIDs + content-hash LLM cache +
-   learning ledger.
+   learning ledger. Offline learning updates the index incrementally without model retraining.
 9. **Graceful degradation** — LLM off/unavailable ⇒ deterministic loader, heuristic table
    classifier, template contextual headers, deterministic retrieval still work.
 10. **All-local embedded runtime** — LTM is exclusively ChromaDB (embedded `PersistentClient`) +
@@ -303,8 +347,8 @@ filename/`origin.filename`/cover/TOC (+ optional LLM); CLI `--statute` overrides
 - **Hierarchical chunks, never arbitrary token splits:**
   - `Section` chunk = heading + lead/operative body; `SubSection`, `Proviso`, `Explanation`
     independently chunked child units with `parent_uid` + hierarchy path metadata.
-  - Child units are indexed for sharp vector/FTS matching; **parent/siblings hydrate at serving
-    time (Small-to-Big, §4.3)**.
+  - Child units are indexed for sharp vector/FTS matching; **parent/sibling context is expanded at
+    serving time (small-to-big / parent-document retrieval, §4.3)**.
   - Ultra-long sections split only at sub-section/clause boundaries (overlap-free, `part i/n`);
     tables attach to enclosing unit or become table-fact units.
 
@@ -319,7 +363,7 @@ merged, `45/46`, `55`, orphan continuation 532, rotated pages confirmed via imag
 
 ---
 
-## 3. Learning Agent
+## 3. Offline Incremental Indexing Pipeline (Learning Agent)
 
 ```text
 discover → fingerprint (SHA-256) → load SourceDocument → table_classifier_v1 (batched)
@@ -360,7 +404,7 @@ discover → fingerprint (SHA-256) → load SourceDocument → table_classifier_
   needs evidence. Stored as boolean flags (`applies_individual`, `applies_huf`, `applies_firm`,
   `applies_llp`, `applies_company`, `applies_trust`, `applies_aop_boi`, `applies_non_resident`,
   `applies_unspecified`, `applies_old_regime`, `applies_new_regime`, `applies_regime_both`) and
-  structured JSON; **soft boost only**.
+  structured JSON; **ranking-only applicability boost (never a hard filter)**.
 - **Memory notes (`MemoryNote`) v1 kinds:** `summary`, `mapping_explanation`, `table_fact`.
 - **Concepts:** `Concept` vertices (`CONCEPT:<slug>` + aliases) + `TAGGED_WITH` / `RELATES_TO`
   edges; used for query expansion/soft retrieval (not synthetic FAQ chunks).
@@ -471,7 +515,7 @@ server, Docker container, or separate serving process.
 
 - **Semantic:** embedded Chroma `PersistentClient(LOCAL_KB_DIR/"chroma")` / `EphemeralClient()`
   in tests; explicit 2,560-dim embeddings (no default EF); metadata for deterministic hard filters
-  + applicability booleans for soft boost.
+  + applicability booleans for ranking-only applicability boost.
 - **Structural:** NetworkX `MultiDiGraph` → atomic `LOCAL_KB_DIR/"graph.json"`
   (`nx.node_link_data`/`graph`, explicit `edges="edges"`, temp file + `os.replace`).
 - **Lexical:** SQLite `FTS5` `LOCAL_KB_DIR/"fts.db"` (sanitized queries, BM25; identifiers `80C`,
@@ -531,8 +575,9 @@ suffixes (`2A`, `80C`, `194J`, `12AB`), moves bracket annotations to `remarks`.
   2,560-dim vectors); graph in NetworkX `graph.json`.
 - **Hard filters (deterministic only):** `statute_code`, `entity_type`, `doc_id`, `track`,
   `pack_id`.
-- **Soft boost (LLM-derived, never hard filter):** `regime`, `taxpayer_category`,
-  `assessment_year`; applied post-retrieval in RRF/authority reranking (Python).
+- **Ranking-only boost (LLM-derived applicability; never a hard filter):** `regime`,
+  `taxpayer_category`, `assessment_year`; applied post-retrieval during RRF/source-precedence
+  reranking in Python.
 
 ### 4.4 Embedded-only constraint
 
@@ -578,7 +623,7 @@ stack so a learned KB can be moved without source documents, re-embedding, or re
 
 ---
 
-## 5. Serving Agent & Short-Term Memory
+## 5. Online Serving Agent & Session/Working Memory (STM)
 
 ### 5.1 STM layers (session-scoped)
 
@@ -591,7 +636,7 @@ stack so a learned KB can be moved without source documents, re-embedding, or re
    `provenance[slot]` (value, source_turn, evidence_quote, confidence, updated_at, superseded[]).
    Updated post-turn by `session_updater_v1`; explicit newer facts override with history; regex
    fallback.
-2. **Active Legal Context (working memory):** `active_uids[]` (MRU retrieved/hydrated/used),
+2. **Active Legal Context (working memory):** `active_uids[]` (MRU retrieved/expanded/used),
    `active_section`, `active_mapping` (`new_uid`, `old_uids[]`, `mapping_type`),
    `last_provisos[]`, `recent_topic`. Injected into the agent prompt so it resolves "the second
    proviso"/"that section" itself (no separate resolver prompt).
@@ -606,38 +651,41 @@ memory update → persist. `--reset-session`; TTL pruning.
 
 1. **Deterministic prep (no LLM):** citation extraction (sections, sub-sections, rules, forms,
    schedules, years, AY/TY, Finance Acts, circulars); baseline retrieval seed when citations exist
-   (graph traversal + hybrid search with deterministic hard filters + soft boost); build system
-   prompt (rules + profile + summary + working memory + recent turns).
-2. **`serving_agent_system_v1`** (`local-llm`, function calling): planning, reference
-   resolution, tool selection, grounded answer in one call; tool continuation up to
-   `SERVING_MAX_TOOL_CALLS` (default `4`; `0` disables tools; per-turn override via
-   `max_tool_calls` / CLI `--max-tool-calls`; prompt budget interpolates the effective value;
-   typical 0–2 rounds). Tool results compact, `[uid]`-tagged, carry `has_full_text`.
+   (graph traversal + hybrid search with deterministic hard filters + ranking-only applicability
+   boost); build system prompt (rules + profile + summary + working memory + recent turns).
+2. **`serving_agent_system_v1`** (`local-llm`, function calling): bounded agentic tool loop for
+   planning, reference resolution, tool selection and citation-grounded drafting in one initial
+   call plus tool continuation; hard iteration cap `SERVING_MAX_TOOL_CALLS` (default `4`; `0`
+   disables tools; per-turn override via `max_tool_calls` / CLI `--max-tool-calls`; prompt budget
+   interpolates the effective value; typical 0–2 rounds). Tool results compact, `[uid]`-tagged,
+   carry `has_full_text`.
 3. **Tools:**
    - `resolve_mapping(section, from_act, to_act)` — deterministic both directions; UIDs,
      `mapping_type`, `remarks`, `raw_reference`, `has_full_text`, split/merged/omitted status.
    - `get_section_neighborhood(uid, hops=1, include=[provisos, rules, forms, xrefs, notes])`.
    - `hybrid_search(query, filters, top_k)` — vector (Qwen3 instruction query) + FTS5; RRF; hard
-     filters only deterministic keys; applicability soft boost.
-   - `get_chunk(uid)` — Small-to-Big hydration: requested unit + parent + siblings (deduped,
-     budget-capped).
-4. **RRF + expansion + hydration + context assembly:** RRF k=60; 1-hop expansion of top-K hits;
-   child hits hydrate parent Section/SubSection + sibling provisos/explanations; dedupe by `uid`;
-   authority order **Current Act (2025/2026) → Mapped Prior Act (1961/1962) → Rules → Forms →
+     filters only deterministic keys; ranking-only applicability boost.
+   - `get_chunk(uid)` — small-to-big (parent-document) context expansion: requested unit + parent
+     + siblings (deduped, budget-capped).
+4. **RRF + expansion + context assembly:** RRF k=60; 1-hop expansion of top-K hits; child hits
+   expand to parent Section/SubSection + sibling provisos/explanations; dedupe by `uid`;
+   domain-specific source-precedence ordering (called `authority_tier` in code/payloads):
+   **Current Act (2025/2026) → Mapped Prior Act (1961/1962) → Rules → Forms →
    Circulars/Notifications → Schedules/Remarks → Mandatory packs → Developmental packs → Memory
    notes**; relevance within tier; context budget `CONTEXT_MAX_CHARS=24000`; every block carries
    provenance, contextual header, mapping remarks, `has_full_text` (pack blocks also carry
    `track`, `pack_id`, `revision`, `issuer`, `unit_kind`, `fact_key`, `anchors`).
-5. **Deterministic self-verification gate (no LLM):**
-   - **Strict `[uid]`:** every `[uid]` exists in retrieved/hydrated/1-hop-expanded context blocks.
+5. **Post-generation verification (deterministic verifier/critic, no LLM) + conditional
+   self-correction/repair:**
+   - **Strict `[uid]`:** every `[uid]` exists in retrieved/expanded/1-hop-expanded context blocks.
    - **Plain-text statutory mentions:** must be in the union of context-block UIDs, 1-hop graph
-     neighbors (including stubs), or identifiers/numbers appearing verbatim in retrieved context
-     text; outside union ⇒ hard fail.
+     neighbors (including unloaded/stub nodes), or identifiers/numbers appearing verbatim in
+     retrieved context text; outside union ⇒ hard fail.
    - **Mapping flags:** `MAPS_FROM` with `mapping_type` `split|merged|omitted` discussed ⇒ answer
      must state mapping status; missing ⇒ hard fail.
-   - **Stub disclosure:** reliance on `has_full_text=false` ⇒ must state full text not loaded
-     (e.g., *"Mapped from 1961 Act Section X (full 1961 statutory text not yet loaded in KB)"*);
-     missing ⇒ hard fail.
+   - **Incomplete-source disclosure (coverage-gap flagging):** reliance on `has_full_text=false`
+     (unloaded source, `stub=true`) ⇒ must state full text not loaded (e.g., *"Mapped from 1961
+     Act Section X (full 1961 statutory text not yet loaded in KB)"*); missing ⇒ hard fail.
    - **Supplement attribution:** every cited supplemental block (`track=mandatory|developmental`,
      `entity_type=info_unit`) must carry `track` + `pack_id` metadata; otherwise
      `unattributed_supplement` hard fail. Prompts present pack content as supplemental; statutory
@@ -647,11 +695,11 @@ memory update → persist. `--reset-session`; TTL pruning.
      text joins the verbatim plaintext-mention union; when an image attachment is present,
      unchecked plaintext statutory mentions are tolerated with a warning; attachment-grounded
      answers without KB citations pass groundedness with a warning. Strict `[uid]`, mapping and
-     stub-disclosure rules stay unchanged for all KB citations.
+     incomplete-source disclosure rules stay unchanged for all KB citations.
    - **No reasoning leakage.**
    - Soft warnings (no repair): regime/AY mismatch, prior-law-only reliance when current exists.
-   - Hard failure ⇒ `answer_repair_v1` once; still failing ⇒ best effort + explicit warnings +
-     `VerificationReport`.
+   - Hard failure ⇒ one-shot self-correction/repair via `answer_repair_v1`; still failing ⇒ best
+     effort + explicit warnings + `VerificationReport`.
 6. **Output modes:** `query` (context blocks + JSON, no LLM); `ask` (answer + citations +
    provenance + verification + STM delta; `--show-trace`); `chat` (interactive persistent
    session); library `ServingAgent.ask(...)`.
@@ -659,11 +707,12 @@ memory update → persist. `--reset-session`; TTL pruning.
    (evidence-validated) + rolling summary if triggered; deterministic working-memory update;
    persist session.
 
-### 5.3 Stub awareness
+### 5.3 Incomplete-source disclosure (coverage-gap flagging)
 
-Stub node = exists from mapping/cross-ref/footnote but has no chunk/full text (`stub=true`,
-`has_full_text=false`). All tools/metadata expose `has_full_text`; prompt forbids filling
-un-ingested prior-law/rule/form content from pretraining and requires explicit disclosure.
+An unloaded/stub node exists from mapping/cross-ref/footnote extraction but has no chunk/full text
+(`stub=true`, `has_full_text=false`). All tools/metadata expose `has_full_text`; the prompt forbids
+filling un-ingested prior-law/rule/form content from pretraining and requires explicit disclosure
+of unloaded sources. `stub` and `has_full_text` remain the code/data field names.
 
 ### 5.4 Local web UI and streaming (additive transport layer)
 
@@ -698,7 +747,8 @@ working; `ui` imports the web runner lazily and prints an install hint.
 - Verifier: text attachment content extends the verbatim plaintext-mention text pool; image
   attachment presence tolerates otherwise-unsupported plaintext statutory mentions with a warning;
   attachment-grounded answers without KB citations pass groundedness with a warning. Strict
-  `[uid]` citations, mapping-status flags and stub-disclosure remain mandatory for KB blocks.
+  `[uid]` citations, mapping-status flags and incomplete-source disclosure remain mandatory for
+  KB blocks.
 
 **Streaming contract**
 
@@ -850,7 +900,7 @@ working; `ui` imports the web runner lazily and prints an install hint.
 
 ### 5.5 MCP server (Streamable HTTP, additive transport layer)
 
-`virtual-ca mcp` exposes the Serving Agent to external MCP hosts over **MCP Streamable HTTP** on
+`virtual-ca mcp` exposes the online serving agent (Serving Agent) to external MCP hosts over **MCP Streamable HTTP** on
 `http://127.0.0.1:8001/mcp` by default. It is the MCP counterpart of `virtual-ca ui`: an optional
 `[mcp]` extra (`mcp>=2.3,<3`, official MCP Python SDK v2 `MCPServer` API) layered over the same
 single-process `VirtualCA`, retrieval engine, Serving loop, deterministic verifier and STM. The
@@ -887,9 +937,9 @@ or pipeline stages are added.
 | Tool | Internal LLM? | STM write? | Behavior |
 |---|---|---|---|
 | `ask` | Yes | Only with `session_id` | Verified grounded answer + `citations` + compact `sources` + `verification` + `warnings` + `usage`/`model`/`llm_calls`/`session_updated`/`stm_delta`; optional `include_trace` (no reasoning). |
-| `query_context` | No | No (read-only session seed) | Deterministic authority-ordered hydrated blocks (same as web Query / CLI `query`), optional `include_trace`. |
-| `hybrid_search` | No | No | Vector + FTS5 lookup with deterministic hard filters (`statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`); no expansion/hydration. |
-| `get_chunk` | No | No | One UID plus Small-to-Big hydrated parent/sibling blocks. |
+| `query_context` | No | No (read-only session seed) | Deterministic source-precedence-ordered context blocks expanded with small-to-big (parent-document) retrieval, optional `include_trace`. |
+| `hybrid_search` | No | No | Vector + FTS5 lookup with deterministic hard filters (`statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`); no graph expansion or parent-document context expansion. |
+| `get_chunk` | No | No | One UID plus small-to-big (parent-document) expanded parent/sibling blocks. |
 | `get_section_neighborhood` | No | No | Related rules/forms/xrefs/notes/mappings/supplements via `include` and `hops` 1–2. |
 | `resolve_mapping` | No | No | Deterministic new↔old mapping lookup (direction/status/stubs/blocks). |
 | `create_session` | No | Creates | Fresh STM session ID + state. |
@@ -906,7 +956,7 @@ or pipeline stages are added.
   are rejected (`extra="forbid"` schema patched into the SDK tool metadata).
 - MCP blocks reuse the compact Serving tool payload (`compact_block`) and add
   `content_truncated: bool`; block `content` is capped at 1,600 characters. Full untruncated
-  hydrated text is available through the `virtualca://chunks/{uid}` resource. Every MCP block
+  expanded text is available through the `virtualca://chunks/{uid}` resource. Every MCP block
   carries provenance plus pack fields (`track`, `pack_id`, `revision`, `issuer`, `unit_kind`,
   `fact_key`, `anchors`) even for statutory blocks.
 - Anticipated failures map to sanitized `ToolError` messages; validation failures surface as
@@ -923,7 +973,7 @@ or pipeline stages are added.
 | `virtualca://packs` | Learned pack summaries. |
 | `virtualca://packs/{pack_id}` | One pack summary + `summary`, `statute_codes`, sanitized `documents`, `learn_run_id`. |
 | `virtualca://sessions/{session_id}` | Read-only STM `SessionState`; never auto-creates. |
-| `virtualca://chunks/{uid}` | Full untruncated hydrated blocks for one UID. |
+| `virtualca://chunks/{uid}` | Full untruncated parent-document-expanded blocks for one UID. |
 
 **Prompts (3, static client templates)**
 
@@ -988,7 +1038,7 @@ tools, workflows and safety rules.
 | `section_enricher_v1` | Learning | 1 unified call/Section | context header + applicability + concepts + implicit links + summary + evidence |
 | `serving_agent_system_v1` | Serving | Hot path (1–2 calls incl. tool continuation) | tool calls or final cited answer (includes reference resolution/planning) |
 | `session_updater_v1` | Serving | Post-turn (after answer) | profile slot deltas + rolling summary if triggered |
-| `answer_repair_v1` | Serving | Only on hard verifier failure (once) | corrected answer |
+| `answer_repair_v1` | Serving | Only on hard verifier failure (once) | self-corrected/repair draft |
 
 Deferred: `structure_repair_v1`, FAQ/concept-note generation. The streaming API and local web UI
 add **no prompts and no pipeline stages** - they reuse the same six prompts and Serving loop
@@ -1070,10 +1120,11 @@ for embedding/tests.
   footnotes; validator (schema/UID/evidence/numeric/confidence); LLM client (`MockTransport`:
   JSON mode, `reasoning_content`, empty content, retries, cache, tool parse, batching ≤ 10);
   local storage contracts (`EphemeralClient`, in-memory NX, SQLite `:memory:`);
-  RRF + soft boost (no hard LLM filters); small-to-big hydration; tools `has_full_text`; STM
-  slots/override/reference resolution/rolling summary/session isolation; deterministic verifier
-  (strict `[uid]`, union plain-text check, mapping flags, stub disclosure); repair only on hard
-  failure; hot-path call count ≤ 2 LLM calls.
+  RRF + ranking-only applicability boost (no hard LLM filters); small-to-big (parent-document)
+  context expansion; tools `has_full_text`; STM
+  slots/override/reference resolution/rolling summary/session isolation; deterministic verifier/
+  critic (strict `[uid]`, union plain-text check, mapping flags, incomplete-source disclosure);
+  conditional self-correction/repair only on hard failure; hot-path call count ≤ 2 LLM calls.
 - **Streaming + local web UI tests:** `MockTransport` SSE streaming (content/reasoning deltas,
   fragmented tool calls, usage tolerance, `[DONE]`/malformed frames, pre-stream retry, mid-stream
   failure, empty-content reset/retry, cache parity, non-SSE fallback); `ServingAgent.ask_stream`
@@ -1090,7 +1141,7 @@ for embedding/tests.
 - **MCP server tests:** SDK client round-trip over in-process ASGI and real loopback uvicorn
   (`initialize`, `tools/list` annotations + strict schemas, `resources/list|templates|read`,
   `prompts/list|get`); all 10 tools incl. `ask` with/without session, `query_context`,
-  `hybrid_search` filters, hydrated `get_chunk`, neighborhood, mapping direction/status, session
+  `hybrid_search` filters, parent-document-expanded `get_chunk`, neighborhood, mapping direction/status, session
   create/get/reset/busy locks, `get_stats`; LLM-disabled exact error; content cap +
   `content_truncated` + full chunk resource; resources (guide/capabilities/stats/documents/packs/
   pack detail sanitized/session/chunk) and static prompts; transport security (loopback
@@ -1104,7 +1155,8 @@ for embedding/tests.
   queries + 5 multi-turn scripts (10 turns); metrics report in `tests/eval/eval_report.json`:
   Hit@8 **1.000** (synthetic 34/34, reference 27/27), MRR (0.919 / 0.909), mapping-pair recall
   **1.000** (9/9 / 17/17), citation resolution **100%**, unsupported claim rate **0%**,
-  mapping-flag completeness **100%**, stub disclosure **100%**, STM slot accuracy **100%**,
+  mapping-flag completeness **100%**, incomplete-source (`stub_disclosure_accuracy`) disclosure
+  **100%**, STM slot accuracy **100%**,
   table classification accuracy **100%**, learning calls/tokens/cost/latency recorded;
   query p50 ~17 ms synthetic / ~63 ms reference (< 1 s gate).
 - **Live integration (`scripts/integration_check.py`):** `/models` + `local-llm`
@@ -1127,10 +1179,12 @@ All components described in this document are implemented and verified:
   SQLite FTS5, registry/ledger/LLM cache, sessions) with contract test suites.
 - Embeddings + LLM clients (retry/cache/JSON/tools), offline post-Docling bundle loader, table
   pre-parser, hierarchy segmenter, deterministic extractors, and UID normalization.
-- Learning Agent (`table_classifier_v1`, `table_facts_v1`, `section_enricher_v1`), validation
-  gate, contextual embeddings + LTM commit, review queue, budget/cache/idempotency, `learn` CLI.
-- Serving Agent + STM (deterministic prep, RRF + soft boost + expansion + Small-to-Big
-  hydration + authority context, tools, deterministic verifier + conditional repair,
+- Offline incremental indexing pipeline / Learning Agent (`table_classifier_v1`, `table_facts_v1`,
+  `section_enricher_v1`), validation gate, contextual embeddings + LTM commit, review queue,
+  budget/cache/idempotency, `learn` CLI.
+- Online serving agent / Serving Agent + STM (deterministic prep, RRF + ranking-only applicability
+  boost + expansion + small-to-big (parent-document) context expansion + source-precedence
+  ordering, tools, deterministic verifier/critic + conditional self-correction/repair,
   `session_updater_v1`, `query`/`ask`/`chat`/`stats` CLI, `VirtualCA` facade).
 - Golden evaluation (synthetic + reference bundle, multi-turn scripts, table/learning metrics)
   and live integration script (`scripts/integration_check.py`); failure-driven retrieval/FTS/
@@ -1164,3 +1218,7 @@ embedded KB (one serving process at a time per `LOCAL_KB_DIR`).
 - ChromaDB Python client: <https://docs.trychroma.com/reference/python/client>
 - SQLite FTS5: <https://www.sqlite.org/fts5.html>
 - NetworkX JSON graph (node-link): <https://networkx.org/documentation/stable/reference/readwrite/json_graph.html>
+- Model Context Protocol (MCP) documentation: <https://modelcontextprotocol.io/docs/getting-started/intro>
+- GraphRAG (Microsoft Research): <https://microsoft.github.io/graphrag/>
+- ReAct (reasoning + acting with tools): <https://arxiv.org/abs/2210.03629>
+- Reciprocal Rank Fusion (Cormack, Clarke & Büttcher, SIGIR 2009): <https://doi.org/10.1145/1571941.1572114>

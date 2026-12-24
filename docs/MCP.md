@@ -1,9 +1,9 @@
 # MCP server (optional)
 
-`virtual-ca mcp` exposes the Serving Agent over **MCP Streamable HTTP** on
+`virtual-ca mcp` exposes the online serving agent (Serving Agent) over **MCP Streamable HTTP** on
 `http://127.0.0.1:8001/mcp` by default. It is the MCP counterpart of `virtual-ca ui` (port 8000):
-same embedded knowledge base, same Serving Agent, retrieval, verification and STM behavior — just a
-different transport for MCP-capable clients.
+same embedded knowledge base, same online serving agent, retrieval, verification and STM behavior —
+just a different transport for compatible AI applications to access tools and KB operations.
 
 The server is **Serving-only and read-only for the knowledge base**: it can retrieve context,
 answer grounded questions, resolve mappings, inspect sessions/stats and manage STM sessions, but
@@ -86,10 +86,10 @@ stack traces, secrets or reasoning text.
 
 | Tool | Calls internal LLM? | Writes STM? | Purpose |
 |---|---|---|---|
-| `ask` | **Yes** (server-side Serving Agent) | Only when `session_id` is passed | Verified grounded answer with `[uid]` citations, compact source provenance, verification and token usage. |
-| `query_context` | No | No (reads session profile/working memory if `session_id` is passed) | Deterministic authority-ordered, hydrated context blocks (same as Web Query mode / CLI `query`). |
-| `hybrid_search` | No (embedding gateway only) | No | Direct vector + FTS5 lookup with deterministic filters; no expansion/hydration. |
-| `get_chunk` | No | No | Fetch one UID with Small-to-Big hydration (parent + siblings). |
+| `ask` | **Yes** (server-side online serving agent) | Only when `session_id` is passed | Verified citation-grounded answer with `[uid]` citations, compact source provenance, verification and token usage. |
+| `query_context` | No | No (reads session profile/working memory if `session_id` is passed) | Deterministic context blocks ordered by domain-specific source precedence and expanded with small-to-big (parent-document) retrieval (same as Web Query mode / CLI `query`). |
+| `hybrid_search` | No (embedding gateway only) | No | Direct vector + FTS5 lookup with deterministic filters; no graph expansion or parent-document context expansion. |
+| `get_chunk` | No | No | Fetch one UID with small-to-big (parent-document) context expansion (parent + siblings). |
 | `get_section_neighborhood` | No | No | Related rules, forms, cross-references, notes, mappings and supplement pack units. |
 | `resolve_mapping` | No | No | Deterministic current↔prior section mapping lookup. |
 | `create_session` | No | Creates a session | Create a fresh STM session and return its `session_id` + state. |
@@ -134,7 +134,7 @@ MCP blocks reuse the internal compact Serving tool payload and add `content_trun
 Every block carries provenance plus the pack fields (`track`, `pack_id`, `revision`, `issuer`,
 `unit_kind`, `fact_key`, `anchors`). `content` is capped at 1600 characters per block;
 `content_truncated=true` means the full text is available through the
-`virtualca://chunks/{uid}` resource (or `get_chunk`/resource reads for the hydrated set).
+`virtualca://chunks/{uid}` resource (or `get_chunk`/resource reads for the expanded block set).
 
 ### `ask`
 
@@ -211,8 +211,8 @@ working-memory seed; never writes STM and does not take the turn lock), `top_k` 
 `statute_code` (optional), `include_trace` (boolean, default `false`).
 
 Result: `{"question": "...", "blocks": [McpBlock, ...]}` plus `"trace"` only when
-`include_trace=true`. Blocks are authority-ordered and Small-to-Big hydrated, including citation
-seeds and 1-hop expansion.
+`include_trace=true`. Blocks are ordered by domain-specific source precedence and expanded with
+small-to-big (parent-document) context expansion, including citation seeds and 1-hop expansion.
 
 ### `hybrid_search`
 
@@ -233,15 +233,16 @@ Result:
 }
 ```
 
-No graph expansion or hydration; use `query_context` or `get_chunk` for that. Ranking is RRF +
-soft applicability boost; filters are deterministic hard filters only.
+No graph expansion or parent-document context expansion; use `query_context` or `get_chunk` for
+that. Ranking uses RRF (k=60) + ranking-only applicability boost; filters are deterministic hard
+filters only.
 
 ### `get_chunk`
 
 Argument: `uid` (required, 1–128 chars). Result:
-`{"uid": "...", "hydrated_uids": ["..."], "blocks": [McpBlock, ...]}` with the requested unit plus
-parent and sibling sub-sections/provisos/explanations. Missing UID → tool error
-(`chunk not found: <uid>`).
+`{"uid": "...", "hydrated_uids": ["..."], "blocks": [McpBlock, ...]}` (`hydrated_uids` is the API
+field name for the expanded block UIDs) with the requested unit plus parent and sibling
+sub-sections/provisos/explanations. Missing UID → tool error (`chunk not found: <uid>`).
 
 ### `get_section_neighborhood`
 
@@ -307,14 +308,14 @@ normally so the client can report it.
 
 | URI | MIME | Content |
 |---|---|---|
-| `virtualca://guide` | `text/markdown` | Usage guide: tool workflow, citation rules, stub/mapping/pack semantics, session usage, limits, educational-use disclaimer. |
+| `virtualca://guide` | `text/markdown` | Usage guide: tool workflow, citation rules, incomplete-source (`has_full_text=false`/`stub`), mapping and pack semantics, session usage, limits, educational-use disclaimer. |
 | `virtualca://capabilities` | `application/json` | Version, LLM enabled/model, transport mode, limits, defaults, exposed tool/resource/prompt names (no secrets). |
 | `virtualca://stats` | `application/json` | Same statistics object as `VirtualCA.stats()` / `/api/stats`. |
 | `virtualca://documents` | `application/json` | Learned document summaries (`doc_id`, `statute_code`, `filename`, `effective_date`, `source_format`, `ingested_at`, `learn_run_id`) — no local source paths or hashes. |
 | `virtualca://packs` | `application/json` | Learned Information Pack summaries (`pack_id`, `track`, `title`, `revision`, `issuer`, `unit_count`, `fact_count`, `anchor_count`, `learned_at`). |
 | `virtualca://packs/{pack_id}` | `application/json` | One pack summary plus `summary`, `statute_codes`, sanitized `documents` and `learn_run_id` (no UID lists, hashes or paths). |
 | `virtualca://sessions/{session_id}` | `application/json` | Serialized STM `SessionState`; read-only, never auto-creates; missing/expired → resource error. |
-| `virtualca://chunks/{uid}` | `application/json` | Small-to-Big hydrated blocks for one UID with **full untruncated** `content` and provenance flags (same hydration as `get_chunk`). |
+| `virtualca://chunks/{uid}` | `application/json` | Small-to-big (parent-document) expanded blocks for one UID with **full untruncated** `content` and provenance flags (same context expansion as `get_chunk`). |
 
 Resource templates validate IDs/UIDs with the same rules as tools; missing or invalid values raise
 resource errors.
@@ -323,9 +324,9 @@ resource errors.
 
 | Prompt | Arguments | Purpose |
 |---|---|---|
-| `grounded_answer` | `question`, optional `session_id` | Instructs the client model to call `ask`, present the verified answer with exact `[uid]` citations, report verification/warnings, disclose stubs and supplemental pack attribution, and fall back to `query_context` if the LLM is disabled. |
-| `research_question` | `question`, optional `statute_code` | Instructs an external model to research with `query_context` → `get_section_neighborhood` / `get_chunk` / `resolve_mapping` as needed, cite exact returned `[uid]` values only, disclose stub prior-law text, mapping status and pack attribution. |
-| `compare_section_mapping` | `section`, optional `from_act` (default `ITA_2025`), optional `to_act` (default `ITA_1961`) | Uses `resolve_mapping` and `get_chunk` to compare mapped provisions, state direction/status (`direct`/`split`/`merged`/`new`/`omitted`), and disclose when mapped full text is not loaded. |
+| `grounded_answer` | `question`, optional `session_id` | Instructs the client model to call `ask`, present the verified answer with exact `[uid]` citations, report verification/warnings, disclose incomplete sources (`has_full_text=false`/`stub`) and supplemental pack attribution, and fall back to `query_context` if the LLM is disabled. |
+| `research_question` | `question`, optional `statute_code` | Instructs an external model to research with `query_context` → `get_section_neighborhood` / `get_chunk` / `resolve_mapping` as needed, cite exact returned `[uid]` values only, disclose unloaded prior-law text (`has_full_text=false`), mapping status and pack attribution. |
+| `compare_section_mapping` | `section`, optional `from_act` (default `ITA_2025`), optional `to_act` (default `ITA_1961`) | Uses `resolve_mapping` and `get_chunk` to compare mapped provisions, state direction/status (`direct`/`split`/`merged`/`new`/`omitted`), and disclose when mapped full text is not loaded (`has_full_text=false`). |
 
 These are MCP `prompts/*` templates that return message text only; they never call the LLM or
 tools server-side and are **not** part of the six-prompt internal gateway registry. The internal
@@ -337,7 +338,7 @@ prompt inventory stays unchanged at six.
   `answer` with its exact `[uid]` citations, `verification`, and `warnings`.
 - **Context-only research (no server LLM):** `query_context` first; follow up with
   `get_section_neighborhood`, `get_chunk`, and `resolve_mapping`. For truncated blocks, read
-  `virtualca://chunks/{uid}` for full hydrated text. Cite only exact `[uid]` values returned by
+  `virtualca://chunks/{uid}` for full expanded text. Cite only exact `[uid]` values returned by
   tools.
 - **Multi-turn conversation:** `create_session` once, pass the returned `session_id` to `ask` /
   `query_context` on later turns, inspect with `get_session` / `virtualca://sessions/{session_id}`,
@@ -348,18 +349,18 @@ prompt inventory stays unchanged at six.
 - **Status/diagnostics:** `get_stats`, `virtualca://stats`, `virtualca://capabilities`,
   `virtualca://documents`, `virtualca://packs`.
 
-## Stub, mapping and pack semantics
+## Incomplete-source (`has_full_text=false`), mapping and pack semantics
 
-- **Stubs:** `has_full_text=false` / `stub=true` means the full text is not loaded in the KB
-  (typically prior-law `ITA_1961`/`ITR_1962` or un-ingested rules/forms). Disclose that instead of
-  filling prior-law text from memory.
+- **Incomplete sources (`stub`):** `has_full_text=false` / `stub=true` means the full text is not
+  loaded in the KB (typically prior-law `ITA_1961`/`ITR_1962` or un-ingested rules/forms).
+  Disclose the coverage gap instead of filling prior-law text from memory.
 - **Mappings:** `MAPS_FROM` edges point new → old. `mapping_type` is `direct`, `split`, `merged`,
   `new` or `omitted`; for split/merged/omitted mappings, state the mapping status.
 - **Information Packs:** blocks with `track` `mandatory` or `developmental` are supplemental
   Information Pack content, not statute. Name the `pack_id` and prefer statutory text on conflict;
   mandatory guidance ranks above developmental when both overlap.
-- **Authority order:** `current_act → prior_act → rules → forms → circulars → schedules →
-  mandatory → developmental → memory`.
+- **Source precedence (domain-specific `authority_tier`):** `current_act → prior_act → rules →
+  forms → circulars → schedules → mandatory → developmental → memory`.
 
 ## Limits, security and privacy
 
@@ -406,7 +407,7 @@ concurrent `ask` turns on the same `session_id`.
 | HTTP `413` | Request body exceeded 256 KiB; send smaller payloads. |
 | `ask` returns `LLM is disabled ...` | Server started with `LLM_ENABLED=false`; use `query_context`, `hybrid_search`, `get_chunk` or `resolve_mapping`, or enable the LLM. |
 | `session is already processing a turn` | Another `ask` is in flight for that `session_id`; wait, use a different session, or omit `session_id` for one-off calls. |
-| Long `ask` timeouts | `ask` runs the same bounded Serving loop (answer + optional repair + session update) as CLI/web; use a lower `thinking_level` (`low`/`mid`), a lower `max_tool_calls`, increase the client timeout, or use `query_context`. |
+| Long `ask` timeouts | `ask` runs the same bounded agentic serving loop (answer + optional self-correction/repair + session update) as CLI/web; use a lower `thinking_level` (`low`/`mid`), a lower `max_tool_calls`, increase the client timeout, or use `query_context`. |
 | `421`/bind failure on startup | Port in use (`exit 1`) or non-loopback host without `--allow-remote` (`exit 2`). |
 | Results look stale or KB is locked | Stop `virtual-ca ui`/`mcp` before CLI learning/pack/export/import; do not run both servers on the same `LOCAL_KB_DIR`. |
 

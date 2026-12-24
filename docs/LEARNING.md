@@ -1,6 +1,8 @@
-# Run the Learning Agent
+# Run the offline indexing pipeline (Learning Agent)
 
-The Learning Agent ingests one bundle (or a directory of bundles) into the local knowledge base:
+The offline incremental indexing pipeline (called the Learning Agent in this repository) ingests
+one bundle (or a directory of bundles) into the local knowledge base. It updates the index — graph,
+vectors and full-text search — incrementally without retraining model weights:
 
 ```powershell
 # Learn using the default mode from LEARN_LLM_MODE (auto)
@@ -30,13 +32,14 @@ The Learning Agent ingests one bundle (or a directory of bundles) into the local
 - `full` — enrich all sections and bypass the LLM response cache.
 
 Every LLM proposal passes schema, column-role, UID, evidence and numeric validation gates;
-rejected or low-confidence items go to the review queue and never enter the knowledge base.
+rejected or low-confidence items go to the human-in-the-loop (HITL) review queue and never enter
+the knowledge base.
 Unchanged bundles are skipped automatically (0 LLM calls); `--force` or a model/prompt change
 reconciles stale graph/vector/FTS content idempotently. The per-document call budget is
 `max(LLM_MAX_CALLS_PER_DOC, sections + tables + 50)`; budget exhaustion or gateway failures stop
 gracefully and resume from cache on the next run.
 
-**Run the Learning Agent from Python:**
+**Run the offline indexing pipeline (Learning Agent) from Python:**
 
 ```python
 import asyncio
@@ -172,12 +175,12 @@ disambiguates a quote that appears in more than one unit.
   in the pack registry record (`info_packs` in `fts.db`), so the statutory document count stays
   unchanged. KB export/import (`schema_version=2`) carries pack data.
 - Serving behavior: packs are active automatically after learning. Hybrid search matches pack
-  units and statutory hits expand incoming `SUPPLEMENTS` edges. Authority order is statutory tiers
-  (current Act → prior Act → rules → forms → circulars → schedules) → mandatory → developmental →
-  memory. Supplemental blocks are labelled in context/tool payloads and prompts treat them as
-  supplementary (statutory text wins on conflict). The verifier rejects cited supplemental blocks
-  without mandatory/developmental track + `pack_id` metadata (`unattributed_supplement`). See
-  [SERVING.md](SERVING.md).
+  units and statutory hits expand incoming `SUPPLEMENTS` edges. Source-precedence ordering (the
+  domain-specific `authority_tier` field) is statutory tiers (current Act → prior Act → rules → forms →
+  circulars → schedules) → mandatory → developmental → memory. Supplemental blocks are labelled in
+  context/tool payloads and prompts treat them as supplementary (statutory text wins on conflict).
+  The verifier rejects cited supplemental blocks without mandatory/developmental track + `pack_id`
+  metadata (`unattributed_supplement`). See [SERVING.md](SERVING.md).
 
 **Python API:**
 

@@ -1,19 +1,20 @@
-"""Hybrid retrieval, graph traversal, 1-hop expansion, and Small-to-Big hydration.
+"""Hybrid retrieval, graph traversal, 1-hop expansion, and small-to-big parent-document expansion.
 
 Pipeline (deterministic, no LLM in Python):
 1. Hybrid vector (Qwen3 instruction query) + FTS5 search with deterministic
    hard filters only (``statute_code`` / ``entity_type`` / ``doc_id``),
-   fused with RRF (k=60) and a soft applicability boost.
+   fused with RRF (k=60) and a ranking-only applicability boost.
 2. Deterministic citation seeds from the analyzer (and working-memory cues).
 3. 1-hop graph expansion of the top hits (mapped prior-law stubs, rules,
    forms, cross-references, memory notes, children).
-4. Small-to-Big hydration: every retrieved/hydrated unit expands its hierarchy
+4. Small-to-big (parent-document) context expansion: every retrieved/expanded
+   unit expands its hierarchy
    through ``CONTAINS`` edges — child units add their parent chain and
    siblings, while parent containers (Section/Rule/etc.) automatically add
    their recursive descendants (sub-sections, clauses, provisos, explanations)
    before context reaches the agent. Huge containers are capped while
    prioritising direct children first.
-5. Authority-ordered context assembly within ``CONTEXT_MAX_CHARS``.
+5. Source-precedence-ordered context assembly within ``CONTEXT_MAX_CHARS``.
 """
 
 from __future__ import annotations
@@ -186,7 +187,7 @@ class ScoredChunk:
 
 @dataclass
 class RetrievalResult:
-    """Final retrieval output: authority-ordered blocks, scores and trace."""
+    """Final retrieval output: source-precedence-ordered blocks, scores and trace."""
 
     question: str
     blocks: list[ContextBlock]
@@ -204,7 +205,7 @@ class MappingResolution:
 
 
 class RetrievalEngine:
-    """Hybrid retrieval + graph expansion + Small-to-Big hydration engine."""
+    """Hybrid retrieval + graph expansion + small-to-big (parent-document) context expansion engine."""
 
     def __init__(
         self,
@@ -401,7 +402,7 @@ class RetrievalEngine:
             )
         return None
 
-    # ------------------------------------------------- Small-to-Big hydration
+    # ------------------------------------------------- Small-to-big (parent-document) context expansion
 
     def _children_of(self, parent_uid: str) -> list[str]:
         edges = self._storage.graph.edges_of(parent_uid, direction="out", edge_types={"CONTAINS"})
@@ -498,7 +499,7 @@ class RetrievalEngine:
         max_blocks: int = _MAX_HYDRATION_BLOCKS,
         max_descendants: int = _MAX_HYDRATION_DESCENDANTS,
     ) -> list[ContextBlock]:
-        """Return requested unit + ancestors + siblings + descendants (Small-to-Big).
+        """Return requested unit + ancestors + siblings + descendants (small-to-big).
 
         A child unit (sub-section / proviso / explanation / clause) resolves
         its parent chain, siblings and nested descendants through graph
@@ -701,7 +702,7 @@ class RetrievalEngine:
                     chosen = provisos[index - 1]
                 if chosen is not None and self._uid_exists(chosen):
                     seeds.append((chosen, "working_memory_proviso"))
-                    # Also seed the active section itself for hydration context.
+                    # Also seed the active section itself for context expansion.
                     if context.active_section and self._uid_exists(context.active_section):
                         seeds.append((context.active_section, "working_memory_section"))
         if (
@@ -833,10 +834,10 @@ class RetrievalEngine:
             if uid not in scores or scores[uid] < value:
                 scores[uid] = value
 
-        # Small-to-Big hydration: every unit pulls parents/siblings (child
-        # units) and recursive descendants (Section/Rule containers). Direct
+        # Small-to-big (parent-document) context expansion: every unit pulls parents/siblings
+        # (child units) and recursive descendants (Section/Rule containers). Direct
         # matches (seeds + hybrid hits) are preferred during context selection;
-        # supporting hydration is capped per source, and a heading-only
+        # supporting expansion is capped per source, and a heading-only
         # Section/Rule keeps its pulled body with it so graph-expanded blocks
         # cannot crowd out operative text.
         primary_uids = set(blocks_by_uid)
@@ -902,7 +903,7 @@ class RetrievalEngine:
         )
         final_uids = [block.uid for block in ordered_blocks]
         # Relevance ranking lists primary hits (seeds, hybrid hits, graph
-        # expansions) before blocks added only as hydration context, so a large
+        # expansions) before blocks added only as parent-document expansion context, so a large
         # section's descendant chain cannot crowd out other retrieved units.
         hydrated_only = set(hydrated_uids)
         ranked_uids = sorted(
@@ -1133,7 +1134,7 @@ class RetrievalEngine:
         hops: int = 1,
         include: list[str] | None = None,
     ) -> tuple[list[ContextBlock], dict[str, list[dict[str, Any]]]]:
-        """Return hydrated parent/children/siblings + related entities + relations."""
+        """Return expanded parent/children/siblings + related entities + relations."""
         categories = set(include) if include else set(_NEIGHBORHOOD_INCLUDES)
         unknown = categories - _NEIGHBORHOOD_INCLUDES
         if unknown:

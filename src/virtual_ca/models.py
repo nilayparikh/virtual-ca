@@ -344,7 +344,7 @@ class SourceDocument(_Model):
 
 
 class Applicability(_Model):
-    """Controlled-vocabulary applicability metadata (soft boost only)."""
+    """Controlled-vocabulary applicability metadata (ranking-only boost, never a hard filter)."""
 
     statute_year: str | None = None
     assessment_year: str | None = None
@@ -646,7 +646,7 @@ class VerificationFailure(_Model):
 
 
 class VerificationReport(_Model):
-    """Result of the deterministic self-verification gate."""
+    """Result of the deterministic verifier/critic post-generation gate."""
 
     passed: bool = True
     hard_failures: list[VerificationFailure] = Field(default_factory=list)

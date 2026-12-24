@@ -28,7 +28,7 @@ Tool workflow:
   server answer LLM).
 - Use `query_context` for context-only retrieval with no answer LLM and reason over
   the returned blocks yourself.
-- Use `hybrid_search` for filtered lookup, `get_chunk` for hydrated unit text,
+- Use `hybrid_search` for filtered lookup, `get_chunk` for parent-document-expanded unit text,
   `get_section_neighborhood` for related rules/forms/xrefs/memory/packs, and
   `resolve_mapping` for current-vs-prior Act comparisons.
 - Use `get_stats` for KB status and `get_session` to inspect session memory.
@@ -48,8 +48,7 @@ Grounding rules:
   to a specified FY/AY/TY; never apply a provision to a year before its effective
   date or commencement.
 - Tool block `content` is capped at 1600 characters and marked
-  `content_truncated`; read `virtualca://chunks/{uid}` for full untruncated
-  hydrated text.
+  `content_truncated`; read `virtualca://chunks/{uid}` for full untruncated expanded text.
 
 Read `virtualca://guide` for the full guide and `virtualca://capabilities` for
 server limits. Virtual CA is an educational/reference implementation only, not
@@ -68,9 +67,9 @@ def build_guide_markdown() -> str:
 | Tool | Purpose |
 |---|---|
 | `ask` | Grounded verified answer with `[uid]` citations (uses the server LLM). |
-| `query_context` | Deterministic authority-ordered retrieval context (no answer LLM). |
+| `query_context` | Deterministic source-precedence-ordered retrieval context (no answer LLM). |
 | `hybrid_search` | Vector + FTS5 hybrid lookup with deterministic filters only. |
-| `get_chunk` | Hydrated unit fetch: requested UID plus parent, siblings and descendant sub-sections/clauses. |
+| `get_chunk` | Parent-document-expanded unit fetch: requested UID plus parent, siblings and descendant sub-sections/clauses. |
 | `get_section_neighborhood` | Related rules, forms, cross-references, notes, mappings, packs. |
 | `resolve_mapping` | Deterministic bidirectional section mapping (`MAPS_FROM`). |
 | `create_session` | Create a fresh STM session and return its `session_id`. |
@@ -87,12 +86,12 @@ def build_guide_markdown() -> str:
 - `virtualca://packs` — learned Information Pack summaries.
 - `virtualca://packs/{{pack_id}}` — one pack summary, documents and counts.
 - `virtualca://sessions/{{session_id}}` — serialized STM session (read-only).
-- `virtualca://chunks/{{uid}}` — full untruncated hydrated blocks for one UID.
+- `virtualca://chunks/{{uid}}` — full untruncated parent-document-expanded blocks for one UID.
 
 ## Prompts (3)
 
 - `grounded_answer(question, session_id?)` — call `ask` and present the verified
-  answer with citations, verification warnings and stub/pack disclosure.
+  answer with citations, verification warnings and incomplete-source/pack disclosure.
 - `research_question(question, statute_code?)` — research with `query_context`
   and follow-up retrieval tools, citing only returned `[uid]` values.
 - `compare_section_mapping(section, from_act?, to_act?)` — compare mapped
@@ -163,7 +162,7 @@ def research_question_prompt(
         "Workflow:\n"
         f"1. Start with `query_context` for this question.{filter_line}\n"
         "2. Follow up as needed with `get_section_neighborhood` for related rules, forms, "
-        "cross-references, notes and packs, `get_chunk` for hydrated unit text, and "
+        "cross-references, notes and packs, `get_chunk` for parent-document-expanded unit text, and "
         "`resolve_mapping` for current-vs-prior Act comparisons. If a block is marked "
         "`content_truncated=true`, read `virtualca://chunks/{uid}` for the full text.\n"
         "3. Cite only exact `[uid]` values returned by tools; never invent UIDs or section "

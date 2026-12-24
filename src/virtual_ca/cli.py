@@ -3,7 +3,7 @@
 Subcommands:
 - ``learn`` — deterministic + validated LLM enrichment (auto/off/full, budget,
   dry-run, report).
-- ``query`` — context blocks only, no LLM (RRF + graph + hydration).
+- ``query`` — context blocks only, no LLM (RRF + graph + parent-document context expansion).
 - ``ask`` — grounded cited answer + verification (+ STM session).
 - ``chat`` — interactive persistent session (``--session-id``,
   ``--new-session``, ``--reset-session``).

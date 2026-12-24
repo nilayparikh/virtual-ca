@@ -1,9 +1,9 @@
-"""Reciprocal Rank Fusion (RRF) and soft applicability boosting.
+"""Reciprocal Rank Fusion (RRF) and ranking-only applicability boosting.
 
 Hard filters stay strictly deterministic (``statute_code``, ``entity_type``,
 ``doc_id`` via :class:`~virtual_ca.models.HardFilters`). LLM-derived
 applicability (taxpayer category, regime, assessment year) is applied here as
-a **soft multiplicative boost** on the fused score — never as a filter — so
+a **ranking-only multiplicative boost** on the fused score — never as a filter — so
 recall is preserved while matching provisions rank slightly higher.
 """
 
@@ -148,7 +148,7 @@ def soft_boost_candidates(
     metadata_by_uid: Mapping[str, ChunkMetadata],
     profile: TaxpayerProfile | None,
 ) -> list[FusedCandidate]:
-    """Apply soft applicability boosts and re-sort candidates by total score.
+    """Apply ranking-only applicability boosts and re-sort candidates by total score.
 
     Candidates without metadata stay in the result unchanged (recall-safe).
     """

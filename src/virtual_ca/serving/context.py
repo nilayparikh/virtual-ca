@@ -1,6 +1,6 @@
-"""Authority ordering, context-block rendering, and provenance formatting.
+"""Source-precedence ordering (``authority_tier``), context-block rendering and provenance.
 
-Authority order (highest first): Current Act (2025/2026) → Mapped Prior Act
+Source precedence (highest first; domain-specific): Current Act (2025/2026) → Mapped Prior Act
 (1961/1962) → Rules → Forms → Circulars/Notifications → Schedules/Remarks →
 Memory notes. Relevance orders blocks within each tier. Every rendered block
 carries provenance, contextual header, mapping remarks and ``has_full_text``;
@@ -327,18 +327,18 @@ def assemble_context(
     max_block_chars: int | None = 6000,
     preferred_uids: Collection[str] | None = None,
 ) -> list[ContextBlock]:
-    """Select blocks within a char budget and order them by authority tier.
+    """Select blocks within a char budget and order them by source-precedence tier.
 
     Deduplicates by UID (first occurrence wins). Blocks are **selected** in
     descending retrieval-score order (so highly relevant prior-Act stubs,
     rules, forms and memory notes are not crowded out by long current-Act
     blocks), with per-block content capped at ``max_block_chars`` before the
     budget check. ``preferred_uids`` optionally prioritizes primary hits ahead
-    of supporting hydration blocks during selection. The selected blocks are
-    then **ordered** by authority tier (authority order primary, relevance
-    within tier) for the prompt context. When even the first block exceeds the
-    budget it is truncated so callers always receive at least one block when
-    candidates exist.
+    of supporting parent-document expansion blocks during selection. The selected
+    blocks are then **ordered** by source-precedence tier (domain-specific
+    ``authority_tier`` primary, relevance within tier) for the prompt context.
+    When even the first block exceeds the budget it is truncated so callers
+    always receive at least one block when candidates exist.
     """
     deduped: dict[str, ContextBlock] = {}
     for block in blocks:

@@ -3,7 +3,7 @@
 Section chunks carry the heading + lead/operative body; sub-sections,
 provisos, explanations and clauses are independently chunked child units
 (``parent_uid`` + hierarchy path) for sharp vector/FTS matching — parents and
-siblings hydrate at serving time (Small-to-Big). Schedules become
+siblings expand at serving time (small-to-big parent-document retrieval). Schedules become
 ``entity_type=schedule`` chunks. Non-mapping body tables are rendered to
 Markdown and attached to their enclosing section chunk (bounded). Context
 headers use the deterministic template, with optional LLM-enriched headers

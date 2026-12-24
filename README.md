@@ -1,12 +1,16 @@
 # Virtual CA
 
-Virtual CA is a self-hosted, offline-document **Learning + Serving** GraphRAG backend for Indian
-Income Tax statutes: the Income-tax Act, 2025 / Income-tax Rules, 2026 and the historical
-Income-tax Act, 1961 / Income-tax Rules, 1962 and Finance Acts.
+Virtual CA is a self-hosted, **agentic RAG** backend for Indian Income Tax statutes with
+**deterministic orchestration**: offline incremental indexing, online agentic retrieval, bounded
+tool use, citation-grounded answers, deterministic verification, and human-in-the-loop review.
+It covers the Income-tax Act, 2025 / Income-tax Rules, 2026 and the historical Income-tax Act,
+1961 / Income-tax Rules, 1962 and Finance Acts.
 
-The Learning Agent turns offline post-Docling document bundles into local, validated memory
-(knowledge graph + vectors + full-text search). The Serving Agent answers from that memory on the
-next question — no retraining — with citations and deterministic verification.
+The **offline incremental indexing pipeline** (called the Learning Agent in this repository)
+turns offline post-Docling document bundles into local, validated **long-term memory** (knowledge
+graph + vectors + full-text search). It updates the index without retraining model weights. The
+**online serving agent** answers from that memory on the next question with hybrid retrieval,
+citations, a bounded tool loop, a deterministic verifier and one-shot self-correction/repair.
 
 > **Educational reference release.** A simplified, self-contained implementation shared for
 > learning and reuse of patterns and practices. Provided "as is" under the
@@ -16,24 +20,28 @@ next question — no retraining — with citations and deterministic verificatio
 
 ## What it does
 
-- **Learning Agent** — loads offline post-Docling bundles (Docling JSON, wrapped JSON, or Markdown),
-  reconstructs statutory structure (sections, sub-sections, provisos, explanations, schedules,
-  tables, comparative mappings), uses validated LLM enrichment, and commits long-term memory. See
-  [docs/LEARNING.md](docs/LEARNING.md).
+- **Offline incremental indexing pipeline (Learning Agent)** — loads offline post-Docling bundles
+  (Docling JSON, wrapped JSON, or Markdown), reconstructs statutory structure (sections,
+  sub-sections, provisos, explanations, schedules, tables, comparative mappings), uses
+  validated LLM enrichment, and commits long-term memory. Rejected or low-confidence proposals
+  enter a human-in-the-loop (HITL) review queue. See [docs/LEARNING.md](docs/LEARNING.md).
 - **Information Packs** — supplementary mandatory and developmental material learned through a
   separate generic, deterministic, data-driven path (`virtual-ca pack ...`), anchored to existing
   statutory UIDs and replaceable as a whole by `pack_id`. See
   [docs/LEARNING.md](docs/LEARNING.md#mandatory-and-developmental-information-packs).
-- **Serving Agent** — hybrid retrieval (vector + keyword + graph), small-to-big hydration, session
-  memory, a bounded tool loop, and deterministic self-verification of citations, mapping flags and
-  stub disclosures. See [docs/SERVING.md](docs/SERVING.md).
+- **Online serving agent (Serving Agent)** — agentic retrieval over hybrid GraphRAG (dense
+  vector + BM25/FTS5 + graph) with reciprocal rank fusion (RRF), small-to-big (parent-document)
+  context expansion, session/working memory, a bounded agentic tool loop (hard `max_tool_calls`
+  cap), citation-grounded generation, and a deterministic verifier with one-shot self-correction/
+  repair. Explicitly discloses incomplete sources (`has_full_text=false`). See
+  [docs/SERVING.md](docs/SERVING.md).
 - **All-local embedded storage** — ChromaDB (vectors), NetworkX (graph), SQLite FTS5 (keyword
   search) and SQLite sessions under `LOCAL_KB_DIR`. No database server, Docker, or separate serving
   process; the embeddings/LLM gateway is the only network dependency.
 - **Optional transports** — local web UI (`virtual-ca ui`, [docs/WEB_UI.md](docs/WEB_UI.md),
-  including Ask-mode text/image attachments for the vision-capable LLM and a read-only `/graph`
-  explorer) and MCP Streamable HTTP server (`virtual-ca mcp`, [docs/MCP.md](docs/MCP.md)). Both
-  are Serving-only and bind loopback by default.
+  including Ask-mode text/image attachments for the vision-capable LLM, agent tracing and a
+  read-only `/graph` explorer) and MCP server (`virtual-ca mcp`, [docs/MCP.md](docs/MCP.md)) for
+  MCP tool integration. Both are Serving-only and bind loopback by default.
 - **KB export/import** — move a learned KB as a directory or `.zip` with no re-embedding. See
   [docs/KB_TRANSFER.md](docs/KB_TRANSFER.md).
 

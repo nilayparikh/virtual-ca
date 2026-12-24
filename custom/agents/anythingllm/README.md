@@ -59,10 +59,10 @@ Use after the initial dossier and in **as many additional rounds as needed** to 
 
 | `action` | Required | Optional | What it returns |
 |---|---|---|---|
-| `chunk` | `uid` (comma-separated, max 8) | `full` (default `true`) | All requested UIDs returned first, then hydrated parent/siblings; `full=true` reads the untruncated `virtualca://chunks/{uid}` resources (falls back to `get_chunk`). Heading-only section blocks expand to their sub-sections. No per-block truncation; 110k-char transport ceiling with deferred UIDs listed. |
+| `chunk` | `uid` (comma-separated, max 8) | `full` (default `true`) | All requested UIDs returned first, then parent-document-expanded parent/siblings; `full=true` reads the untruncated `virtualca://chunks/{uid}` resources (falls back to `get_chunk`). Heading-only section blocks expand to their sub-sections. No per-block truncation; 110k-char transport ceiling with deferred UIDs listed. |
 | `mapping` | `section` (comma-separated, max 8) | `from_act`, `to_act` | Section mapping(s); omit direction for auto-detection; supports `ITA_2025↔ITA_1961` and `ITR_2026↔ITR_1962`. Prints all mapped full-text target UIDs. |
-| `neighborhood` | `uid` (comma-separated, max 6) | `include`, `hops` | Related subsections/rules/forms/xrefs/notes/mappings/pack units via `get_section_neighborhood`, with truncated blocks hydrated to full text. |
-| `search` | `query` | `top_k`, `filters`, `statute_code` | Filtered `hybrid_search` results with scores, hydrated to full block text (up to 20 results; 110k-char ceiling). Filters accept only deterministic keys `statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`. |
+| `neighborhood` | `uid` (comma-separated, max 6) | `include`, `hops` | Related subsections/rules/forms/xrefs/notes/mappings/pack units via `get_section_neighborhood`, with truncated blocks expanded to full text. |
+| `search` | `query` | `top_k`, `filters`, `statute_code` | Filtered `hybrid_search` results with scores, expanded to full block text (up to 20 results; 110k-char ceiling). Filters accept only deterministic keys `statute_code`, `entity_type`, `doc_id`, `track`, `pack_id`. |
 | `ask` | `query` | `top_k`, `statute_code`, `session_id` | Optional Virtual CA server-side verified answer with citations, verification, sources and usage (calls the server LLM; may take longer and fails cleanly if the server LLM is unavailable). Not needed for the normal research → answer workflow. |
 | `stats` | — | — | KB counts, packs, LLM gate/model, transport and limits (no secrets). |
 

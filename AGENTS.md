@@ -14,19 +14,50 @@
 
 ## Purpose
 
-Virtual CA is a self-hosted, **all-local embedded**, **offline-document** Learning + Serving
-GraphRAG backend for Indian Income Tax statutes (Income-tax Act 2025 / Rules 2026; historical
-Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Docling bundles
-(Docling JSON + Markdown + optional metadata/artifacts) with **no Docling Serve dependency**.
+Virtual CA is a self-hosted, **all-local embedded**, **offline-document** **agentic GraphRAG**
+backend with **deterministic orchestration** for Indian Income Tax statutes (Income-tax Act 2025 /
+Rules 2026; historical Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline
+post-Docling bundles (Docling JSON + Markdown + optional metadata/artifacts) with **no Docling
+Serve dependency**.
 
-- **Learning** loads/classifies documents, deterministically extracts structure, uses `local-llm`
-  for validated enrichment and memory notes, and commits long-term memory to graph + vectors + FTS.
-  Separate generic mandatory/developmental **Information Packs** provide supplementary knowledge.
-- **Serving** performs hybrid GraphRAG retrieval and optional strictly grounded answering with
-  citations, deterministic verification and SQLite short-term memory.
+- **Offline incremental indexing pipeline** (repo name: **Learning Agent**; CLI `learn`) loads/
+  classifies documents, deterministically extracts structure, uses `local-llm` for validated
+  enrichment and memory notes, and commits persistent **long-term memory** (knowledge graph +
+  vectors + FTS). It updates the index incrementally **without model retraining** (not "continual
+  learning"). Separate generic mandatory/developmental **Information Packs** provide supplementary
+  knowledge.
+- **Online serving agent** (repo name: **Serving Agent**) runs an agentic RAG loop over hybrid
+  GraphRAG retrieval (vector + BM25/FTS5 + graph, RRF fusion), small-to-big (parent-document)
+  context expansion, a bounded tool loop (hard `max_tool_calls` cap), citation-grounded generation,
+  deterministic verification and one-shot self-correction/repair; session **short-term/working
+  memory** is SQLite-backed.
 - **Storage** is embedded and in-process (ChromaDB, NetworkX, SQLite) under `LOCAL_KB_DIR`; there
   is no Postgres/AGE/pgvector, Docker, database server, or separate serving process. The
   embeddings/LLM gateway is the only network dependency.
+
+## Terminology conventions (established Agentic AI terms)
+
+Use established terms in docs/comments; keep repository/code names only as identifiers:
+
+- **Offline incremental indexing pipeline** — not "continual/continuous learning" (no model weights
+  are trained). Repo/code name: Learning Agent.
+- **Online serving agent / agentic RAG loop** — deterministic orchestration + bounded tool loop
+  (hard `max_tool_calls` iteration cap). Repo/code name: Serving Agent. Avoid "dual-loop".
+- **Hybrid retrieval / GraphRAG** with **Reciprocal Rank Fusion (RRF, k=60)**; **small-to-big
+  (parent-document) context expansion** in prose (avoid "hydration"; code keeps `hydrate()`,
+  `hydrated_uids`). "Soft applicability boost" is an implementation label: describe it as a
+  ranking-only applicability boost, never a hard filter. `authority_tier` is domain-specific
+  source-precedence ordering (current Act → prior Act → Rules → Forms → Circulars/Notifications →
+  Schedules/Remarks → mandatory packs → developmental packs → memory notes), not a generic term.
+- **Memory** — session/working memory (STM) + long-term memory (LTM; semantic graph/chunks +
+  incremental indexing ledger).
+- **Verification** — deterministic verifier/critic (post-generation verification) + one-shot
+  self-correction/repair (`answer_repair_v1`). Do not call it "Corrective RAG" (CRAG refers to
+  retrieval-quality correction). Grounding supplies evidence, not guaranteed correctness.
+- **Incomplete-source disclosure / coverage-gap flagging** in prose (`stub` / `has_full_text=false`
+  remain code/data field names; avoid "stub-aware").
+- **Human-in-the-loop (HITL) review** for rejected/low-confidence proposals; **agent
+  tracing/observability** for traces, usage and verification reports; **MCP** for tool integration.
 
 ## Authoritative documents
 
@@ -66,7 +97,7 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   drag/drop, paste, chips and user-bubble pills (Ask only). Verifier lets text attachments extend
   the plaintext-mention pool, tolerates unchecked mentions when an image is attached, and accepts
   attachment-grounded answers without KB citations with warnings; strict `[uid]`, mapping and
-  stub rules stay mandatory for KB blocks.
+  incomplete-source disclosure rules stay mandatory for KB blocks.
 - **Browser-saved sessions (web UI, client-side only):** `localStorage` key
   `virtual-ca.savedSessions.v2` (schema version 2; ≤30 validated entries, ~1.5M serialized chars)
   stores Ask-only snapshots per server session id (`sessionId`, `title`, `createdAt`, `updatedAt`,
@@ -102,7 +133,7 @@ Income-tax Act 1961 / Rules 1962 and Finance Acts). It consumes offline post-Doc
   zoom, node drag, click nodes/edges, double-click/expand button merges neighbors); stubs are
   dashed and `MAPS_FROM` mapping types are shown. Sidebar searches by UID/title/identifier
   (node-label filter) and toggles edge-type filters; inspector drawer shows sanitized node/edge
-  properties, incident edges and a capped hydrated text preview. Endpoints: GET
+  properties, incident edges and a capped expanded text preview. Endpoints: GET
   `/api/graph/overview`, `/api/graph/search`, `/api/graph/neighborhood`, `/api/graph/chunk`.
   Caps: search default 20/max 50; neighborhood max 250 nodes and 600 edges with `truncated`;
   chunk preview max 12 blocks × 4,000 chars; property strings 2,000 chars (long values
@@ -301,10 +332,11 @@ virtual-ca/
   cross-page blank-cell forward-fill; run-in section splitter (monotonic section numbers +
   title-before-number); provisos/explanations/nested clauses split into child `SubSection` units;
   Rule/Form/ordinal-schedule support; cleaned Markdown built from JSON.
-- **Small-to-Big hydration:** child units (sub-section/proviso/explanation/clause) are indexed for
-  precision, but any retrieved/fetched child auto-hydrates parent Section/SubSection + sibling
-  provisos/explanations/sub-sections (deduped, budget-capped) before context reaches the agent.
-  Never hand a naked proviso to the agent.
+- **Small-to-big (parent-document) retrieval:** child units (sub-section/proviso/explanation/clause)
+  are indexed for precision, but any retrieved/fetched child automatically expands to its parent
+  Section/SubSection + sibling provisos/explanations/sub-sections (deduped, budget-capped) before
+  context reaches the agent. Never hand a naked proviso to the agent. (Code keeps `hydrate()` /
+  `hydrated_uids` names.)
 - **Long-term retrieval units:** unified `statutory_chunks` (`uid` PK, `entity_type` ∈ `section |
   subsection | proviso | explanation | rule | form | circular | notification | schedule |
   table_fact | memory_note | info_unit`; metadata JSON with `context_header`, `parent_uid`,
@@ -316,33 +348,37 @@ virtual-ca/
   (`applies_individual`, `applies_huf`, `applies_firm`, `applies_llp`, `applies_company`,
   `applies_trust`, `applies_aop_boi`, `applies_non_resident`, `applies_unspecified`,
   `applies_old_regime`, `applies_new_regime`, `applies_regime_both`) and applied only as a
-  post-retrieval/post-RRF soft boost, never a hard LLM-derived filter.
+  post-retrieval/post-RRF ranking-only applicability boost, never a hard LLM-derived filter.
 - **Serving:** deterministic prep (citation extraction + baseline retrieval seed + STM prompt) →
-  bounded tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`, `get_chunk`)
-  → RRF (k=60) + soft applicability boost + 1-hop graph expansion (edge decay; 15-neighbor
-  per-source cap) + small-to-big hydration + relevance-first budget selection (6,000-char block
-  cap) then authority order: **current Act → prior Act → Rules → Forms → Circulars/Notifications →
+  bounded agentic tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`,
+  `get_chunk`; hard `max_tool_calls` cap)
+  → RRF (k=60) + ranking-only applicability boost + 1-hop graph expansion (edge decay; 15-neighbor
+  per-source cap) + small-to-big (parent-document) context expansion + relevance-first budget
+  selection (6,000-char block cap) then domain-specific source-precedence ordering (called
+  `authority_tier` in code): **current Act → prior Act → Rules → Forms → Circulars/Notifications →
   Schedules/Remarks → mandatory packs → developmental packs → memory notes**. Provenance on every
-  block; `query` = context blocks only (no LLM); `ask`/`chat` = grounded answer with `[uid]`
-  citations.
-- **Deterministic self-verification gate (no LLM):** (1) every `[uid]` must exist in
-  retrieved/hydrated/1-hop-expanded context; (2) plain-text statutory mentions must be in the
-  union of context-block UIDs, 1-hop graph neighbors (incl. stubs), or identifiers/numbers
-  appearing verbatim in retrieved context text; (3) split/merged/omitted `MAPS_FROM` status must
-  be stated when discussed; (4) reliance on a stub (`has_full_text=false`) must be disclosed as
-  full text not loaded; (5) legal claims need ≥1 citation else refuse; (6) no `reasoning_content`
-  leakage; (7) cited supplemental blocks need mandatory/developmental track + `pack_id`
-  (`unattributed_supplement`). Hard failure ⇒ `answer_repair_v1` once; still failing ⇒ best
-  effort + warnings + `VerificationReport`.
+  block; `query` = context blocks only (no LLM); `ask`/`chat` = citation-grounded answer with
+  `[uid]` citations.
+- **Deterministic verifier/critic (post-generation verification, no LLM):** (1) every `[uid]` must
+  exist in retrieved/expanded/1-hop-expanded context; (2) plain-text statutory mentions must be in
+  the union of context-block UIDs, 1-hop graph neighbors (incl. unloaded/stub nodes), or
+  identifiers/numbers appearing verbatim in retrieved context text; (3) split/merged/omitted
+  `MAPS_FROM` status must be stated when discussed; (4) reliance on an unloaded source
+  (`has_full_text=false` / `stub=true`) must be disclosed as full text not loaded (incomplete-source
+  disclosure); (5) legal claims need ≥1 citation else refuse; (6) no `reasoning_content` leakage;
+  (7) cited supplemental blocks need mandatory/developmental track + `pack_id`
+  (`unattributed_supplement`). Hard failure ⇒ one-shot self-correction/repair via
+  `answer_repair_v1`; still failing ⇒ best effort + warnings + `VerificationReport`.
 - **STM layers:** Taxpayer Profile slots (`assessee_type`, `tax_regime`, `assessment_year`,
   `residential_status`, `extras` + provenance/evidence/history); Active Legal Context
   (`active_uids`, `active_section`, `active_mapping`, `last_provisos`, `recent_topic`);
   Conversation Buffer (`STM_MAX_TURNS=8`) + rolling summary (`STM_SUMMARY_TRIGGER=12`, produced by
   `session_updater_v1`). Session isolation, TTL, `--reset-session`.
-- **Stub awareness:** un-ingested targets (`ITA_1961`, `ITR_1962`, rules/forms) are stub nodes
-  (`stub=true`, `has_full_text=false`); all tools/metadata expose `has_full_text`. Disclose unloaded
-  text (e.g. "Mapped from 1961 Act Section X — full statutory text not loaded"); never fill
-  prior-law content from pretraining.
+- **Incomplete-source disclosure (coverage-gap flagging):** un-ingested targets (`ITA_1961`,
+  `ITR_1962`, rules/forms) are unloaded nodes (`stub=true`, `has_full_text=false`); all
+  tools/metadata expose `has_full_text`. Disclose unloaded text (e.g. "Mapped from 1961 Act
+  Section X — full statutory text not loaded"); never fill prior-law content from pretraining.
+  "Stub" remains the code/data field name; avoid "stub-aware" in prose.
 - **Information Packs (mandatory/developmental):** separate generic deterministic path
   (`virtual-ca pack ...`, `VirtualCA.*_pack`, `PackAgent`); identity/replacement scoped by
   `pack_id` (`[A-Z][A-Z0-9_]{2,63}`), no effective dates/supersession lists; same fingerprint is
@@ -404,7 +440,7 @@ virtual-ca/
   `create_session`, `get_session`, `reset_session`, `get_stats`), 8 resources (5 static + templates
   `packs/{pack_id}`, `sessions/{session_id}`, `chunks/{uid}`), 3 static prompt templates + server
   instructions; 6 internal prompts unchanged. Strict args (`extra="forbid"`), tool blocks capped
-  1,600 chars with `content_truncated` + provenance/pack fields, full hydrated text only via
+  1,600 chars with `content_truncated` + provenance/pack fields, full expanded text only via
   `virtualca://chunks/{uid}`. `ask` is the only tool calling internal LLM (exact LLM-disabled
   error, optional thinking-level `reasoning_effort`); never exposes reasoning. Per-session asyncio turn
   locks (`session is already processing a turn`); sanitized `ToolError`s; 256 KiB body limit;
@@ -430,7 +466,7 @@ virtual-ca/
   missing-stub-disclosure. Ask-mode attachments: text attachment content joins the verbatim
   mention pool; image attachment presence tolerates unchecked plaintext mentions with a warning;
   attachment-grounded answers without citations pass groundedness with a warning (strict `[uid]`,
-  mapping-status and stub disclosure still apply to KB citations).
+  mapping-status and incomplete-source disclosure still apply to KB citations).
 - Attachment validation/security: reject data-URL image content (must be raw base64), verify magic
   bytes match `media_type`, bound count/chars/decoded bytes, sanitize display names; never echo
   attachment content in 422 details (custom `RequestValidationError` handler keeps only
@@ -492,8 +528,9 @@ virtual-ca/
 - Cover: JSON mode, `reasoning_content`/empty-content handling, retry/backoff, prompt cache,
   tool-call parsing/validation, classifier batching (≤10), budget cap, proposal validator rejections,
   grounded-answer citation enforcement; verifier (strict `[uid]`, union-based plain-text check incl.
-  context text/1-hop stubs, mapping flags, stub disclosure, refusal), repair only on hard failure,
-  Small-to-Big hydration, soft applicability boost, STM slots/override/working-memory/rolling
+  context text/1-hop stubs, mapping flags, incomplete-source disclosure, refusal), one-shot
+  self-correction/repair only on hard failure,
+  small-to-big (parent-document) context expansion, ranking-only applicability boost, STM slots/override/working-memory/rolling
   summary/isolation/TTL, hot path ≤2 calls; SSE delta/reasoning separation/fragmented tool args/
   malformed frames/pre-stream retry/mid-stream failure/empty-content reset/cache parity/non-SSE
   fallback; `ask_stream` event order/parity/thinking gate/cancellation; thinking-level/effort payload/

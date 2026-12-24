@@ -108,7 +108,7 @@ class GraphNeighborhood(_Model):
 
 
 class GraphChunkBlock(_Model):
-    """One hydrated context block (content capped, provenance preserved)."""
+    """One parent-document-expanded context block (content capped, provenance preserved)."""
 
     uid: str = Field(min_length=1)
     statute_code: str | None = None
@@ -134,7 +134,7 @@ class GraphChunkBlock(_Model):
 
 
 class GraphChunk(_Model):
-    """Hydrated chunk preview: requested UID plus parent/sibling/descendant blocks."""
+    """Expanded chunk preview: requested UID plus parent/sibling/descendant blocks."""
 
     uid: str = Field(min_length=1)
     blocks: list[GraphChunkBlock] = Field(default_factory=list)
@@ -442,7 +442,7 @@ class GraphInspector:
 
 
 def build_graph_chunk(uid: str, blocks: Sequence[ContextBlock]) -> GraphChunk:
-    """Shape hydrated blocks into a bounded Graph Explorer chunk preview."""
+    """Shape expanded blocks into a bounded Graph Explorer chunk preview."""
     normalized_uid = _validate_uid(uid)
     total = len(blocks)
     shown = list(blocks[:DEFAULT_CHUNK_BLOCKS])

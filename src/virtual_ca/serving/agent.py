@@ -120,7 +120,7 @@ class ServingAgent:
         )
 
     def get_chunk(self, uid: str) -> list[ContextBlock]:
-        """Fetch one chunk UID with Small-to-Big hydration."""
+        """Fetch one chunk UID with small-to-big (parent-document) context expansion."""
         return self._retriever.get_chunk(uid)
 
     def section_neighborhood(
@@ -130,7 +130,7 @@ class ServingAgent:
         hops: int = 1,
         include: list[str] | None = None,
     ) -> tuple[list[ContextBlock], dict[str, list[dict[str, Any]]]]:
-        """Hydrated neighborhood blocks plus relation payloads."""
+        """Parent-document-expanded neighborhood blocks plus relation payloads."""
         return self._retriever.section_neighborhood(uid, hops=hops, include=include)
 
     def resolve_mapping(self, section: str, from_act: str, to_act: str) -> MappingResolution:

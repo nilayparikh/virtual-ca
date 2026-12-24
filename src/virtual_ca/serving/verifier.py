@@ -1,8 +1,8 @@
-"""Deterministic self-verification gate (pure Python, no LLM).
+"""Deterministic verifier/critic gate (post-generation verification; pure Python, no LLM).
 
 Checks:
 1. **Strict ``[uid]``** — every bracketed UID citation exists in the retrieved /
-   hydrated / 1-hop-expanded context blocks.
+   expanded / 1-hop-expanded context blocks.
 2. **Plain-text statutory mentions** — section/rule/form/schedule mentions in
    the answer must be in the union of (a) context-block UIDs, (b) 1-hop graph
    neighbors of context-block UIDs (including stubs), or (c) identifiers

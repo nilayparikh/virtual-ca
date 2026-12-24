@@ -1,8 +1,8 @@
 # Local web UI (optional)
 
-`virtual-ca ui` serves an all-local browser UI for the Serving Agent on a chosen port. The
-frontend is plain HTML/CSS/ES modules bundled with the package — no Node build, no CDN, and no
-extra network service.
+`virtual-ca ui` serves an all-local browser UI for the online serving agent (Serving Agent) on a
+chosen port. The frontend is plain HTML/CSS/ES modules bundled with the package — no Node build, no
+CDN, and no extra network service.
 
 ```powershell
 # One-time: install the optional web dependencies (FastAPI + uvicorn)
@@ -44,10 +44,11 @@ responses remain `no-store`. An already-open tab just needs a reload.
   history/traces/logs or the LLM cache, and only sanitized metadata (`name`, `kind`, `media_type`,
   `bytes`) appears in `turn_started`/`trace`. Answers grounded only in attachments pass with a
   warning; statutory claims still need KB `[uid]` citations.
-- **Chat (ask mode)** — grounded answers streamed token-by-token over Server-Sent Events
+- **Chat (ask mode)** — citation-grounded answers streamed token-by-token over Server-Sent Events
   (`POST /api/chat/stream`), with clickable `[uid]` citations, verification status and warnings,
-  an in-place replacement when deterministic verification triggers `answer_repair_v1`, and a
-  **Stop** control that aborts the request. The final `done` event is authoritative. Answers are
+  an in-place replacement when post-generation verification triggers one-shot self-correction/
+  repair (`answer_repair_v1`), and a **Stop** control that aborts the request. The final `done`
+  event is authoritative. Answers are
   rendered as safe markdown (headings, nested lists, links, emphasis, inline code, citations,
   blockquotes, GitHub-style pipe tables with column alignment, and LaTeX math via locally bundled
   KaTeX rendered to sanitized MathML) using DOM APIs only — no raw HTML or inline styles.
@@ -59,8 +60,8 @@ responses remain `no-store`. An already-open tab just needs a reload.
   `virtual-ca-answer-<memo>-<date>.md`; Query memos export a Markdown digest of the question and
   retrieved blocks; a visible pre-repair tab exports as `virtual-ca-pre-repair-<memo>-<date>.md`.
   Both actions are hidden until the turn is finalized and stay entirely in the browser.
-- **Pre-repair vs final verified answer tabs** — when initial deterministic verification triggers
-  `answer_repair_v1` and changes the answer, the completed Ask memo shows an inline two-tab
+- **Pre-repair vs final verified answer tabs** — when initial post-generation verification by the
+  deterministic verifier triggers `answer_repair_v1` and changes the answer, the completed Ask memo shows an inline two-tab
   switcher: **Pre-repair draft** and **Final verified** (or **Final · needs review** when final
   verification still fails). The pre-repair tab shows the draft before repair with a notice that
   it is unverified and not the saved answer, so you can compare what grounding/repair added or
@@ -85,11 +86,12 @@ responses remain `no-store`. An already-open tab just needs a reload.
   default `4`; `0` disables tools). Each request sends optional `max_tool_calls`, the prompt tells
   the model the same budget, and the Trace shows `max_tool_calls=<n>` in the `answering` stage plus
   `trace.max_tool_calls`. Disabled in Query mode.
-- **Inspector panels** — Activity / Trace timeline (stages, LLM calls, tool calls, verifier
-  checks, timings), Sources & citations (provenance, stub and mapping badges; supplemental
-  Information Pack units appear with the `info_unit` badge and `mandatory`/`developmental`
-  authority tier, and their context header names the pack/revision), Session memory (profile
-  slots, working memory, summary, per-turn deltas), Thinking, and Raw events.
+- **Inspector panels (agent tracing/observability)** — Activity / Trace timeline (stages, LLM
+  calls, tool calls, verifier checks, timings, citation and verification outcomes), Sources &
+  citations (provenance, incomplete-source `has_full_text=false`/stub and mapping badges;
+  supplemental Information Pack units appear with the `info_unit` badge and `mandatory`/
+  `developmental` authority tier, and their context header names the pack/revision), Session memory
+  (profile slots, working memory, summary, per-turn deltas), Thinking, and Raw events.
 - **Thinking** — when enabled on the server *and* switched on in the page, streams the model's
   `reasoning_content` into per-call diagnostic panels. Thinking is ephemeral and unverified: it
   is never added to the answer, trace, citations, session state, logs, or KB exports, and the
@@ -136,16 +138,17 @@ responses remain `no-store`. An already-open tab just needs a reload.
   title or identifier (node-label filter, up to 50 results) and load a bounded 1–2 hop
   neighborhood with optional edge-type filters. The canvas supports pan, wheel zoom, node
   drag, click-to-select nodes/edges and double-click/node-button expansion (merged into the
-  current view); stubs are dashed, `MAPS_FROM` mapping types are shown, and every view marks
-  truncation when limits are hit. The inspector drawer shows selected node/edge properties
-  (node label/statute/stub/full-text/mapping badges, provenance, incident edges) and can fetch
-  a capped hydrated text preview (`Load hydrated text`) for the selected UID. Read-only GET
-  endpoints: `/api/graph/overview`, `/api/graph/search`, `/api/graph/neighborhood`,
-  `/api/graph/chunk`. Server caps: search default 20 / max 50; neighborhood max 250 nodes and
-  600 edges; hydrated preview max 12 blocks at 4,000 characters each; property strings max
-  2,000 characters and `source_path` is dropped. No LLM call, no session/KB write, no whole-graph
-  dump, and no secrets/source paths/hashes/sessions/thinking; the page shares the same CSP,
-  theme and text-size localStorage keys as the chat UI and has no vector-explorer view yet.
+  current view); unloaded nodes are dashed, `MAPS_FROM` mapping types are shown, and every view
+  marks truncation when limits are hit. The inspector drawer shows selected node/edge properties
+  (node label/statute/incomplete-source/full-text/mapping badges, provenance, incident edges) and
+  can fetch a capped parent-document expanded-text preview (`Load expanded text`) for the selected
+  UID. Read-only GET endpoints: `/api/graph/overview`, `/api/graph/search`,
+  `/api/graph/neighborhood`, `/api/graph/chunk`. Server caps: search default 20 / max 50;
+  neighborhood max 250 nodes and 600 edges; expanded preview max 12 blocks at 4,000 characters
+  each; property strings max 2,000 characters and `source_path` is dropped. No LLM call, no
+  session/KB write, no whole-graph dump, and no secrets/source paths/hashes/sessions/thinking; the
+  page shares the same CSP, theme and text-size localStorage keys as the chat UI and has no
+  vector-explorer view yet.
 - **KB docket and appearance** — knowledge-base statistics from `/api/stats`, light/dark theme,
   keyboard-friendly composer, responsive layout, and reduced-motion support.
 
@@ -178,7 +181,8 @@ responses remain `no-store`. An already-open tab just needs a reload.
   hard cap). Both also accept optional `max_tool_calls` (non-negative; `0` disables tools;
   omitted uses `SERVING_MAX_TOOL_CALLS`).
 
-**MCP server:** the optional `virtual-ca mcp` command serves the same Serving Agent over MCP
+**MCP server:** the optional `virtual-ca mcp` command serves the same online serving agent
+(Serving Agent) over MCP
 Streamable HTTP on `http://127.0.0.1:8001/mcp` (see [MCP.md](MCP.md)). It never exposes thinking
 diagnostics, has no browser frontend or SSE stream, and uses the same single-process caveat: do
 not run `virtual-ca ui` and `virtual-ca mcp` simultaneously against the same `LOCAL_KB_DIR`.

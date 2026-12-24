@@ -2,13 +2,13 @@
 
 Tools:
 - ``resolve_mapping`` — deterministic bidirectional section mapping.
-- ``get_section_neighborhood`` — hydrated parent + children/siblings, rules,
-  forms, cross-references, memory notes, mapping info (stubs marked
+- ``get_section_neighborhood`` — parent-document-expanded parent/children/siblings,
+  rules, forms, cross-references, memory notes, mapping info (unloaded sources marked
   ``has_full_text: false``).
-- ``hybrid_search`` — vector + FTS5 with RRF and soft applicability boost;
+- ``hybrid_search`` — vector + FTS5 with RRF and ranking-only applicability boost;
   deterministic hard filters only.
-- ``get_chunk`` — Small-to-Big hydration of one UID (parent + siblings +
-  recursive descendants for container sections/rules).
+- ``get_chunk`` — small-to-big (parent-document) context expansion of one UID
+  (parent + siblings + recursive descendants for container sections/rules).
 
 Every tool result exposes ``has_full_text`` on every block; arguments are
 strictly validated (unknown keys rejected) before execution.
@@ -33,22 +33,24 @@ _TOOL_DESCRIPTION_RESOLVE = (
     "(direct/split/merged/new/omitted), remarks, raw_reference and has_full_text flags."
 )
 _TOOL_DESCRIPTION_NEIGHBORHOOD = (
-    "Return the hydrated neighborhood of a UID: parent/children/siblings, implementing "
+    "Return the parent-document-expanded neighborhood of a UID: parent/children/siblings, implementing "
     "rules, prescribed forms, cross-references, memory notes, mapping info and linked "
-    "mandatory/developmental information pack units. Stubs carry has_full_text=false."
+    "mandatory/developmental information pack units. Incomplete sources carry "
+    "has_full_text=false."
 )
 _TOOL_DESCRIPTION_HYBRID = (
     "Hybrid semantic (vector) + lexical (FTS5) search over the local knowledge base with "
-    "RRF fusion and soft applicability boost. Hard filters support only statute_code, "
-    "entity_type (section|subsection|proviso|explanation|rule|form|circular|notification|"
-    "schedule|table_fact|memory_note|info_unit), doc_id, track and pack_id."
+    "RRF fusion and ranking-only applicability boost. Hard filters support only "
+    "statute_code, entity_type (section|subsection|proviso|explanation|rule|form|circular|"
+    "notification|schedule|table_fact|memory_note|info_unit), doc_id, track and pack_id."
 )
 _TOOL_DESCRIPTION_CHUNK = (
-    "Fetch one chunk by UID with Small-to-Big hydration: the requested unit plus its "
-    "parent section/sub-section, sibling provisos/explanations/sub-sections, and for a "
-    "container section/rule all nested descendants (sub-sections and clauses). Use this "
-    "whenever a section/rule block looks like a bare heading so its full operative text is "
-    "loaded. Huge containers are capped, prioritising all direct children first."
+    "Fetch one chunk by UID with small-to-big (parent-document) context expansion: the "
+    "requested unit plus its parent section/sub-section, sibling provisos/explanations/"
+    "sub-sections, and for a container section/rule all nested descendants (sub-sections "
+    "and clauses). Use this whenever a section/rule block looks like a bare heading so its "
+    "full operative text is loaded. Huge containers are capped, prioritising all direct "
+    "children first."
 )
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [

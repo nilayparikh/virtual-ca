@@ -1,7 +1,7 @@
 """MCP resources: read-only KB metadata, packs, sessions and full chunk text.
 
 Static resources describe the server and knowledge base; templates expose one
-pack, one STM session and one hydrated chunk. Nothing here writes to the KB or
+pack, one STM session and one parent-document-expanded chunk. Nothing here writes to the KB or
 creates/renews a session, and no payload contains secrets or local paths.
 """
 
@@ -116,7 +116,9 @@ def register_resources(
         "virtualca://guide",
         name="guide",
         title="Virtual CA MCP guide",
-        description="Usage guide: workflows, citation rules, stub/mapping/pack semantics, limits.",
+        description=(
+            "Usage guide: workflows, citation rules, incomplete-source/mapping/pack semantics, limits."
+        ),
         mime_type="text/markdown",
     )
     def guide() -> str:
@@ -206,8 +208,11 @@ def register_resources(
     @server.resource(
         "virtualca://chunks/{uid}",
         name="chunk",
-        title="Full hydrated chunk",
-        description="Full untruncated hydrated blocks for one UID (same hydration as get_chunk).",
+        title="Full expanded chunk",
+        description=(
+            "Full untruncated parent-document-expanded blocks for one UID "
+            "(same context expansion as get_chunk)."
+        ),
         mime_type="application/json",
     )
     def chunk(uid: str) -> dict[str, Any]:

@@ -464,11 +464,11 @@ def register_tools(
         name="ask",
         title="Ask Virtual CA",
         description=(
-            "Answer an Indian income-tax question with the server-side Serving Agent: "
-            "hybrid retrieval, bounded tool loop, deterministic verification, one repair "
-            "on hard failure, and STM update when session_id is supplied. Returns the "
-            "grounded answer with exact [uid] citations, compact source provenance, "
-            "verification status and token usage. Never returns model reasoning."
+            "Answer an Indian income-tax question with the server-side online serving agent: "
+            "hybrid retrieval, bounded agentic tool loop, deterministic verification, one "
+            "self-correction/repair on hard failure, and STM update when session_id is supplied. "
+            "Returns the citation-grounded answer with exact [uid] citations, compact source "
+            "provenance, verification status and token usage. Never returns model reasoning."
         ),
         annotations=_ASK,
         structured_output=True,
@@ -543,10 +543,11 @@ def register_tools(
         name="query_context",
         title="Query retrieval context",
         description=(
-            "Deterministic context-only retrieval (no answer LLM): authority-ordered, "
-            "Small-to-Big hydrated blocks with provenance, stub/mapping/pack flags and an "
-            "optional trace. Reads a session's profile/working memory for soft boost when "
-            "session_id is supplied but never writes STM."
+            "Deterministic context-only retrieval (no answer LLM): source-precedence-ordered "
+            "blocks expanded with small-to-big (parent-document) retrieval, with provenance, "
+            "has_full_text/mapping/pack flags and an optional trace. Reads a session's "
+            "profile/working memory for ranking-only applicability boost when session_id is "
+            "supplied but never writes STM."
         ),
         annotations=_READ_ONLY,
         structured_output=True,
@@ -580,9 +581,10 @@ def register_tools(
         name="hybrid_search",
         title="Hybrid search",
         description=(
-            "Vector + FTS5 hybrid lookup with RRF fusion and soft applicability boost. "
+            "Vector + FTS5 hybrid lookup with RRF fusion and ranking-only applicability boost. "
             "Hard filters accept only statute_code, entity_type, doc_id, track and pack_id. "
-            "No graph expansion or hydration; use query_context or get_chunk for that."
+            "No graph expansion or parent-document context expansion; use query_context or "
+            "get_chunk for that."
         ),
         annotations=_READ_ONLY,
         structured_output=True,
@@ -612,17 +614,17 @@ def register_tools(
 
     @server.tool(
         name="get_chunk",
-        title="Get hydrated chunk",
+        title="Get expanded chunk",
         description=(
-            "Fetch one chunk by UID with Small-to-Big hydration: the requested unit plus "
-            "its parent and sibling sub-sections/provisos/explanations. Missing UIDs are "
-            "a tool error; content is capped at 1600 characters per block."
+            "Fetch one chunk by UID with small-to-big (parent-document) context expansion: the "
+            "requested unit plus its parent and sibling sub-sections/provisos/explanations. "
+            "Missing UIDs are a tool error; content is capped at 1600 characters per block."
         ),
         annotations=_READ_ONLY,
         structured_output=True,
     )
     async def get_chunk(uid: Uid) -> dict[str, Any]:
-        """Fetch one UID with parent/sibling hydration."""
+        """Fetch one UID with parent/sibling context expansion."""
         try:
             blocks = virtual_ca.get_chunk(uid)
         except ValueError as exc:
@@ -639,7 +641,7 @@ def register_tools(
         name="get_section_neighborhood",
         title="Get section neighborhood",
         description=(
-            "Return the hydrated neighborhood of a UID: parent/children/siblings, "
+            "Return the expanded neighborhood of a UID: parent/children/siblings, "
             "implementing rules, prescribed forms, cross-references, memory notes, mapping "
             "info and linked information pack units, with per-block relations."
         ),

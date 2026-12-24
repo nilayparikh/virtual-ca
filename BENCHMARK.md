@@ -62,7 +62,7 @@ replacement with rollback, embedding degradation, per-track/full hard reset with
 session-memory pruning, KB export/import round-trip, serving authority/rendering/tools/verifier,
 and all `pack` CLI flows (using the seven fixtures in `data/examples/packs/`).
 The optional MCP server adds tests for the 10 strict tools (annotations, `extra="forbid"`
-schemas, `ask` with/without session, `query_context`, filters, hydrated chunks, neighborhood,
+schemas, `ask` with/without session, `query_context`, filters, parent-document-expanded chunks, neighborhood,
 mapping, session locks, `get_stats`, LLM-disabled exact error, content cap + full chunk resource),
 8 resources (sanitized pack/documents/session/chunk), 3 static prompts, transport security
 (loopback allowlists, `--allow-remote` gate/warning, extra allowlists, wildcard warning, 421
@@ -101,10 +101,10 @@ Other gated metrics (all **1.000** / PASS):
 | Citation resolution rate | 1.000 (12/12) |
 | Unsupported claim rate | 0.000 |
 | Mapping-flag completeness | 1.000 (1 case) |
-| Stub disclosure accuracy | 1.000 (2 cases) |
+| Incomplete-source disclosure accuracy (`stub_disclosure_accuracy`) | 1.000 (2 cases) |
 | STM slot accuracy | 1.000 (20/20) |
 | Follow-up resolution (working-memory proviso) | 1.000 (1/1) |
-| Hot-path LLM call budget | 1.000 (max 2 calls, 1 repair) |
+| Hot-path LLM call budget | 1.000 (max 2 calls, 1 self-correction/repair) |
 | Table classification (deterministic heuristic) | 1.000 (10/10) |
 | Learning proposal safety | 1.000 (29 accepted / 0 rejected / 0 review) |
 | Scripted learning job | 4 LLM calls, 48 prompt / 24 completion tokens, $0.000019, 132.0 ms |
@@ -178,14 +178,15 @@ first, and uses the LLM only behind validation gates:
    **536/536** sections; rules segmentation resolves **333** rule units and **138** `FORM NO.`
    forms (ending the rule region at the first form/appendix) without coverage gaps. Nested clause
    splitting and deterministic UID suffixing keep every child unit uniquely addressable.
-2. **Small-to-Big hierarchical retrieval.** Sub-sections, provisos, explanations and clauses are
-   indexed for precise lexical/semantic matching, but a child hit auto-hydrates its parent
-   section/rule and sibling provisos/explanations before reaching the agent. This avoids both
-   extremes of naive RAG: diluted multi-page section embeddings and naked clauses taken out of
-   context.
+2. **Small-to-big (parent-document) hierarchical retrieval.** Sub-sections, provisos,
+   explanations and clauses are indexed for precise lexical/semantic matching, but a child hit
+   automatically expands to its parent section/rule and sibling provisos/explanations before
+   reaching the agent. This avoids both extremes of naive RAG: diluted multi-page section
+   embeddings and naked clauses taken out of context.
 3. **Hybrid lexical + dense + graph retrieval with legal signals.** Vector + SQLite FTS5 BM25
-   (`title=5`, `context_header=2`, `content=1`) results fuse with RRF (k=60), a deterministic
-   title-overlap boost, and soft applicability weighting. Citation extraction deterministically
+   (`title=5`, `context_header=2`, `content=1`) results fuse with Reciprocal Rank Fusion (RRF,
+   k=60), a deterministic title-overlap boost, and a ranking-only applicability boost. Citation
+   extraction deterministically
    seeds exact section / rule / form / schedule / sub-section UIDs, mapping queries seed both
    current and prior-law targets, and 1-hop typed graph expansion brings in mapped provisions,
    rules, forms and cross-references with edge-type decay. Exact identifiers and legal crosswalks
@@ -194,24 +195,26 @@ first, and uses the LLM only behind validation gates:
    ≤ 10 tables, `table_facts_v1`, generalized `section_enricher_v1` with `unit_kind`) proposes
    contextual headers, applicability flags, concepts, implicit links and summaries only after
    schema, UID, evidence-quote and numeric-grounding validation; rejected/low-confidence items go
-   to the review queue. Applicability is never a hard LLM-derived filter: boolean flags apply as a
-   post-retrieval soft boost, preserving recall.
+   to the human-in-the-loop review queue. Applicability is never a hard LLM-derived filter:
+   boolean flags apply as a post-retrieval ranking-only boost, preserving recall.
 5. **Incremental multi-statute memory that does not corrupt itself.** Chunk indexing merges new
    deterministic content over prior LLM-enriched metadata (LLM headers/applicability win,
    `has_full_text` is OR-ed, sources are unioned), and graph upserts never downgrade a loaded node
-   to a stub. Re-learning a bundle is idempotent, `--force` reconciles stale content, and learning
+   to an unloaded/stub node. Re-learning a bundle is idempotent, `--force` reconciles stale content, and indexing
    Rules 2026 after the Act fills Rule/Form stubs with full text without losing mapping/LLM
    metadata.
-6. **Deterministic self-verification and honest stub behavior.** Every `[uid]` citation is resolved
-   (`citation_resolution 1.000`), plain-text legal mentions are checked against the union of
-   context UIDs, 1-hop graph neighbors and verbatim context text, split/merged/omitted mapping
-   statuses and stub disclosures are enforced, and repair runs only on hard failure. Stub wording
-   fires only when the text is genuinely missing (e.g. `ITR_1962`), not for loaded `ITR_2026`
-   rules/forms — a key correctness property for tax material.
+6. **Deterministic verifier/critic and incomplete-source disclosure.** Every `[uid]` citation is
+   resolved (`citation_resolution 1.000`), plain-text legal mentions are checked against the union
+   of context UIDs, 1-hop graph neighbors and verbatim context text, split/merged/omitted mapping
+   statuses and incomplete-source (`has_full_text=false`) disclosures are enforced, and
+   self-correction/repair runs only on hard failure. Disclosure wording fires only when the text
+   is genuinely missing (e.g. `ITR_1962`), not for loaded `ITR_2026` rules/forms — a key
+   correctness property for tax material.
 7. **Evaluation that mirrors legal work.** Beyond section lookup and conceptual questions, the
    suite measures mapping-pair recall (new↔old provisions), multi-turn profile/working-memory
-   follow-ups ("what does the second proviso say?"), stub/mapping disclosure, rule/form/schedule
-   retrieval on real gov bundles, table-classification accuracy and proposal safety. High scores
+   follow-ups ("what does the second proviso say?"), incomplete-source/mapping disclosure,
+   rule/form/schedule retrieval on real gov bundles, table-classification accuracy and proposal
+   safety. High scores
    are therefore not an artifact of easy similarity queries; and because the architecture does the
    heavy lifting deterministically, the offline 64-dim lexical-embedding proxy already reaches
    **Hit@8 1.000 / 0.963 / 1.000** with **sub-200 ms p95** raw retrieval latency, while the

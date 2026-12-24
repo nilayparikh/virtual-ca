@@ -5,7 +5,7 @@
   "name": "Virtual CA KB Lookup",
   "schema": "skill-1.0.0",
   "version": "1.1.0",
-  "description": "Bulk follow-up lookup against the local Virtual CA MCP knowledge base, usable across multiple rounds within the host tool-call circuit breaker. Actions: chunk (full hydrated text, no per-block truncation; comma-separated uid list, max 8), mapping (old/current Act section mapping with auto/explicit direction; comma-separated section list, max 8), neighborhood (related rules, forms, cross-references, notes, mappings, pack units; comma-separated uid list, max 6, with full text hydrated), search (filtered hybrid search returning full blocks), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Falls back to Virtual CA Tax Research evidence; batch multiple UIDs/sections per call and stop at the host circuit breaker.",
+  "description": "Bulk follow-up lookup against the local Virtual CA MCP knowledge base, usable across multiple rounds within the host tool-call circuit breaker. Actions: chunk (full parent-document-expanded text, no per-block truncation; comma-separated uid list, max 8), mapping (old/current Act section mapping with auto/explicit direction; comma-separated section list, max 8), neighborhood (related rules, forms, cross-references, notes, mappings, pack units; comma-separated uid list, max 6, with full expanded text), search (filtered hybrid search returning full blocks), ask (optional server-side verified grounded answer with citations), stats (KB status/limits). Falls back to Virtual CA Tax Research evidence; batch multiple UIDs/sections per call and stop at the host circuit breaker.",
   "license": "MIT",
   "setup_args": {
     "VIRTUAL_CA_MCP_URL": {
@@ -45,7 +45,7 @@
         "type": "string"
       },
       "full": {
-        "description": "action=chunk only: true (default) reads full untruncated hydrated text via the MCP resource; false uses get_chunk (1600-char block cap).",
+        "description": "action=chunk only: true (default) reads full untruncated parent-document-expanded text via the MCP resource; false uses get_chunk (1600-char block cap).",
         "type": "boolean"
       },
       "section": {
@@ -73,7 +73,7 @@
         "type": "string"
       },
       "top_k": {
-        "description": "action=search or action=ask: maximum results, 1-20 (default 8). Search returns full hydrated blocks within the transport safety ceiling.",
+        "description": "action=search or action=ask: maximum results, 1-20 (default 8). Search returns full parent-document-expanded blocks within the transport safety ceiling.",
         "type": "number"
       },
       "statute_code": {

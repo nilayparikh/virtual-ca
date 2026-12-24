@@ -1,6 +1,7 @@
-# Run the Serving Agent
+# Run the online serving agent (Serving Agent)
 
-The Serving Agent queries the local knowledge base. Check the knowledge base first:
+The online serving agent (called the Serving Agent in this repository) queries the local knowledge
+base. Check the knowledge base first:
 
 ```powershell
 .\.venv\Scripts\virtual-ca.exe stats --json
@@ -37,37 +38,39 @@ The Serving Agent queries the local knowledge base. Check the knowledge base fir
   `exit` to quit or `reset` to clear the session.
 
 **What happens on `ask` / `chat`:** deterministic citation extraction and hybrid retrieval seed
-→ bounded tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`,
-`get_chunk`; typical 1–2 LLM calls; max calls from `SERVING_MAX_TOOL_CALLS`, default `4`,
-overridable with `max_tool_calls` or `ask --max-tool-calls N`, `0` disables tools) → RRF fusion
-+ soft applicability boost + graph expansion +
-small-to-big hydration + authority-ordered context → deterministic verification (strict `[uid]`
-citations, plain-text mentions, split/merged/omitted mapping flags, stub `has_full_text=false`
-disclosure, supplement attribution, groundedness) → one-shot answer repair only on hard failure →
-grounded answer with citations and `VerificationReport`. A single post-turn call updates taxpayer
-profile slots and the rolling summary; working memory is updated deterministically.
+→ bounded agentic tool loop (`resolve_mapping`, `get_section_neighborhood`, `hybrid_search`,
+`get_chunk`; typical 1–2 LLM calls; hard iteration cap from `SERVING_MAX_TOOL_CALLS`, default `4`,
+overridable with `max_tool_calls` or `ask --max-tool-calls N`, `0` disables tools) → RRF (k=60)
++ ranking-only applicability boost + graph expansion + small-to-big (parent-document) context
+expansion + domain-specific source-precedence ordering → deterministic post-generation verification
+by a verifier/critic (strict `[uid]` citations, plain-text mentions, split/merged/omitted mapping
+flags, incomplete-source `has_full_text=false` disclosure, supplement attribution, groundedness)
+→ one-shot self-correction/repair (`answer_repair_v1`) only on hard failure → citation-grounded
+answer with citations and `VerificationReport`. A single post-turn call updates taxpayer profile
+slots and the rolling summary; working memory is updated deterministically.
 
 **Mandatory/developmental information packs:** when packs are learned (`virtual-ca pack learn`),
 `query`/`ask`/`chat` retrieve them automatically alongside statutory content. Supplemental pack
 units can match hybrid search directly or be pulled in by statutory anchors via `SUPPLEMENTS`
 edges. Context blocks and tool payloads carry `track`, `pack_id`, `revision`, `issuer`,
-`unit_kind`, `fact_key` and `anchors`, and authority ordering is:
+`unit_kind`, `fact_key` and `anchors`, and domain-specific source-precedence ordering (the
+`authority_tier` field) is:
 
 ```text
 current_act → prior_act → rules → forms → circulars → schedules
 → mandatory → developmental → memory
 ```
 
-Pack blocks are supplementary, never statute: the Serving Agent is instructed to present them as
-supplemental, cite their exact `[uid]`, prefer statutory text on conflict, and prefer mandatory
-over developmental guidance when both overlap. The deterministic verifier checks that every cited
-supplemental block carries mandatory/developmental track + `pack_id` metadata. `virtual-ca stats`
+Pack blocks are supplementary, never statute: the online serving agent is instructed to present
+them as supplemental, cite their exact `[uid]`, prefer statutory text on conflict, and prefer
+mandatory over developmental guidance when both overlap. The deterministic verifier checks that
+every cited supplemental block carries mandatory/developmental track + `pack_id` metadata. `virtual-ca stats`
 reports `info_packs`, `mandatory_packs`, `developmental_packs`, `info_pack_units`,
 `info_pack_facts` and `info_units`. `VirtualCA` exposes `.learn_pack()`, `.validate_pack()`,
 `.list_packs()`, `.get_pack()`, `.remove_pack()` and `.reset_packs()`; after `pack
 remove`/`pack reset`/replacement, stale pack UIDs are pruned from session working memory.
 
-**Run the Serving Agent from Python:**
+**Run the online serving agent from Python:**
 
 ```python
 import asyncio
@@ -103,8 +106,9 @@ omitted uses `SERVING_MAX_TOOL_CALLS`), optional `thinking_level`, and optional 
 `attachments` (a list of `virtual_ca.models.Attachment` text or raw-base64 image items) for the
 vision-capable `local-llm`; they use the same validation/limits as web Ask mode, bypass the LLM
 cache, and are never persisted to STM, traces or exports.
-For automation, `LearningAgent` and `ServingAgent` are also available directly under
-`virtual_ca.learning.agent` and `virtual_ca.serving.agent`.
+For automation, `LearningAgent` (offline indexing pipeline) and `ServingAgent` (online serving
+agent) are also available directly under `virtual_ca.learning.agent` and
+`virtual_ca.serving.agent`.
 
 **Other transports:** the optional local web UI (`virtual-ca ui`, [WEB_UI.md](WEB_UI.md)) and the
 optional MCP Streamable HTTP server (`virtual-ca mcp`, [MCP.md](MCP.md)) are additive Serving-only

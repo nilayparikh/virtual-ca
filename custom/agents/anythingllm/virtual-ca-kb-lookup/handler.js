@@ -5,7 +5,7 @@
  *
  * Focused, controlled follow-up lookups over the user's local Virtual CA MCP
  * server:
- *   action = chunk        full hydrated chunk text via MCP resource (or capped via get_chunk)
+ *   action = chunk        full parent-document-expanded chunk text via MCP resource (or capped via get_chunk)
  *   action = mapping      old <-> new Act section mapping (auto or explicit direction)
  *   action = neighborhood related rules/forms/xrefs/notes/mappings/pack units
  *   action = search       filtered vector+FTS5 hybrid search
@@ -354,7 +354,7 @@ async function fetchChunkPayload(url, mcp, uid, full) {
   if (full) {
     try {
       const data = await mcp.readFullChunk(url, uid, 25000);
-      return { data, source: "full untruncated hydrated resource (virtualca://chunks/{uid})" };
+      return { data, source: "full untruncated parent-document-expanded resource (virtualca://chunks/{uid})" };
     } catch (error) {
       if (error && (error.kind === "connection" || error.kind === "timeout" || error.kind === "http")) {
         throw error;
@@ -432,7 +432,7 @@ async function actionChunk(context, mcp, url, args) {
       hydratedBlocks.push(block);
     }
   }
-  // Requested units always come first across the whole batch, then hydration.
+  // Requested units always come first across the whole batch, then parent-document expansion.
   const ordered = [...requestedBlocks, ...hydratedBlocks];
 
   if (ordered.length === 0) {
@@ -452,14 +452,14 @@ async function actionChunk(context, mcp, url, args) {
   lines.push("# Virtual CA chunk lookup");
   if (!batch) {
     lines.push(`Requested UID: ${parsed.uids[0]}`);
-    lines.push(`Hydrated blocks: ${ordered.length} (requested unit first) | source: ${sourceNote}`);
-    lines.push(`Hydrated UIDs: ${hydratedUids}`);
+    lines.push(`Expanded blocks: ${ordered.length} (requested unit first) | source: ${sourceNote}`);
+    lines.push(`Expanded UIDs: ${hydratedUids}`);
   } else {
     lines.push(
       `Requested UIDs (${parsed.uids.length}; max ${MAX_BATCH_UIDS} per call): ${parsed.uids.join(", ")} | full=${full}`,
     );
-    lines.push(`Hydrated blocks: ${ordered.length} (requested units first) | source: ${sourceNote}`);
-    lines.push(`Hydrated UIDs: ${hydratedUids}`);
+    lines.push(`Expanded blocks: ${ordered.length} (requested units first) | source: ${sourceNote}`);
+    lines.push(`Expanded UIDs: ${hydratedUids}`);
   }
   if (parsed.omitted > 0) {
     lines.push(`[${parsed.omitted} extra requested UID(s) omitted; max ${MAX_BATCH_UIDS} UIDs per call.]`);
@@ -472,13 +472,13 @@ async function actionChunk(context, mcp, url, args) {
   if (outcome.deferredUids.length > 0) {
     const shown = outcome.deferredUids.slice(0, 40);
     lines.push(
-      `[${outcome.deferredUids.length} hydrated block(s) deferred by the transport safety ceiling (${MAX_OUTPUT_CHARS} chars); no block text was truncated. Deferred UIDs: ${shown.join(", ")}${outcome.deferredUids.length > shown.length ? `, and ${outcome.deferredUids.length - shown.length} more` : ""}. Request needed deferred UIDs in another batched lookup round.]`,
+      `[${outcome.deferredUids.length} expanded block(s) deferred by the transport safety ceiling (${MAX_OUTPUT_CHARS} chars); no block text was truncated. Deferred UIDs: ${shown.join(", ")}${outcome.deferredUids.length > shown.length ? `, and ${outcome.deferredUids.length - shown.length} more` : ""}. Request needed deferred UIDs in another batched lookup round.]`,
     );
     lines.push("");
   }
   const emptySkipped = outcome.skipped - outcome.deferredUids.length;
   if (emptySkipped > 0) {
-    lines.push(`[${emptySkipped} empty/invalid hydrated block(s) skipped.]`);
+    lines.push(`[${emptySkipped} empty/invalid expanded block(s) skipped.]`);
   }
   return lines.join("\n").trimEnd();
 }

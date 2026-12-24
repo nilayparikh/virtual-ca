@@ -870,9 +870,9 @@ function handleExpandSelected() {
 
 function renderChunkSection(container, uid) {
   const section = h('section', { class: 'graph-detail-card' });
-  section.appendChild(h('h3', null, 'Hydrated text'));
+  section.appendChild(h('h3', null, 'Expanded text'));
   if (state.chunkLoadingUid === uid) {
-    section.appendChild(h('p', { class: 'graph-loading-note', text: 'Loading hydrated blocks…' }));
+    section.appendChild(h('p', { class: 'graph-loading-note', text: 'Loading expanded blocks…' }));
     container.appendChild(section);
     return;
   }
@@ -882,7 +882,7 @@ function renderChunkSection(container, uid) {
     const total = Number(payload.total_blocks) || blocks.length;
     const summary = payload.blocks_truncated
       ? `Showing ${formatNumber(blocks.length)} of ${formatNumber(total)} blocks (list capped).`
-      : `${formatNumber(blocks.length)} hydrated ${blocks.length === 1 ? 'block' : 'blocks'}.`;
+      : `${formatNumber(blocks.length)} expanded ${blocks.length === 1 ? 'block' : 'blocks'}.`;
     section.appendChild(h('p', { class: 'graph-note', text: summary }));
     if (!blocks.length) {
       section.appendChild(
@@ -938,7 +938,7 @@ function renderChunkSection(container, uid) {
   const loadBtn = h('button', {
     class: 'ghost-btn small',
     type: 'button',
-    text: state.chunkErrors.has(uid) ? 'Retry hydrated text' : 'Load hydrated text',
+    text: state.chunkErrors.has(uid) ? 'Retry expanded text' : 'Load expanded text',
   });
   loadBtn.addEventListener('click', () => loadChunk(uid));
   section.appendChild(loadBtn);
