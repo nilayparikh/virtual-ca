@@ -75,9 +75,14 @@ hint if its extra is missing. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
 
 ## Quick start
 
-Place your eligible bundles first (see [Prepare documents](#prepare-documents)).
+The tracked Docling JSON bundles for the Income-tax Act, 2025 and Income-tax Rules, 2026 ship as
+`.zip` archives; extract them once (see [Prepare documents](#prepare-documents)), then learn:
 
 ```powershell
+# 0. Extract the tracked example bundles (extracted files are git-ignored)
+Expand-Archive data/examples/income-tax-bare-2025-india/act/Income_Tax_Act_2025_as_amended_by_FA_Act_2026.zip -DestinationPath data/examples/income-tax-bare-2025-india/act -Force
+Expand-Archive data/examples/income-tax-bare-2025-india/rules/En-Notified-IT-Rules-2026-20-03-2026.zip -DestinationPath data/examples/income-tax-bare-2025-india/rules -Force
+
 # 1. Learn statutory documents (default mode comes from LEARN_LLM_MODE, normally auto)
 .\.venv\Scripts\virtual-ca.exe learn data/examples/income-tax-bare-2025-india/act/
 .\.venv\Scripts\virtual-ca.exe learn data/examples/income-tax-bare-2025-india/rules/
@@ -108,17 +113,24 @@ sessions and verification, see [docs/SERVING.md](docs/SERVING.md).
 
 ## Data availability
 
-**No proprietary document data is distributed with this repository.** Raw processed bundles are
-git-ignored and not committed due to size and redistribution constraints; only tracked layout
-READMEs and placeholders remain under `data/examples/income-tax-bare-2025-india/` (`act/`, `rules/`,
-`proprietary/`).
+**Compressed Docling bundles for the Income-tax Act, 2025 and Income-tax Rules, 2026 are
+distributed with this repository** as tracked `.zip` archives (JSON + `metadata.json`):
 
-Interested in the processed reference files for a **strictly non-commercial** purpose? Reach out to
-the maintainer ([@nilayparikh](https://github.com/nilayparikh)) — happy to hear case-by-case on
-merit about releasing processed files to individuals.
+- [`act/Income_Tax_Act_2025_as_amended_by_FA_Act_2026.zip`](data/examples/income-tax-bare-2025-india/act/Income_Tax_Act_2025_as_amended_by_FA_Act_2026.zip)
+  — Income-tax Act, 2025 (`ITA_2025`, effective 2026-04-01; ~1.1 MB, 14.0 MB JSON inside).
+- [`rules/En-Notified-IT-Rules-2026-20-03-2026.zip`](data/examples/income-tax-bare-2025-india/rules/En-Notified-IT-Rules-2026-20-03-2026.zip)
+  — Income-tax Rules, 2026 (`ITR_2026`, effective 2026-03-20; ~2.8 MB, 47.6 MB JSON inside). See
+  the bundle READMEs ([act](data/examples/income-tax-bare-2025-india/act/README.md),
+  [rules](data/examples/income-tax-bare-2025-india/rules/README.md)) for extraction commands.
 
-To run the project, supply your own **eligible** dataset (documents you are licensed and
-authorized to use). See [Prepare documents](#prepare-documents).
+Extract them in place before learning; the extracted `.json` files stay git-ignored. The
+`proprietary/` bundle is **not** distributed (only a tracked placeholder remains). These files are
+provided for educational and research use under the repository's [MIT License](LICENSE.md), from
+publicly notified Indian tax legislation processed offline with Docling; verify against the official
+gazette text before relying on them.
+
+To run the project with other material, supply your own **eligible** dataset (documents you are
+licensed and authorized to use). See [Prepare documents](#prepare-documents).
 
 ## Prepare documents
 
@@ -139,7 +151,10 @@ Accepted inputs are raw `DoclingDocument` JSON, docling-serve-style wrapped resu
 Docling service is called.
 
 The tracked synthetic fixtures under [`data/examples/packs/`](data/examples/packs/README.md) are
-illustrative only. Keep only what learning needs; do not commit raw bundles, archives, API keys or
+illustrative only. The tracked Docling `.zip` archives under
+[`data/examples/income-tax-bare-2025-india/`](data/examples/income-tax-bare-2025-india/act/README.md)
+(`act/`, `rules/`) are the distributed example bundles; unzip them in place before learning. Keep
+only what learning needs; do not commit extracted raw bundles, extra archives, API keys or
 third-party source files.
 
 ## Documentation

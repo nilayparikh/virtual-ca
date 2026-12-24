@@ -148,6 +148,12 @@ Use established terms in docs/comments; keep repository/code names only as ident
   prompt text gained Ask-mode attachment rules and the serving prompt interpolates the configured
   `max_tool_calls` budget). `structure_repair_v1` deferred behind golden eval
   gate (Hit@8 ≥ 0.90; deterministic pipeline already exceeds it).
+- **Tracked example Docling bundles:** compressed DoclingDocument JSON + `metadata.json` archives
+  are committed for the bare Income-tax Act, 2025 (`act/Income_Tax_Act_2025_as_amended_by_FA_Act_2026.zip`,
+  ~1.1 MB from 14.0 MB JSON) and Income-tax Rules, 2026
+  (`rules/En-Notified-IT-Rules-2026-20-03-2026.zip`, ~2.8 MB from 47.6 MB JSON); extract in place
+  with `Expand-Archive ... -Force` before `learn` (extracted files stay git-ignored). `proprietary/`
+  remains an undistributed placeholder.
 - **Live local KB (`.local_kb`, git-ignored):** 3 documents committed (normalized proprietary
   bundle → bare Act 2025 → Rules 2026) — 13,909 chunks = vectors, 15,836 nodes, 20,487 edges,
   659 `MAPS_FROM` edges. Rules `--llm auto` run: 2,169 accepted / 357 rejected / 26 review
@@ -167,7 +173,9 @@ Use established terms in docs/comments; keep repository/code names only as ident
 - Platform: Windows (PowerShell). Use repo-local `.venv` (Python 3.10.11):
   `.\.venv\Scripts\python.exe` / `.\.venv\Scripts\virtual-ca.exe`; do not rely on global `python`.
 - Git repo on `main`; pushes are user-controlled — commits are local unless asked. `.env`,
-  `.venv/`, `.local_kb/`, `.archive/` and raw `data/examples/` data are git-ignored.
+  `.venv/`, `.local_kb/`, `.archive/` and extracted raw `data/examples/` files are git-ignored
+  (the tracked Docling `.zip` archives under `income-tax-bare-2025-india/{act,rules}/` are the
+  exception).
 - Hatchling `src/` layout; package `virtual_ca`, dist name `virtual-ca`. Optional extras:
   `dev` (pytest, pytest-asyncio, pytest-cov, mypy, ruff, pre-commit), `web` (FastAPI + uvicorn),
   `mcp` (official MCP Python SDK v2 `mcp>=2.3,<3`). CI installs `".[dev,web,mcp]"`. A missing
@@ -208,7 +216,7 @@ virtual-ca/
 ├── PLAN.md                  # MCP implementation record (retire/replace for next feature)
 ├── LICENSE.md
 ├── docs/                    # CONFIGURATION.md, LEARNING.md, SERVING.md, WEB_UI.md, MCP.md, KB_TRANSFER.md
-├── data/examples/           # raw bundles git-ignored; tracked layout READMEs + proprietary/.gitkeep
+├── data/examples/           # tracked zipped Docling bundles (act/rules) + READMEs; extracted raw files git-ignored
 │   └── packs/               # 7 tracked synthetic mandatory/developmental fixtures (6 pack_ids) + README
 ├── custom/agents/anythingllm/ # copy-only AnythingLLM skill package (uses MCP; not runtime code)
 ├── scripts/                 # integration_check.py, learn_reference_bundle.py, probe_reference_bundle.py
@@ -554,12 +562,11 @@ virtual-ca/
 
 ## Data handling
 
-- Offline post-Docling bundles for local runs live under `data/examples/` (git-ignored):
-  `income-tax-bare-2025-india/{act,rules,proprietary}`. Only tracked layout READMEs +
-  `proprietary/.gitkeep` are committed; raw processed JSON/metadata stays ignored due to
-  size/redistribution constraints (strictly non-commercial case-by-case offer in `README.md`,
-  linked from bundle READMEs). `.archive/` holds git-ignored local zips/PDFs/sanitizer. Never commit
-  bulky archives or third-party source files.
+- Offline post-Docling bundles for local runs live under `data/examples/`:
+  `income-tax-bare-2025-india/{act,rules,proprietary}`. The compressed Docling JSON + metadata
+  archives for `act/` (14.0 MB JSON → ~1.1 MB zip) and `rules/` (47.6 MB JSON → ~2.8 MB zip) are
+  tracked; extracted JSON/metadata, the `proprietary/` bundle and `.archive/` stay git-ignored.
+  Never commit extracted raw bundles, extra archives or third-party source files.
 - Synthetic Docling fixtures live in `tests/fixtures/`; synthetic pack fixtures live in
   `data/examples/packs/` (7 packs, 6 unique `pack_id`s; illustrative only). Local runtime artifacts
   live in git-ignored `.local_kb/` (Chroma dir, `graph.json`, `fts.db`, `sessions.db`). No external

@@ -1,8 +1,10 @@
 # Run the offline indexing pipeline (Learning Agent)
 
 The offline incremental indexing pipeline (called the Learning Agent in this repository) ingests
-one bundle (or a directory of bundles) into the local knowledge base. It updates the index — graph,
-vectors and full-text search — incrementally without retraining model weights:
+one bundle (or a directory of bundles) into the local knowledge base. First unzip the tracked
+Docling bundles in place (see [`data/examples/README.md`](../data/examples/README.md)); the
+extracted JSON stays git-ignored. It updates the index — graph, vectors and full-text search —
+incrementally without retraining model weights:
 
 ```powershell
 # Learn using the default mode from LEARN_LLM_MODE (auto)
